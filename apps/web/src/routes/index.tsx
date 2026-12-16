@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { ComponentDetailSheet } from '@/components/mesh/ComponentDetailSheet'
+import { EdgeDetailSheet } from '@/components/mesh/EdgeDetailSheet'
 import { MeshCanvas } from '@/components/mesh/MeshCanvas'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -128,6 +129,16 @@ function MeshPage() {
         : null,
     [snapshot.components, search.selected],
   )
+
+  const selectedEdgePair = useMemo(() => {
+    if (!search.edge || !search.edge.includes(':')) return null
+    const [srcSlug, tgtSlug] = search.edge.split(':')
+    if (!srcSlug || !tgtSlug) return null
+    const source = snapshot.components.find((c) => c.slug === srcSlug) ?? null
+    const target = snapshot.components.find((c) => c.slug === tgtSlug) ?? null
+    if (!source || !target) return null
+    return { source, target }
+  }, [snapshot.components, search.edge])
 
   function resetFilters() {
     updateSearch({
@@ -442,7 +453,10 @@ function MeshPage() {
           <MeshCanvas
             snapshot={snapshot}
             search={search}
-            onSelectSlug={(slug) => updateSearch({ selected: slug })}
+            onSelectSlug={(slug) => updateSearch({ selected: slug, edge: '' })}
+            onSelectEdge={(edgeSlugKey) =>
+              updateSearch({ edge: edgeSlugKey, selected: '' })
+            }
             onResetFilters={resetFilters}
           />
         </div>
@@ -453,7 +467,22 @@ function MeshPage() {
         snapshot={snapshot}
         user={session.user}
         onClose={() => updateSearch({ selected: '' })}
-        onSelectComponent={(slug) => updateSearch({ selected: slug })}
+        onSelectComponent={(slug) => updateSearch({ selected: slug, edge: '' })}
+        onMutated={async () => {
+          await router.invalidate()
+        }}
+      />
+
+      <EdgeDetailSheet
+        source={selectedEdgePair?.source ?? null}
+        target={selectedEdgePair?.target ?? null}
+        snapshot={snapshot}
+        user={session.user}
+        onClose={() => updateSearch({ edge: '' })}
+        onSelectComponent={(slug) => updateSearch({ selected: slug, edge: '' })}
+        onSelectEdge={(edgeSlugKey) =>
+          updateSearch({ edge: edgeSlugKey, selected: '' })
+        }
         onMutated={async () => {
           await router.invalidate()
         }}

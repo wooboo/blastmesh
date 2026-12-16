@@ -311,6 +311,18 @@ export const CreateDependencyInputSchema = Schema.Struct({
 })
 export type CreateDependencyInput = typeof CreateDependencyInputSchema.Type
 
+export const UpdateDependencyInputSchema = Schema.Struct({
+  id: Schema.String,
+  type: DependencyTypeSchema,
+  impactDescription: Schema.String,
+})
+export type UpdateDependencyInput = typeof UpdateDependencyInputSchema.Type
+
+export const DeleteDependencyInputSchema = Schema.Struct({
+  id: Schema.String,
+})
+export type DeleteDependencyInput = typeof DeleteDependencyInputSchema.Type
+
 export const CreateEventInputSchema = Schema.Struct({
   componentId: Schema.String,
   kind: EventKindSchema,
@@ -568,6 +580,7 @@ export const MESH_SEARCH_DEFAULTS = {
   depTag: 'all',
   nodeTag: 'all',
   selected: '',
+  edge: '',
 } as const
 
 export const MeshSearchSchema = Schema.Struct({
@@ -579,6 +592,7 @@ export const MeshSearchSchema = Schema.Struct({
   depTag: Schema.String,
   nodeTag: Schema.String,
   selected: Schema.String,
+  edge: Schema.String,
 })
 export type MeshSearch = typeof MeshSearchSchema.Type
 
@@ -615,6 +629,8 @@ export const parseMeshSearch = (raw: Record<string, unknown>): MeshSearch => {
       typeof raw.selected === 'string'
         ? raw.selected
         : MESH_SEARCH_DEFAULTS.selected,
+    edge:
+      typeof raw.edge === 'string' ? raw.edge : MESH_SEARCH_DEFAULTS.edge,
   }
   return Schema.decodeUnknownSync(MeshSearchSchema)(candidate)
 }
@@ -643,6 +659,7 @@ export const stripDefaultMeshSearch = (
   depTag?: string
   nodeTag?: string
   selected?: string
+  edge?: string
 } => {
   const out: {
     q?: string
@@ -653,6 +670,7 @@ export const stripDefaultMeshSearch = (
     depTag?: string
     nodeTag?: string
     selected?: string
+    edge?: string
   } = {}
   if (search.q && search.q !== MESH_SEARCH_DEFAULTS.q) out.q = search.q
   if (search.team && search.team !== MESH_SEARCH_DEFAULTS.team) {
@@ -675,6 +693,9 @@ export const stripDefaultMeshSearch = (
   }
   if (search.selected && search.selected !== MESH_SEARCH_DEFAULTS.selected) {
     out.selected = search.selected
+  }
+  if (search.edge && search.edge !== MESH_SEARCH_DEFAULTS.edge) {
+    out.edge = search.edge
   }
   return out
 }

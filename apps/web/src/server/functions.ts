@@ -9,6 +9,7 @@ import {
   CreateEventInputSchema,
   CreateTagInputSchema,
   DeleteCustomFieldInputSchema,
+  DeleteDependencyInputSchema,
   DeleteTagInputSchema,
   GetComponentHistoryInputSchema,
   ImportGraphInputSchema,
@@ -17,6 +18,7 @@ import {
   SetDependencyCustomFieldsInputSchema,
   SetDependencyTagsInputSchema,
   ToggleSubscriptionInputSchema,
+  UpdateDependencyInputSchema,
   UpdateEventStatusInputSchema,
   UpdateTagInputSchema,
   type SessionUser,
@@ -202,6 +204,30 @@ export const createDependencyFn = createServerFn({ method: 'POST' })
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         return yield* svc.createDependency(user, data)
+      }),
+    )
+  })
+
+export const updateDependencyFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateDependencyInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateDependency(user, data)
+      }),
+    )
+  })
+
+export const deleteDependencyFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteDependencyInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteDependency(user, data.id)
       }),
     )
   })

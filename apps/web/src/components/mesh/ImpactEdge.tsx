@@ -11,6 +11,9 @@ import type { MixedTagStyle } from '@/domain/tag-style'
 import { DEPENDENCY_BADGE_LABELS, SEVERITY_STYLES } from './status-styles'
 
 export interface ImpactEdgeData extends Record<string, unknown> {
+  readonly edgeSlugKey: string
+  readonly sourceName: string
+  readonly targetName: string
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly depTags: ReadonlyArray<TagItem>
   readonly mixedStyle: MixedTagStyle | null
@@ -20,6 +23,8 @@ export interface ImpactEdgeData extends Record<string, unknown> {
   readonly reachesMonitored: boolean
   readonly isBidirectional: boolean
   readonly isReverse: boolean
+  readonly isHovered: boolean
+  readonly isSelected: boolean
   readonly dimmed: boolean
   readonly eventFilter: 'all' | 'active' | 'planned'
 }
@@ -91,6 +96,8 @@ export function ImpactEdge({
   }
 
   const {
+    sourceName,
+    targetName,
     dependencies,
     depTags,
     mixedStyle,
@@ -98,9 +105,13 @@ export function ImpactEdge({
     activeSeverity,
     plannedSeverity,
     reachesMonitored,
+    isHovered,
+    isSelected,
     dimmed,
     eventFilter,
   } = data
+
+  const emphasized = isHovered || isSelected
 
   const showActive = activeSeverity !== null && eventFilter !== 'planned'
   const hasPlannedDowntime =
@@ -129,11 +140,12 @@ export function ImpactEdge({
 
   const strokeRef = hasMultiTagGradient ? `url(#${gradId})` : solidStrokeColor
 
-  // Mix tag width with downtime emphasis
+  // Mix tag width with downtime & hover/selection emphasis
   const baseWidth = mixedStyle?.lineWidth ?? 1.75
-  const strokeWidth = hasDowntime
+  const rawWidth = hasDowntime
     ? Math.max(reachesMonitored ? 3.25 : 2.5, baseWidth)
     : baseWidth
+  const strokeWidth = emphasized ? rawWidth + 1.25 : rawWidth
 
   // Mix tag line style (solid / dashed / dotted / double)
   const isDouble = !dimmed && Boolean(mixedStyle?.isDouble)
@@ -159,13 +171,15 @@ export function ImpactEdge({
   const showBeamDot =
     !dimmed && ((hasDowntime && reachesMonitored) || tagAnim === 'beam')
 
-  const lineOpacity = dimmed
-    ? 0.1
-    : hasDowntime
-      ? 1
-      : tagMixedColor || isDouble || tagAnim
-        ? 0.72
-        : 0.45
+  const lineOpacity = emphasized
+    ? 1
+    : dimmed
+      ? 0.1
+      : hasDowntime
+        ? 1
+        : tagMixedColor || isDouble || tagAnim
+          ? 0.72
+          : 0.45
 
   const dirArrow = isReverse ? '←' : '→'
   const uniqueImpactTypes = Array.from(new Set(dependencies.map((d) => d.type)))
@@ -209,6 +223,19 @@ export function ImpactEdge({
         </marker>
       </defs>
 
+      {/* Soft highlight halo when hovered or selected */}
+      {emphasized && (
+        <path
+          d={edgePath}
+          fill="none"
+          stroke={solidStrokeColor}
+          strokeWidth={strokeWidth + 6}
+          strokeLinecap="round"
+          opacity={isSelected ? 0.28 : 0.16}
+          style={{ pointerEvents: 'none' }}
+        />
+      )}
+
       {/* Soft halo under downtime edges, or double-line outer rail */}
       {isDouble ? (
         <>
@@ -219,21 +246,25 @@ export function ImpactEdge({
             strokeWidth={strokeWidth + 3.5}
             opacity={lineOpacity}
             className={animClass === 'blastmesh-edge-tag-pulse' ? animClass : undefined}
+            style={{ pointerEvents: 'none' }}
           />
           <path
             d={edgePath}
             fill="none"
             stroke="var(--background)"
             strokeWidth={Math.max(1.5, strokeWidth - 0.5)}
-            opacity={dimmed ? 0.2 : 1}
+            opacity={dimmed && !emphasized ? 0.2 : 1}
+            style={{ pointerEvents: 'none' }}
           />
           <BaseEdge
             id={`${id}-base`}
             path={edgePath}
+            interactionWidth={22}
             markerEnd={`url(#${markerId})`}
             style={{
               stroke: 'transparent',
               strokeWidth: 1,
+              cursor: 'pointer',
             }}
           />
         </>
@@ -241,6 +272,7 @@ export function ImpactEdge({
         <BaseEdge
           id={`${id}-base`}
           path={edgePath}
+          interactionWidth={22}
           markerEnd={`url(#${markerId})`}
           style={{
             stroke: hasDowntime
@@ -250,6 +282,7 @@ export function ImpactEdge({
             strokeDasharray: hasDowntime ? undefined : strokeDasharray,
             strokeLinecap: 'round',
             opacity: lineOpacity,
+            cursor: 'pointer',
           }}
         />
       )}
@@ -268,13 +301,19 @@ export function ImpactEdge({
             strokeDasharray,
             opacity: lineOpacity,
             strokeLinecap: 'round',
+            pointerEvents: 'none',
           }}
         />
       )}
 
       {/* Traveling directional beam dot */}
       {showBeamDot && (
-        <circle r={4} fill={solidStrokeColor} className="motion-reduce:hidden">
+        <circle
+          r={4}
+          fill={solidStrokeColor}
+          className="motion-reduce:hidden"
+          style={{ pointerEvents: 'none' }}
+        >
           <animateMotion
             dur={showActive ? '1.35s' : tagAnim === 'beam' ? '1.8s' : '2.4s'}
             repeatCount="indefinite"
@@ -283,78 +322,93 @@ export function ImpactEdge({
         </circle>
       )}
 
-      <EdgeLabelRenderer>
-        <div
-          style={{
-            position: 'absolute',
-            transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
-            pointerEvents: 'none',
-            opacity: dimmed ? 0.08 : hasDowntime ? 1 : 0.78,
-          }}
-          className="nodrag nopan"
-        >
+      {/* Show floating edge details box ONLY on hover or when selected */}
+      {emphasized && (
+        <EdgeLabelRenderer>
           <div
-            className="flex flex-wrap items-center justify-center gap-1 rounded-lg border bg-card/95 px-1.5 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs"
             style={{
-              borderColor: hasDowntime
-                ? solidStrokeColor
-                : tagMixedColor
-                  ? `color-mix(in oklch, ${tagMixedColor} 50%, var(--border))`
-                  : 'var(--border)',
-              maxWidth: '220px',
+              position: 'absolute',
+              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+              pointerEvents: 'none',
+              zIndex: isSelected ? 45 : 40,
             }}
+            className="nodrag nopan"
           >
-            <span
-              className="font-bold leading-none"
+            <div
+              className="flex flex-col items-center gap-1 rounded-lg border bg-card/95 px-2.5 py-1.5 text-[10px] font-medium shadow-md backdrop-blur-xs"
               style={{
-                color: solidStrokeColor,
+                borderColor: hasDowntime
+                  ? solidStrokeColor
+                  : isSelected
+                    ? 'var(--primary)'
+                    : tagMixedColor
+                      ? `color-mix(in oklch, ${tagMixedColor} 60%, var(--border))`
+                      : 'var(--border)',
+                maxWidth: '260px',
               }}
-              aria-hidden="true"
             >
-              {dirArrow}
-            </span>
-
-            {depTags.length > 0 ? (
-              depTags.map((tag) => (
+              <div className="flex max-w-full items-center gap-1 text-[10px] font-semibold text-foreground">
+                <span className="truncate">{sourceName}</span>
                 <span
-                  key={tag.id}
-                  className="inline-flex items-center gap-1 rounded px-1 py-px leading-tight"
-                  style={{
-                    color: tag.color ?? 'var(--foreground)',
-                    backgroundColor: tag.color
-                      ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
-                      : 'var(--muted)',
-                  }}
+                  className="shrink-0 font-bold leading-none"
+                  style={{ color: solidStrokeColor }}
+                  aria-hidden="true"
                 >
-                  {tag.computedRule ? (
-                    <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                  ) : tag.color ? (
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: tag.color }}
-                    />
-                  ) : null}
-                  <span>{tag.name}</span>
+                  {dirArrow}
                 </span>
-              ))
-            ) : (
-              <span className="text-muted-foreground">
-                {uniqueImpactTypes
-                  .map((t) => DEPENDENCY_BADGE_LABELS[t])
-                  .join(' · ')}
-              </span>
-            )}
-            {graphFields.map((gf) => (
-              <span
-                key={`${gf.label}:${gf.value}`}
-                className="rounded bg-muted px-1 py-px text-[9px] text-muted-foreground"
-              >
-                {gf.value}
-              </span>
-            ))}
+                <span className="truncate">{targetName}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-1">
+                {depTags.length > 0 ? (
+                  depTags.map((tag) => (
+                    <span
+                      key={tag.id}
+                      className="inline-flex items-center gap-1 rounded px-1 py-px leading-tight"
+                      style={{
+                        color: tag.color ?? 'var(--foreground)',
+                        backgroundColor: tag.color
+                          ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                          : 'var(--muted)',
+                      }}
+                    >
+                      {tag.computedRule ? (
+                        <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                      ) : tag.color ? (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                      ) : null}
+                      <span>{tag.name}</span>
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-muted-foreground">
+                    {uniqueImpactTypes
+                      .map((t) => DEPENDENCY_BADGE_LABELS[t])
+                      .join(' · ')}
+                  </span>
+                )}
+                {graphFields.map((gf) => (
+                  <span
+                    key={`${gf.label}:${gf.value}`}
+                    className="rounded bg-muted px-1 py-px text-[9px] text-muted-foreground"
+                  >
+                    {gf.value}
+                  </span>
+                ))}
+              </div>
+
+              {!isSelected && (
+                <span className="text-[9px] font-normal text-muted-foreground">
+                  Click edge to inspect &amp; edit
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      </EdgeLabelRenderer>
+        </EdgeLabelRenderer>
+      )}
     </>
   )
 }

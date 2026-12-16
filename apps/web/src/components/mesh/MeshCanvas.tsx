@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Background,
   Controls,
@@ -48,6 +48,7 @@ interface MeshCanvasProps {
   readonly snapshot: MeshSnapshot
   readonly search: MeshSearch
   readonly onSelectSlug: (slug: string) => void
+  readonly onSelectEdge: (edgeSlugKey: string) => void
   readonly onResetFilters: () => void
 }
 
@@ -55,8 +56,15 @@ export function MeshCanvas({
   snapshot,
   search,
   onSelectSlug,
+  onSelectEdge,
   onResetFilters,
 }: MeshCanvasProps) {
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+
+  const compById = useMemo(
+    () => new Map(snapshot.components.map((c) => [c.id, c])),
+    [snapshot.components],
+  )
   const tagById = useMemo(
     () => new Map(snapshot.tags.map((t) => [t.id, t])),
     [snapshot.tags],
@@ -565,6 +573,12 @@ export function MeshCanvas({
           (!matchingIds.has(bundle.sourceId) ||
             !matchingIds.has(bundle.targetId)))
 
+      const srcComp = compById.get(bundle.sourceId)
+      const tgtComp = compById.get(bundle.targetId)
+      const edgeSlugKey = `${srcComp?.slug ?? bundle.sourceId}:${tgtComp?.slug ?? bundle.targetId}`
+      const isHovered = hoveredEdgeId === key
+      const isSelected = search.edge === edgeSlugKey
+
       result.push({
         id: key,
         source: bundle.sourceId,
@@ -572,7 +586,11 @@ export function MeshCanvas({
         sourceHandle: isReverse ? 'left-source' : 'right-source',
         targetHandle: isReverse ? 'right-target' : 'left-target',
         type: 'impact',
+        zIndex: isSelected ? 20 : isHovered ? 15 : 0,
         data: {
+          edgeSlugKey,
+          sourceName: srcComp?.name ?? bundle.sourceId,
+          targetName: tgtComp?.name ?? bundle.targetId,
           dependencies: depsForStyle,
           depTags,
           mixedStyle,
@@ -582,6 +600,8 @@ export function MeshCanvas({
           reachesMonitored,
           isBidirectional,
           isReverse,
+          isHovered,
+          isSelected,
           dimmed,
           eventFilter: search.events,
         },
@@ -594,11 +614,14 @@ export function MeshCanvas({
     activeComputedTags,
     visibleDependencies,
     positions,
+    compById,
     tagById,
     selectedDepTag,
     hideNonMatching,
     hasFilters,
     matchingIds,
+    hoveredEdgeId,
+    search.edge,
     search.events,
   ])
 
@@ -642,6 +665,17 @@ export function MeshCanvas({
         nodesConnectable={false}
         onNodeClick={(_evt, node) => {
           onSelectSlug(node.data.component.slug)
+        }}
+        onEdgeClick={(_evt, edge) => {
+          if (edge.data?.edgeSlugKey) {
+            onSelectEdge(edge.data.edgeSlugKey)
+          }
+        }}
+        onEdgeMouseEnter={(_evt, edge) => {
+          setHoveredEdgeId(edge.id)
+        }}
+        onEdgeMouseLeave={() => {
+          setHoveredEdgeId(null)
         }}
       >
         <AutoFitView fitKey={fitKey} />

@@ -57,6 +57,7 @@ import type {
   TagItem,
   TagScope,
   ToggleSubscriptionInput,
+  UpdateDependencyInput,
   UpdateEventStatusInput,
   UpdateTagInput,
 } from '@/domain/schema'
@@ -122,6 +123,14 @@ export interface BlastMeshServiceShape {
     user: SessionUser | null,
     input: CreateDependencyInput,
   ) => Effect.Effect<DependencyItem, DomainError>
+  readonly updateDependency: (
+    user: SessionUser | null,
+    input: UpdateDependencyInput,
+  ) => Effect.Effect<DependencyItem, DomainError>
+  readonly deleteDependency: (
+    user: SessionUser | null,
+    id: string,
+  ) => Effect.Effect<void, DomainError>
   readonly setDependencyTags: (
     user: SessionUser | null,
     input: SetDependencyTagsInput,
@@ -540,6 +549,38 @@ export const BlastMeshServiceLive = Layer.effect(
             impactDescription: input.impactDescription.trim(),
             tagIds: validTagIds,
           })
+        }),
+
+      updateDependency: (user, input) =>
+        Effect.gen(function* () {
+          const dep = yield* repo.getDependencyById(input.id)
+          const source = yield* repo.getComponentById(dep.sourceId)
+          const target = yield* repo.getComponentById(dep.targetId)
+          if (!canManageDependencies(user, source, target)) {
+            return yield* new ForbiddenError({
+              message:
+                'You do not have permission to edit this dependency.',
+            })
+          }
+          return yield* repo.updateDependency({
+            id: input.id,
+            type: input.type,
+            impactDescription: input.impactDescription.trim(),
+          })
+        }),
+
+      deleteDependency: (user, id) =>
+        Effect.gen(function* () {
+          const dep = yield* repo.getDependencyById(id)
+          const source = yield* repo.getComponentById(dep.sourceId)
+          const target = yield* repo.getComponentById(dep.targetId)
+          if (!canManageDependencies(user, source, target)) {
+            return yield* new ForbiddenError({
+              message:
+                'You do not have permission to delete this dependency.',
+            })
+          }
+          yield* repo.deleteDependency(id)
         }),
 
       setDependencyTags: (user, input) =>

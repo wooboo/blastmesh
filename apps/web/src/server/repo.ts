@@ -24,6 +24,7 @@ import type {
   ImportGraphSummary,
   SubscriptionItem,
   TagItem,
+  UpdateDependencyInput,
   UpdateTagInput,
 } from '@/domain/schema'
 import {
@@ -86,6 +87,12 @@ export interface BlastMeshRepoShape {
   readonly createDependency: (
     input: CreateDependencyInput,
   ) => Effect.Effect<DependencyItem, DbError>
+  readonly updateDependency: (
+    input: UpdateDependencyInput,
+  ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
+  readonly deleteDependency: (
+    id: string,
+  ) => Effect.Effect<void, NotFoundError | DbError>
   readonly setDependencyTags: (
     dependencyId: string,
     tagIds: ReadonlyArray<string>,
@@ -727,6 +734,70 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         catch: (cause) =>
           new DbError({ message: 'Failed to create dependency', cause }),
       }),
+
+    updateDependency: (input) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select()
+            .from(schema.dependencies)
+            .where(eq(schema.dependencies.id, input.id))
+            .get()
+          if (!existing) return null
+          db.update(schema.dependencies)
+            .set({
+              type: input.type,
+              impactDescription: input.impactDescription,
+            })
+            .where(eq(schema.dependencies.id, input.id))
+            .run()
+          const joinRows = db
+            .select({ tagId: schema.dependencyTags.tagId })
+            .from(schema.dependencyTags)
+            .where(eq(schema.dependencyTags.dependencyId, input.id))
+            .all()
+          return mapDependencyRow(
+            {
+              ...existing,
+              type: input.type,
+              impactDescription: input.impactDescription,
+            },
+            joinRows.map((j) => j.tagId),
+          )
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to update dependency', cause }),
+      }).pipe(
+        Effect.flatMap((item) =>
+          item
+            ? Effect.succeed(item)
+            : Effect.fail(new NotFoundError({ entity: 'Dependency', id: input.id })),
+        ),
+      ),
+
+    deleteDependency: (id) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select({ id: schema.dependencies.id })
+            .from(schema.dependencies)
+            .where(eq(schema.dependencies.id, id))
+            .get()
+          if (!existing) return false
+          db.delete(schema.dependencies)
+            .where(eq(schema.dependencies.id, id))
+            .run()
+          return true
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to delete dependency', cause }),
+      }).pipe(
+        Effect.flatMap((deleted) =>
+          deleted
+            ? Effect.void
+            : Effect.fail(new NotFoundError({ entity: 'Dependency', id })),
+        ),
+      ),
 
     setDependencyTags: (dependencyId, tagIds) =>
       Effect.try({
