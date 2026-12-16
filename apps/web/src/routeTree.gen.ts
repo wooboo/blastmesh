@@ -24,6 +24,7 @@ import { Route as ApiV1NodesRouteImport } from './routes/api.v1.nodes'
 import { Route as ApiV1EdgesIdRouteImport } from './routes/api.v1.edges.$id'
 import { Route as ApiV1GraphImportRouteImport } from './routes/api.v1.graph.import'
 import { Route as ApiV1NodesSlugRouteImport } from './routes/api.v1.nodes.$slug'
+import { Route as ApiV1NodesSlugHistoryRouteImport } from './routes/api.v1.nodes.$slug.history'
 import { Route as ApiV1NodesSlugProbeStatusRouteImport } from './routes/api.v1.nodes.$slug.probe-status'
 
 const IndexRoute = IndexRouteImport.update({
@@ -101,6 +102,11 @@ const ApiV1NodesSlugRoute = ApiV1NodesSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => ApiV1NodesRoute,
 } as any)
+const ApiV1NodesSlugHistoryRoute = ApiV1NodesSlugHistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
+  getParentRoute: () => ApiV1NodesSlugRoute,
+} as any)
 const ApiV1NodesSlugProbeStatusRoute =
   ApiV1NodesSlugProbeStatusRouteImport.update({
     id: '/probe-status',
@@ -124,6 +130,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
 export interface FileRoutesByTo {
@@ -142,6 +149,7 @@ export interface FileRoutesByTo {
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
 export interface FileRoutesById {
@@ -161,6 +169,7 @@ export interface FileRoutesById {
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
 export interface FileRouteTypes {
@@ -181,6 +190,7 @@ export interface FileRouteTypes {
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -199,6 +209,7 @@ export interface FileRouteTypes {
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   id:
     | '__root__'
@@ -217,6 +228,7 @@ export interface FileRouteTypes {
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   fileRoutesById: FileRoutesById
 }
@@ -343,6 +355,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1NodesSlugRouteImport
       parentRoute: typeof ApiV1NodesRoute
     }
+    '/api/v1/nodes/$slug/history': {
+      id: '/api/v1/nodes/$slug/history'
+      path: '/history'
+      fullPath: '/api/v1/nodes/$slug/history'
+      preLoaderRoute: typeof ApiV1NodesSlugHistoryRouteImport
+      parentRoute: typeof ApiV1NodesSlugRoute
+    }
     '/api/v1/nodes/$slug/probe-status': {
       id: '/api/v1/nodes/$slug/probe-status'
       path: '/probe-status'
@@ -366,10 +385,12 @@ const ApiV1EdgesRouteWithChildren = ApiV1EdgesRoute._addFileChildren(
 )
 
 interface ApiV1NodesSlugRouteChildren {
+  ApiV1NodesSlugHistoryRoute: typeof ApiV1NodesSlugHistoryRoute
   ApiV1NodesSlugProbeStatusRoute: typeof ApiV1NodesSlugProbeStatusRoute
 }
 
 const ApiV1NodesSlugRouteChildren: ApiV1NodesSlugRouteChildren = {
+  ApiV1NodesSlugHistoryRoute: ApiV1NodesSlugHistoryRoute,
   ApiV1NodesSlugProbeStatusRoute: ApiV1NodesSlugProbeStatusRoute,
 }
 

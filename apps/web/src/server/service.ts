@@ -19,6 +19,11 @@ import {
   parseAndValidateGraphJson,
 } from '@/domain/graph-json'
 import {
+  diffCustomFields,
+  diffTagSlugs,
+  shouldRecordProbeHistory,
+} from '@/domain/history'
+import {
   computeImpactPropagation,
   type PropagationSnapshot,
 } from '@/domain/propagation'
@@ -27,6 +32,7 @@ import type {
   ApiNodeItem,
   ApplyNodeProbeStatusInput,
   ApplyNodeProbeStatusResult,
+  ComponentHistoryEntry,
   ComponentItem,
   CreateComponentInput,
   CreateCustomFieldInput,
@@ -164,6 +170,14 @@ export interface BlastMeshServiceShape {
     user: SessionUser | null,
     input: ApplyNodeProbeStatusInput,
   ) => Effect.Effect<ApplyNodeProbeStatusResult, DomainError>
+  readonly listComponentHistory: (
+    componentId: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DomainError>
+  readonly listNodeHistoryBySlug: (
+    slug: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DomainError>
 }
 
 export class BlastMeshService extends Context.Service<
@@ -410,7 +424,7 @@ export const BlastMeshServiceLive = Layer.effect(
             input.tagIds,
             'node',
           )
-          return yield* repo.createComponent({
+          const created = yield* repo.createComponent({
             ...input,
             slug,
             name: input.name.trim(),
@@ -418,6 +432,22 @@ export const BlastMeshServiceLive = Layer.effect(
             description: input.description.trim(),
             tagIds: validTagIds,
           })
+          const allTags = yield* repo.listTags()
+          const tagSlugById = new Map(allTags.map((t) => [t.id, t.slug]))
+          const addedSlugs = created.tagIds
+            .map((id) => tagSlugById.get(id))
+            .filter((s): s is string => Boolean(s))
+            .sort()
+          const initialFields = diffCustomFields({}, created.customFields)
+          yield* repo.recordComponentHistory({
+            componentId: created.id,
+            kind: 'created',
+            actor: user?.name ?? 'system',
+            tagsAdded: addedSlugs,
+            tagsRemoved: [],
+            fieldChanges: initialFields,
+          })
+          return created
         }),
 
       setComponentTags: (user, input) =>
@@ -433,7 +463,30 @@ export const BlastMeshServiceLive = Layer.effect(
             input.tagIds,
             'node',
           )
-          return yield* repo.setComponentTags(input.componentId, validTagIds)
+          const saved = yield* repo.setComponentTags(
+            input.componentId,
+            validTagIds,
+          )
+          const allTags = yield* repo.listTags()
+          const tagSlugById = new Map(allTags.map((t) => [t.id, t.slug]))
+          const beforeSlugs = component.tagIds
+            .map((id) => tagSlugById.get(id))
+            .filter((s): s is string => Boolean(s))
+          const afterSlugs = saved
+            .map((id) => tagSlugById.get(id))
+            .filter((s): s is string => Boolean(s))
+          const diff = diffTagSlugs(beforeSlugs, afterSlugs)
+          if (diff.added.length > 0 || diff.removed.length > 0) {
+            yield* repo.recordComponentHistory({
+              componentId: component.id,
+              kind: 'tags',
+              actor: user?.name ?? 'system',
+              tagsAdded: diff.added,
+              tagsRemoved: diff.removed,
+              fieldChanges: [],
+            })
+          }
+          return saved
         }),
 
       setComponentCustomFields: (user, input) =>
@@ -445,10 +498,22 @@ export const BlastMeshServiceLive = Layer.effect(
                 'Only admins or the owning team can edit custom fields on this component.',
             })
           }
-          return yield* repo.setComponentCustomFields(
+          const saved = yield* repo.setComponentCustomFields(
             input.componentId,
             input.customFields,
           )
+          const fieldChanges = diffCustomFields(component.customFields, saved)
+          if (fieldChanges.length > 0) {
+            yield* repo.recordComponentHistory({
+              componentId: component.id,
+              kind: 'fields',
+              actor: user?.name ?? 'system',
+              tagsAdded: [],
+              tagsRemoved: [],
+              fieldChanges,
+            })
+          }
+          return saved
         }),
 
       createDependency: (user, input) =>
@@ -786,6 +851,7 @@ export const BlastMeshServiceLive = Layer.effect(
             yield* repo.setComponentTags(component.id, nextTagIds)
           }
 
+          let nextFieldsMap = component.customFields
           if (input.customFields !== null) {
             const merged: Record<string, string | number | boolean> = {
               ...component.customFields,
@@ -797,7 +863,42 @@ export const BlastMeshServiceLive = Layer.effect(
                 merged[k] = v
               }
             }
-            yield* repo.setComponentCustomFields(component.id, merged)
+            nextFieldsMap = yield* repo.setComponentCustomFields(
+              component.id,
+              merged,
+            )
+          }
+
+          const tagSlugLookup = new Map(allTags.map((t) => [t.id, t.slug]))
+          const prevTagSlugs = component.tagIds
+            .map((id) => tagSlugLookup.get(id))
+            .filter((s): s is string => Boolean(s))
+          const nextTagSlugs = nextTagIds
+            .map((id) => tagSlugLookup.get(id))
+            .filter((s): s is string => Boolean(s))
+          const tagDiff = diffTagSlugs(prevTagSlugs, nextTagSlugs)
+          const fieldChanges = diffCustomFields(
+            component.customFields,
+            nextFieldsMap,
+          )
+          if (
+            tagDiff.added.length > 0 ||
+            tagDiff.removed.length > 0 ||
+            fieldChanges.length > 0
+          ) {
+            yield* repo.recordComponentHistory({
+              componentId: component.id,
+              kind:
+                fieldChanges.length > 0 &&
+                tagDiff.added.length === 0 &&
+                tagDiff.removed.length === 0
+                  ? 'fields'
+                  : 'tags',
+              actor: user?.name ?? 'api',
+              tagsAdded: tagDiff.added,
+              tagsRemoved: tagDiff.removed,
+              fieldChanges,
+            })
           }
 
           // Recompute fresh API view
@@ -1108,17 +1209,65 @@ export const BlastMeshServiceLive = Layer.effect(
             tagSlugById.set(t.id, t.slug)
           }
 
+          const beforeSlugs = component.tagIds
+            .map((id) => tagSlugById.get(id))
+            .filter((s): s is string => Boolean(s))
+          const afterSlugs = nextTagIds
+            .map((id) => tagSlugById.get(id))
+            .filter((s): s is string => Boolean(s))
+            .sort()
+          const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
+          const fieldChanges = diffCustomFields(
+            component.customFields,
+            nextCustomFields,
+          )
+          const recent = yield* repo.listComponentHistory(component.id, 1)
+          const lastRecordedAtIso = recent[0]?.createdAt ?? null
+          if (
+            shouldRecordProbeHistory({
+              tagChanged,
+              fieldChanges,
+              lastRecordedAtIso,
+            })
+          ) {
+            yield* repo.recordComponentHistory({
+              componentId: component.id,
+              kind: 'probe',
+              actor: user?.name ?? 'probe',
+              tagsAdded: tagDiff.added,
+              tagsRemoved: tagDiff.removed,
+              fieldChanges,
+            })
+          }
+
           return {
             componentId: component.id,
             slug: component.slug,
             statusTag: targetTag.slug,
             tagChanged,
-            tags: nextTagIds
-              .map((id) => tagSlugById.get(id))
-              .filter((s): s is string => Boolean(s))
-              .sort(),
+            tags: afterSlugs,
             customFields: nextCustomFields,
           }
+        }),
+
+      listComponentHistory: (componentId, limit = 100) =>
+        Effect.gen(function* () {
+          yield* repo.getComponentById(componentId)
+          return yield* repo.listComponentHistory(componentId, limit)
+        }),
+
+      listNodeHistoryBySlug: (slug, limit = 100) =>
+        Effect.gen(function* () {
+          const normalized = slug.trim().toLowerCase()
+          const components = yield* repo.listComponents()
+          const component = components.find((c) => c.slug === normalized)
+          if (!component) {
+            return yield* new NotFoundError({
+              entity: 'Component',
+              id: normalized,
+            })
+          }
+          return yield* repo.listComponentHistory(component.id, limit)
         }),
     }
   }),

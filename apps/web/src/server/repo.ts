@@ -1,10 +1,13 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import { Context, Effect, Layer } from 'effect'
 import { getDb, type AppDatabase } from '@/db/client'
 import * as schema from '@/db/schema'
 import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
+import { diffCustomFields, diffTagSlugs } from '@/domain/history'
 import type {
+  ComponentHistoryEntry,
+  ComponentHistoryKind,
   ComponentItem,
   CreateComponentInput,
   CreateCustomFieldInput,
@@ -16,6 +19,7 @@ import type {
   DependencyItem,
   DowntimeEventItem,
   EventStatus,
+  FieldChange,
   GraphExportV1,
   ImportGraphSummary,
   SubscriptionItem,
@@ -25,6 +29,7 @@ import type {
 import {
   ComputedFieldRuleSchema,
   CustomFieldsMapSchema,
+  FieldChangeSchema,
   TagComputedRuleSchema,
   type ComputedFieldRule,
   type TagComputedRule,
@@ -121,6 +126,18 @@ export interface BlastMeshRepoShape {
     graph: GraphExportV1,
     actorName: string,
   ) => Effect.Effect<ImportGraphSummary, DbError>
+  readonly recordComponentHistory: (params: {
+    readonly componentId: string
+    readonly kind: ComponentHistoryKind
+    readonly actor: string
+    readonly tagsAdded: ReadonlyArray<string>
+    readonly tagsRemoved: ReadonlyArray<string>
+    readonly fieldChanges: ReadonlyArray<FieldChange>
+  }) => Effect.Effect<ComponentHistoryEntry, DbError>
+  readonly listComponentHistory: (
+    componentId: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DbError>
 }
 
 export class BlastMeshRepo extends Context.Service<
@@ -265,6 +282,42 @@ function mapSubscriptionRow(
     componentId: row.componentId,
     notifyPlanned: row.notifyPlanned,
     notifyUnplanned: row.notifyUnplanned,
+    createdAt: row.createdAt,
+  }
+}
+
+function parseStringArrayJson(raw: string): ReadonlyArray<string> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (Array.isArray(parsed)) {
+      return parsed.filter((v): v is string => typeof v === 'string')
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
+function parseFieldChangesJson(raw: string): ReadonlyArray<FieldChange> {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return Schema.decodeUnknownSync(Schema.Array(FieldChangeSchema))(parsed)
+  } catch {
+    return []
+  }
+}
+
+function mapHistoryRow(
+  row: typeof schema.componentHistory.$inferSelect,
+): ComponentHistoryEntry {
+  return {
+    id: row.id,
+    componentId: row.componentId,
+    kind: row.kind,
+    actor: row.actor,
+    tagsAdded: parseStringArrayJson(row.tagsAddedJson),
+    tagsRemoved: parseStringArrayJson(row.tagsRemovedJson),
+    fieldChanges: parseFieldChangesJson(row.fieldChangesJson),
     createdAt: row.createdAt,
   }
 }
@@ -878,14 +931,45 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           const now = new Date().toISOString()
 
           return db.transaction((tx) => {
-            // Preserve existing component IDs, subscriptions, and (optionally) events by slug
+            // Preserve existing component IDs, snapshots, history, subscriptions, and (optionally) events by slug
             const existingComponents = tx.select().from(schema.components).all()
+            const existingTags = tx.select().from(schema.tags).all()
+            const existingCompTags = tx.select().from(schema.componentTags).all()
+            const oldTagSlugById = new Map(existingTags.map((t) => [t.id, t.slug]))
+            const oldTagSlugsByCompId = new Map<string, Array<string>>()
+            for (const ct of existingCompTags) {
+              const slug = oldTagSlugById.get(ct.tagId)
+              if (!slug) continue
+              const list = oldTagSlugsByCompId.get(ct.componentId) ?? []
+              list.push(slug)
+              oldTagSlugsByCompId.set(ct.componentId, list)
+            }
+
             const oldIdToSlug = new Map(
               existingComponents.map((c) => [c.id, c.slug]),
             )
             const oldSlugToId = new Map(
               existingComponents.map((c) => [c.slug, c.id]),
             )
+            const oldStateBySlug = new Map(
+              existingComponents.map((c) => [
+                c.slug,
+                {
+                  tags: oldTagSlugsByCompId.get(c.id) ?? [],
+                  customFields: parseCustomFieldsJson(c.customFieldsJson),
+                },
+              ]),
+            )
+
+            const existingHistory = tx
+              .select()
+              .from(schema.componentHistory)
+              .all()
+              .map((h) => ({
+                ...h,
+                componentSlug: oldIdToSlug.get(h.componentId) ?? null,
+              }))
+              .filter((h) => h.componentSlug !== null)
 
             const existingSubs = tx
               .select()
@@ -911,6 +995,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                 : []
 
             // Clear tables in foreign-key-safe order
+            tx.delete(schema.componentHistory).run()
             tx.delete(schema.dependencyTags).run()
             tx.delete(schema.componentTags).run()
             tx.delete(schema.dependencies).run()
@@ -1107,6 +1192,74 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               preservedSubscriptions += 1
             }
 
+            // 7. Restore history for surviving components + log import diffs
+            for (const h of existingHistory) {
+              if (!h.componentSlug) continue
+              const componentId = compIdBySlug.get(h.componentSlug)
+              if (!componentId) continue
+              tx.insert(schema.componentHistory)
+                .values({
+                  id: h.id,
+                  componentId,
+                  kind: h.kind,
+                  actor: h.actor,
+                  tagsAddedJson: h.tagsAddedJson,
+                  tagsRemovedJson: h.tagsRemovedJson,
+                  fieldChangesJson: h.fieldChangesJson,
+                  createdAt: h.createdAt,
+                })
+                .run()
+            }
+
+            for (const comp of graph.components) {
+              const componentId = compIdBySlug.get(comp.slug)
+              if (!componentId) continue
+              const prev = oldStateBySlug.get(comp.slug)
+              if (!prev) {
+                const fieldChanges = diffCustomFields({}, comp.customFields)
+                if (comp.tags.length > 0 || fieldChanges.length > 0) {
+                  tx.insert(schema.componentHistory)
+                    .values({
+                      id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+                      componentId,
+                      kind: 'import',
+                      actor: actorName,
+                      tagsAddedJson: JSON.stringify(
+                        Array.from(new Set(comp.tags)).sort(),
+                      ),
+                      tagsRemovedJson: '[]',
+                      fieldChangesJson: JSON.stringify(fieldChanges),
+                      createdAt: now,
+                    })
+                    .run()
+                }
+              } else {
+                const tagDiff = diffTagSlugs(prev.tags, comp.tags)
+                const fieldChanges = diffCustomFields(
+                  prev.customFields,
+                  comp.customFields,
+                )
+                if (
+                  tagDiff.added.length > 0 ||
+                  tagDiff.removed.length > 0 ||
+                  fieldChanges.length > 0
+                ) {
+                  tx.insert(schema.componentHistory)
+                    .values({
+                      id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+                      componentId,
+                      kind: 'import',
+                      actor: actorName,
+                      tagsAddedJson: JSON.stringify(tagDiff.added),
+                      tagsRemovedJson: JSON.stringify(tagDiff.removed),
+                      fieldChangesJson: JSON.stringify(fieldChanges),
+                      createdAt: now,
+                    })
+                    .run()
+                }
+              }
+            }
+
             return {
               tags: graph.tags.length,
               customFields: graph.customFields.length,
@@ -1119,6 +1272,65 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         },
         catch: (cause) =>
           new DbError({ message: 'Failed to import graph JSON', cause }),
+      }),
+
+    recordComponentHistory: (params) =>
+      Effect.try({
+        try: () => {
+          const now = new Date().toISOString()
+          const row = {
+            id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+            componentId: params.componentId,
+            kind: params.kind,
+            actor: params.actor,
+            tagsAddedJson: JSON.stringify(params.tagsAdded),
+            tagsRemovedJson: JSON.stringify(params.tagsRemoved),
+            fieldChangesJson: JSON.stringify(params.fieldChanges),
+            createdAt: now,
+          }
+          db.transaction((tx) => {
+            tx.insert(schema.componentHistory).values(row).run()
+            // Cap retention at 500 newest entries per component
+            const overflow = tx
+              .select({ id: schema.componentHistory.id })
+              .from(schema.componentHistory)
+              .where(eq(schema.componentHistory.componentId, params.componentId))
+              .orderBy(desc(schema.componentHistory.createdAt))
+              .limit(1000)
+              .offset(500)
+              .all()
+            if (overflow.length > 0) {
+              tx.delete(schema.componentHistory)
+                .where(
+                  inArray(
+                    schema.componentHistory.id,
+                    overflow.map((r) => r.id),
+                  ),
+                )
+                .run()
+            }
+          })
+          return mapHistoryRow(row)
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to record component history', cause }),
+      }),
+
+    listComponentHistory: (componentId, limit = 100) =>
+      Effect.try({
+        try: () => {
+          const clamped = Math.max(1, Math.min(500, Math.round(limit)))
+          return db
+            .select()
+            .from(schema.componentHistory)
+            .where(eq(schema.componentHistory.componentId, componentId))
+            .orderBy(desc(schema.componentHistory.createdAt))
+            .limit(clamped)
+            .all()
+            .map(mapHistoryRow)
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to list component history', cause }),
       }),
   }
 }

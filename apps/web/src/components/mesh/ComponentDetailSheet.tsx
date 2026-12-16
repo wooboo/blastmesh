@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ExternalLink,
+  History,
   ListChecks,
   Plus,
   Sparkles,
@@ -40,6 +41,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type {
   ComponentItem,
   CustomFieldDef,
@@ -64,6 +66,7 @@ import {
   updateEventStatusFn,
 } from '@/server/functions'
 import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
+import { NodeHistoryPanel } from './NodeHistoryPanel'
 
 interface ComponentDetailSheetProps {
   readonly component: ComponentItem | null
@@ -84,6 +87,8 @@ export function ComponentDetailSheet({
 }: ComponentDetailSheetProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [activeTab, setActiveTab] = useState<'overview' | 'history'>('overview')
+  const [historyRefreshToken, setHistoryRefreshToken] = useState(0)
   const [eventDialogOpen, setEventDialogOpen] = useState(false)
   const [eventKind, setEventKind] = useState<EventKind>('outage')
   const [eventTitle, setEventTitle] = useState('')
@@ -180,6 +185,7 @@ export function ComponentDetailSheet({
       await setComponentTagsFn({
         data: { componentId: component.id, tagIds: next },
       })
+      setHistoryRefreshToken((n) => n + 1)
       await onMutated()
     } catch (err) {
       setError(
@@ -275,6 +281,7 @@ export function ComponentDetailSheet({
         data: { componentId: component.id, customFields: nodeFieldDraft },
       })
       setEditingNodeFields(false)
+      setHistoryRefreshToken((n) => n + 1)
       await onMutated()
     } catch (err) {
       setError(
@@ -630,6 +637,32 @@ export function ComponentDetailSheet({
           </div>
           <SheetTitle className="mt-1 text-xl">{component.name}</SheetTitle>
           <SheetDescription>{component.description}</SheetDescription>
+          <div className="pt-2">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              value={activeTab}
+              onValueChange={(v) => {
+                if (v === 'overview' || v === 'history') setActiveTab(v)
+              }}
+              className="w-full justify-start"
+              aria-label="Node detail view"
+            >
+              <ToggleGroupItem
+                value="overview"
+                className="flex-1 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+              >
+                Overview
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="history"
+                className="flex-1 gap-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+              >
+                <History className="h-3.5 w-3.5" />
+                History
+              </ToggleGroupItem>
+            </ToggleGroup>
+          </div>
         </SheetHeader>
 
         <div className="mt-4 space-y-5 px-4 pb-6">
@@ -638,6 +671,15 @@ export function ComponentDetailSheet({
               {error}
             </div>
           )}
+
+          {activeTab === 'history' ? (
+            <NodeHistoryPanel
+              componentId={component.id}
+              tags={snapshot.tags}
+              refreshToken={historyRefreshToken}
+            />
+          ) : (
+            <>
 
           {/* Node Tags */}
           <div className="space-y-2 rounded-lg border bg-card p-3">
@@ -1267,6 +1309,8 @@ export function ComponentDetailSheet({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       </SheetContent>
     </Sheet>

@@ -1,4 +1,5 @@
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -163,6 +164,30 @@ export const subscriptions = sqliteTable(
     uniqueIndex('subscriptions_user_component_idx').on(
       table.userSub,
       table.componentId,
+    ),
+  ],
+)
+
+export const componentHistory = sqliteTable(
+  'component_history',
+  {
+    id: text('id').primaryKey(),
+    componentId: text('component_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    kind: text('kind', {
+      enum: ['created', 'tags', 'fields', 'probe', 'import'],
+    }).notNull(),
+    actor: text('actor').notNull(),
+    tagsAddedJson: text('tags_added_json').notNull().default('[]'),
+    tagsRemovedJson: text('tags_removed_json').notNull().default('[]'),
+    fieldChangesJson: text('field_changes_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('component_history_comp_created_idx').on(
+      table.componentId,
+      table.createdAt,
     ),
   ],
 )

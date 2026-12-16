@@ -66,6 +66,23 @@ export interface ImportGraphSummary {
   readonly preservedSubscriptions: number
 }
 
+export interface FieldChange {
+  readonly key: string
+  readonly before: CustomFieldValue | null
+  readonly after: CustomFieldValue | null
+}
+
+export interface NodeHistoryEntry {
+  readonly id: string
+  readonly componentId: string
+  readonly kind: 'created' | 'tags' | 'fields' | 'probe' | 'import'
+  readonly actor: string
+  readonly tagsAdded: ReadonlyArray<string>
+  readonly tagsRemoved: ReadonlyArray<string>
+  readonly fieldChanges: ReadonlyArray<FieldChange>
+  readonly createdAt: string
+}
+
 export interface BlastMeshClientOptions {
   readonly baseUrl: string
   readonly apiToken?: string | null
@@ -195,6 +212,21 @@ export class BlastMeshClient {
       `/api/v1/nodes/${encodeURIComponent(slug)}/probe-status`,
       payload,
     )
+  }
+
+  async getNodeHistory(
+    slug: string,
+    options?: { readonly limit?: number },
+  ): Promise<ReadonlyArray<NodeHistoryEntry>> {
+    const qs =
+      options?.limit !== undefined
+        ? `?limit=${encodeURIComponent(String(options.limit))}`
+        : ''
+    const res = await this.request<{
+      readonly slug: string
+      readonly history: ReadonlyArray<NodeHistoryEntry>
+    }>('GET', `/api/v1/nodes/${encodeURIComponent(slug)}/history${qs}`)
+    return res.history
   }
 
   // --- Edges (properties & tags) ---

@@ -8,6 +8,13 @@
       "when": 1797435541967,
       "tag": "0000_gifted_black_widow",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797439261113,
+      "tag": "0001_supreme_doctor_faustus",
+      "breakpoints": true
     }
   ]
 }

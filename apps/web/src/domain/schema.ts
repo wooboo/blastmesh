@@ -502,6 +502,43 @@ export interface ApplyNodeProbeStatusResult {
   readonly customFields: CustomFieldsMap
 }
 
+// --- Node Property & Tag History schemas ---
+
+export const ComponentHistoryKindSchema = Schema.Literals([
+  'created',
+  'tags',
+  'fields',
+  'probe',
+  'import',
+])
+export type ComponentHistoryKind = typeof ComponentHistoryKindSchema.Type
+
+export const FieldChangeSchema = Schema.Struct({
+  key: Schema.String,
+  before: Schema.NullOr(CustomFieldValueSchema),
+  after: Schema.NullOr(CustomFieldValueSchema),
+})
+export type FieldChange = typeof FieldChangeSchema.Type
+
+export const ComponentHistoryEntrySchema = Schema.Struct({
+  id: Schema.String,
+  componentId: Schema.String,
+  kind: ComponentHistoryKindSchema,
+  actor: Schema.String,
+  tagsAdded: Schema.Array(Schema.String),
+  tagsRemoved: Schema.Array(Schema.String),
+  fieldChanges: Schema.Array(FieldChangeSchema),
+  createdAt: Schema.String,
+})
+export type ComponentHistoryEntry = typeof ComponentHistoryEntrySchema.Type
+
+export const GetComponentHistoryInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  limit: Schema.Number,
+})
+export type GetComponentHistoryInput =
+  typeof GetComponentHistoryInputSchema.Type
+
 // --- URL search schemas (URL is the state) ---
 
 export const MeshModeSchema = Schema.Literals([

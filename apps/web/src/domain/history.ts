@@ -1,0 +1,89 @@
+import type { CustomFieldsMap, FieldChange } from './schema'
+
+export function diffTagSlugs(
+  before: ReadonlyArray<string>,
+  after: ReadonlyArray<string>,
+): {
+  readonly added: ReadonlyArray<string>
+  readonly removed: ReadonlyArray<string>
+} {
+  const beforeSet = new Set(before)
+  const afterSet = new Set(after)
+
+  const added = Array.from(afterSet)
+    .filter((s) => !beforeSet.has(s))
+    .sort()
+  const removed = Array.from(beforeSet)
+    .filter((s) => !afterSet.has(s))
+    .sort()
+
+  return { added, removed }
+}
+
+export function diffCustomFields(
+  before: CustomFieldsMap,
+  after: CustomFieldsMap,
+): ReadonlyArray<FieldChange> {
+  const keys = Array.from(
+    new Set([...Object.keys(before), ...Object.keys(after)]),
+  ).sort()
+
+  const changes: Array<FieldChange> = []
+  for (const key of keys) {
+    const prev = before[key] ?? null
+    const next = after[key] ?? null
+    if (prev !== next) {
+      changes.push({ key, before: prev, after: next })
+    }
+  }
+  return changes
+}
+
+function isCheckedAtKey(key: string): boolean {
+  return key === 'probe_checked_at' || key.endsWith('.checked_at')
+}
+
+function isLatencyKey(key: string): boolean {
+  return key === 'probe_latency_ms' || key.endsWith('.latency_ms')
+}
+
+/**
+ * Decide whether a probe update is meaningful enough to record in component history:
+ * - Always record tag transitions (`probe-up` <-> `probe-down` <-> `probe-degraded`).
+ * - Always record changes to non-heartbeat fields (error, http_status, kind, endpoint, etc.).
+ * - Always record significant latency shifts (>= 25ms AND >= 20% delta).
+ * - Record periodic heartbeat samples if >= 15 minutes passed since last recorded entry.
+ */
+export function shouldRecordProbeHistory(params: {
+  readonly tagChanged: boolean
+  readonly fieldChanges: ReadonlyArray<FieldChange>
+  readonly lastRecordedAtIso: string | null
+  readonly nowIso?: string
+}): boolean {
+  if (params.tagChanged) return true
+  if (params.fieldChanges.length === 0) return false
+
+  for (const ch of params.fieldChanges) {
+    if (isCheckedAtKey(ch.key)) continue
+    if (isLatencyKey(ch.key)) {
+      if (typeof ch.before !== 'number' || typeof ch.after !== 'number') {
+        return true
+      }
+      const delta = Math.abs(ch.after - ch.before)
+      const base = Math.max(1, ch.before)
+      if (delta >= 25 && delta / base >= 0.2) {
+        return true
+      }
+      continue
+    }
+    // Any other property change (error, http_status, kind, config) is always meaningful
+    return true
+  }
+
+  // Only checked_at / minor latency jitter changed — record at most once every 15m
+  if (!params.lastRecordedAtIso) return true
+  const prevMs = Date.parse(params.lastRecordedAtIso)
+  const nowMs = params.nowIso ? Date.parse(params.nowIso) : Date.now()
+  if (Number.isNaN(prevMs)) return true
+  return nowMs - prevMs >= 15 * 60 * 1000
+}

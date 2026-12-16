@@ -515,6 +515,19 @@ describe('OIDC role mapping & BlastMeshService', () => {
         expect(nodes[0]?.customFields.endpoint).toBe(
           'https://id.example.test/healthz',
         )
+
+        // Verify node history recorded creation, probe-up, and probe-down transitions
+        // while skipping the unchanged repeat probe-up tick
+        const history = yield* svc.listNodeHistoryBySlug('identity-api', 50)
+        expect(history.length).toBeGreaterThanOrEqual(3)
+        expect(history[0]?.kind).toBe('probe')
+        expect(history[0]?.tagsAdded).toEqual(['probe-down'])
+        expect(history[0]?.tagsRemoved).toEqual(['probe-up'])
+        expect(
+          history[0]?.fieldChanges.some(
+            (c) => c.key === 'probe_error' && c.after === 'Timeout',
+          ),
+        ).toBe(true)
       }).pipe(Effect.provide(layer)),
     )
   })

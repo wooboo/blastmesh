@@ -10,6 +10,7 @@ import {
   CreateTagInputSchema,
   DeleteCustomFieldInputSchema,
   DeleteTagInputSchema,
+  GetComponentHistoryInputSchema,
   ImportGraphInputSchema,
   SetComponentCustomFieldsInputSchema,
   SetComponentTagsInputSchema,
@@ -272,6 +273,17 @@ export const importGraphFn = createServerFn({ method: 'POST' })
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         return yield* svc.importGraph(user, data)
+      }),
+    )
+  })
+
+export const getComponentHistoryFn = createServerFn({ method: 'GET' })
+  .validator(Schema.toStandardSchemaV1(GetComponentHistoryInputSchema))
+  .handler(async ({ data }) => {
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.listComponentHistory(data.componentId, data.limit)
       }),
     )
   })
