@@ -1,0 +1,39 @@
+import { createFileRoute } from '@tanstack/react-router'
+import { Cause, Effect, Exit } from 'effect'
+import { appRuntime } from '@/server/runtime'
+import { BlastMeshService } from '@/server/service'
+
+export const Route = createFileRoute('/api/v1/nodes')({
+  server: {
+    handlers: {
+      GET: async () => {
+        const exit = await appRuntime.runPromiseExit(
+          Effect.gen(function* () {
+            const svc = yield* BlastMeshService
+            return yield* svc.listNodesForApi()
+          }),
+        )
+
+        if (Exit.isSuccess(exit)) {
+          return new Response(JSON.stringify({ nodes: exit.value }), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          })
+        }
+
+        const failure = Cause.findErrorOption(exit.cause)
+        const message =
+          failure._tag === 'Some'
+            ? failure.value.message
+            : 'Failed to load nodes'
+        return new Response(JSON.stringify({ error: message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        })
+      },
+    },
+  },
+})

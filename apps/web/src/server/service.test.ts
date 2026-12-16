@@ -1,0 +1,521 @@
+import { Effect, Exit, Layer } from 'effect'
+import { describe, expect, it } from 'vitest'
+import { createDatabase } from '@/db/client'
+import type { SessionUser } from '@/domain/schema'
+import { resolveRoleFromGroups } from './rbac'
+import { BlastMeshRepo, makeSqliteRepo } from './repo'
+import { BlastMeshService, BlastMeshServiceLive } from './service'
+
+const adminUser: SessionUser = {
+  sub: 'u-admin',
+  name: 'Admin',
+  email: 'admin@example.com',
+  role: 'admin',
+  groups: ['blastmesh-admins'],
+  authMode: 'oidc',
+}
+
+const paymentsOwner: SessionUser = {
+  sub: 'u-owner',
+  name: 'Payments Owner',
+  email: 'owner@example.com',
+  role: 'component_owner',
+  groups: ['blastmesh-owners', 'team-payments'],
+  authMode: 'oidc',
+}
+
+const viewerUser: SessionUser = {
+  sub: 'u-viewer',
+  name: 'Viewer',
+  email: 'viewer@example.com',
+  role: 'user',
+  groups: ['team-retail'],
+  authMode: 'oidc',
+}
+
+function makeTestLayer() {
+  const { db } = createDatabase(':memory:', { runSeed: false })
+  const repoLayer = Layer.succeed(BlastMeshRepo, makeSqliteRepo(db))
+  return BlastMeshServiceLive.pipe(Layer.provide(repoLayer))
+}
+
+describe('OIDC role mapping & BlastMeshService', () => {
+  it('maps OIDC groups into admin, component_owner, and user roles', () => {
+    const cfg = {
+      adminGroup: 'blastmesh-admins',
+      ownerGroup: 'blastmesh-owners',
+    }
+    expect(resolveRoleFromGroups(['blastmesh-admins'], cfg)).toBe('admin')
+    expect(resolveRoleFromGroups(['blastmesh-owners'], cfg)).toBe(
+      'component_owner',
+    )
+    expect(resolveRoleFromGroups(['everyone'], cfg)).toBe('user')
+  })
+
+  it('enforces RBAC on component creation, events, and subscriptions', async () => {
+    const layer = makeTestLayer()
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+
+        // Viewer cannot create a component
+        const deniedCreate = yield* Effect.exit(
+          svc.createComponent(viewerUser, {
+            name: 'Blocked',
+            slug: 'blocked',
+            team: 'Retail',
+            ownerGroup: 'team-retail',
+            description: 'Should fail',
+            tier: 1,
+            tagIds: [],
+            customFields: {},
+          }),
+        )
+        expect(Exit.isFailure(deniedCreate)).toBe(true)
+
+        // Admin defines separate node & dependency tags and custom fields
+        const coreNodeTag = yield* svc.createTag(adminUser, {
+          scope: 'node',
+          name: 'Tier-0 Core',
+          slug: 'tier-0-core',
+          description: 'Core system',
+          color: '#2563eb',
+          lineWidth: 4,
+          lineStyle: 'double',
+          animationType: null,
+          computedRule: null,
+        })
+        const bizDepTag = yield* svc.createTag(adminUser, {
+          scope: 'dependency',
+          name: 'Business',
+          slug: 'business',
+          description: 'Business SLA',
+          color: '#16a34a',
+          lineWidth: null,
+          lineStyle: null,
+          animationType: 'flow',
+          computedRule: null,
+        })
+        yield* svc.createCustomField(adminUser, {
+          scope: 'node',
+          key: 'sla_tier',
+          label: 'SLA Target',
+          fieldType: 'select',
+          options: ['99.99%', '99.9%'],
+          showOnGraph: true,
+          computedRule: null,
+        })
+
+        // Admin creates two components and links them
+        const ledger = yield* svc.createComponent(adminUser, {
+          name: 'Core Ledger',
+          slug: 'core-ledger',
+          team: 'Core Banking',
+          ownerGroup: 'team-core',
+          description: 'Ledger',
+          tier: 0,
+          tagIds: [coreNodeTag.id],
+          customFields: { sla_tier: '99.99%' },
+        })
+        const payments = yield* svc.createComponent(adminUser, {
+          name: 'Payments',
+          slug: 'payments',
+          team: 'Payments',
+          ownerGroup: 'team-payments',
+          description: 'Payments engine',
+          tier: 1,
+          tagIds: [],
+          customFields: {},
+        })
+        const dep1 = yield* svc.createDependency(adminUser, {
+          sourceId: ledger.id,
+          targetId: payments.id,
+          type: 'degraded',
+          impactDescription: 'Degrades payments',
+          tagIds: [bizDepTag.id],
+          customFields: { protocol: 'gRPC' },
+        })
+        expect(dep1.tagIds).toEqual([bizDepTag.id])
+        expect(dep1.customFields).toEqual({ protocol: 'gRPC' })
+
+        // Cross-scope tag assignment must fail validation
+        const wrongScope = yield* Effect.exit(
+          svc.setComponentTags(adminUser, {
+            componentId: ledger.id,
+            tagIds: [bizDepTag.id],
+          }),
+        )
+        expect(Exit.isFailure(wrongScope)).toBe(true)
+
+        yield* svc.createDependency(adminUser, {
+          sourceId: ledger.id,
+          targetId: payments.id,
+          type: 'hard',
+          impactDescription: 'Halts settlement cutoff',
+          tagIds: [bizDepTag.id],
+          customFields: {},
+        })
+        yield* svc.createDependency(adminUser, {
+          sourceId: payments.id,
+          targetId: ledger.id,
+          type: 'async',
+          impactDescription: 'Reconciliation feed lags',
+          tagIds: [],
+          customFields: {},
+        })
+
+        // Payments owner cannot report an outage on Core Ledger (different ownerGroup)
+        const wrongTeamEvent = yield* Effect.exit(
+          svc.createEvent(paymentsOwner, {
+            componentId: ledger.id,
+            kind: 'outage',
+            status: 'active',
+            title: 'Unauthorized outage',
+            description: '',
+            startsAt: new Date().toISOString(),
+            endsAt: null,
+            externalSource: null,
+            externalRef: null,
+          }),
+        )
+        expect(Exit.isFailure(wrongTeamEvent)).toBe(true)
+
+        // Payments owner CAN report an outage on Payments
+        const ownEvent = yield* svc.createEvent(paymentsOwner, {
+          componentId: payments.id,
+          kind: 'outage',
+          status: 'active',
+          title: 'Payment queue stalled',
+          description: 'Retry backlog',
+          startsAt: new Date().toISOString(),
+          endsAt: null,
+          externalSource: null,
+          externalRef: null,
+        })
+        expect(ownEvent.status).toBe('active')
+
+        // Viewer CAN monitor Payments and immediately see it as impacted
+        yield* svc.toggleSubscription(viewerUser, {
+          componentId: payments.id,
+          monitored: true,
+          notifyPlanned: true,
+          notifyUnplanned: true,
+        })
+        const snap = yield* svc.getMeshSnapshot(viewerUser)
+        expect(snap.propagation.impactedMonitoredIds).toEqual([payments.id])
+
+        // Resolve the event and confirm impact clears
+        yield* svc.updateEventStatus(paymentsOwner, {
+          eventId: ownEvent.id,
+          status: 'resolved',
+        })
+        const afterResolve = yield* svc.getMeshSnapshot(viewerUser)
+        expect(afterResolve.propagation.impactedMonitoredIds).toEqual([])
+
+        return afterResolve
+      }).pipe(Effect.provide(layer)),
+    )
+
+    expect(result.components).toHaveLength(2)
+  })
+
+  it('exports graph JSON, applies edits on import, preserves subscriptions, and rejects invalid JSON atomically', async () => {
+    const layer = makeTestLayer()
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+
+        const nodeTag = yield* svc.createTag(adminUser, {
+          scope: 'node',
+          name: 'PCI Scope',
+          slug: 'pci-scope',
+          description: 'PCI',
+          color: '#e11d48',
+          lineWidth: 2,
+          lineStyle: 'solid',
+          animationType: null,
+          computedRule: null,
+        })
+        const depTag = yield* svc.createTag(adminUser, {
+          scope: 'dependency',
+          name: 'Technical',
+          slug: 'technical',
+          description: 'Runtime API',
+          color: '#2563eb',
+          lineWidth: 2,
+          lineStyle: 'solid',
+          animationType: 'flow',
+          computedRule: null,
+        })
+        yield* svc.createCustomField(adminUser, {
+          scope: 'node',
+          key: 'region',
+          label: 'Region',
+          fieldType: 'text',
+          options: [],
+          showOnGraph: true,
+          computedRule: null,
+        })
+
+        const a = yield* svc.createComponent(adminUser, {
+          name: 'Auth Service',
+          slug: 'auth-service',
+          team: 'Identity',
+          ownerGroup: 'team-identity',
+          description: 'Auth',
+          tier: 0,
+          tagIds: [nodeTag.id],
+          customFields: { region: 'eu-west-1' },
+        })
+        const b = yield* svc.createComponent(adminUser, {
+          name: 'Mobile App',
+          slug: 'mobile-app',
+          team: 'Mobile',
+          ownerGroup: 'team-mobile',
+          description: 'App',
+          tier: 2,
+          tagIds: [],
+          customFields: {},
+        })
+        yield* svc.createDependency(adminUser, {
+          sourceId: a.id,
+          targetId: b.id,
+          type: 'hard',
+          impactDescription: 'Login unavailable',
+          tagIds: [depTag.id],
+          customFields: { protocol: 'HTTPS' },
+        })
+        yield* svc.createEvent(adminUser, {
+          componentId: a.id,
+          kind: 'outage',
+          status: 'active',
+          title: 'Token signing error',
+          description: 'HSM timeout',
+          startsAt: new Date().toISOString(),
+          endsAt: null,
+          externalSource: null,
+          externalRef: null,
+        })
+        yield* svc.toggleSubscription(viewerUser, {
+          componentId: b.id,
+          monitored: true,
+          notifyPlanned: true,
+          notifyUnplanned: true,
+        })
+
+        // 1. Export portable JSON
+        const exported = yield* svc.exportGraph()
+        expect(exported.version).toBe(1)
+        expect(exported.components).toHaveLength(2)
+        expect(exported.dependencies).toHaveLength(1)
+        expect(exported.dependencies[0]?.source).toBe('auth-service')
+        expect(exported.dependencies[0]?.target).toBe('mobile-app')
+        expect(exported.events).toHaveLength(1)
+
+        // 2. Viewer cannot import
+        const deniedImport = yield* Effect.exit(
+          svc.importGraph(viewerUser, { json: JSON.stringify(exported) }),
+        )
+        expect(Exit.isFailure(deniedImport)).toBe(true)
+
+        // 3. Invalid JSON referencing unknown slug fails atomically without altering DB
+        const broken = {
+          ...exported,
+          dependencies: [
+            ...exported.dependencies,
+            {
+              source: 'does-not-exist',
+              target: 'mobile-app',
+              type: 'hard',
+              impactDescription: 'Broken link',
+              tags: [],
+              customFields: {},
+            },
+          ],
+        }
+        const failedImport = yield* Effect.exit(
+          svc.importGraph(adminUser, { json: JSON.stringify(broken) }),
+        )
+        expect(Exit.isFailure(failedImport)).toBe(true)
+        const intact = yield* svc.getMeshSnapshot(viewerUser)
+        expect(intact.components).toHaveLength(2)
+        expect(intact.dependencies).toHaveLength(1)
+
+        // 4. Modify exported JSON (add new node + link + tweak tag color) and import
+        const modified = {
+          ...exported,
+          tags: exported.tags.map((t) =>
+            t.slug === 'technical' ? { ...t, color: '#16a34a' } : t,
+          ),
+          components: [
+            ...exported.components,
+            {
+              slug: 'web-portal',
+              name: 'Web Portal',
+              team: 'Web',
+              ownerGroup: null,
+              description: 'Customer web app',
+              tier: 2,
+              tags: [],
+              customFields: { region: 'eu-central-1' },
+            },
+          ],
+          dependencies: [
+            ...exported.dependencies,
+            {
+              source: 'auth-service',
+              target: 'web-portal',
+              type: 'degraded',
+              impactDescription: 'Web login degraded',
+              tags: ['technical'],
+              customFields: {},
+            },
+          ],
+        }
+
+        const summary = yield* svc.importGraph(adminUser, {
+          json: JSON.stringify(modified),
+        })
+        expect(summary.components).toBe(3)
+        expect(summary.dependencies).toBe(2)
+        expect(summary.events).toBe(1)
+        expect(summary.preservedSubscriptions).toBe(1)
+
+        // Verify updated graph & preserved subscription + impact propagation
+        const updated = yield* svc.getMeshSnapshot(viewerUser)
+        expect(updated.components.map((c) => c.slug).sort()).toEqual([
+          'auth-service',
+          'mobile-app',
+          'web-portal',
+        ])
+        expect(
+          updated.tags.find((t) => t.slug === 'technical')?.color,
+        ).toBe('#16a34a')
+        expect(updated.subscriptions).toHaveLength(1)
+        expect(updated.propagation.impactedMonitoredIds).toHaveLength(1)
+
+        // 5. Importing topology without "events" preserves existing events
+        const withoutEvents = { ...modified, events: null }
+        const summary2 = yield* svc.importGraph(adminUser, {
+          json: JSON.stringify(withoutEvents),
+        })
+        expect(summary2.events).toBe(1)
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  it('updates node probe status tags and metrics via API without clobbering unrelated tags or fields', async () => {
+    const layer = makeTestLayer()
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+
+        const coreTag = yield* svc.createTag(adminUser, {
+          scope: 'node',
+          name: 'Core',
+          slug: 'core',
+          description: 'Core system',
+          color: '#2563eb',
+          lineWidth: 2,
+          lineStyle: 'solid',
+          animationType: null,
+          computedRule: null,
+        })
+
+        yield* svc.createComponent(adminUser, {
+          name: 'Identity API',
+          slug: 'identity-api',
+          team: 'Identity',
+          ownerGroup: 'team-identity',
+          description: 'Auth',
+          tier: 0,
+          tagIds: [coreTag.id],
+          customFields: { endpoint: 'https://id.example.test/healthz' },
+        })
+
+        // Viewer cannot push probe status
+        const denied = yield* Effect.exit(
+          svc.applyNodeProbeStatus(viewerUser, {
+            slug: 'identity-api',
+            statusTag: 'probe-up',
+            managedTags: ['probe-up', 'probe-down'],
+            autoCreateTag: null,
+            customFields: null,
+          }),
+        )
+        expect(Exit.isFailure(denied)).toBe(true)
+
+        // Probe auto-creates probe-up and attaches it while keeping "core" and "endpoint"
+        const upRes = yield* svc.applyNodeProbeStatus(adminUser, {
+          slug: 'identity-api',
+          statusTag: 'probe-up',
+          managedTags: ['probe-up', 'probe-degraded', 'probe-down'],
+          autoCreateTag: {
+            name: 'Probe Up',
+            description: 'Healthy endpoint',
+            color: '#16a34a',
+            lineWidth: null,
+            lineStyle: null,
+          },
+          customFields: {
+            probe_latency_ms: 38,
+            probe_http_status: 200,
+          },
+        })
+        expect(upRes.tagChanged).toBe(true)
+        expect(upRes.tags).toEqual(['core', 'probe-up'])
+        expect(upRes.customFields).toEqual({
+          endpoint: 'https://id.example.test/healthz',
+          probe_latency_ms: 38,
+          probe_http_status: 200,
+        })
+
+        // Repeating the same status reports tagChanged = false
+        const repeatRes = yield* svc.applyNodeProbeStatus(adminUser, {
+          slug: 'identity-api',
+          statusTag: 'probe-up',
+          managedTags: ['probe-up', 'probe-degraded', 'probe-down'],
+          autoCreateTag: null,
+          customFields: { probe_latency_ms: 41 },
+        })
+        expect(repeatRes.tagChanged).toBe(false)
+
+        // Transitioning to probe-down replaces probe-up but keeps "core"
+        const downRes = yield* svc.applyNodeProbeStatus(adminUser, {
+          slug: 'identity-api',
+          statusTag: 'probe-down',
+          managedTags: ['probe-up', 'probe-degraded', 'probe-down'],
+          autoCreateTag: {
+            name: 'Probe Down',
+            description: 'Endpoint failed',
+            color: '#ef4444',
+            lineWidth: 4,
+            lineStyle: 'solid',
+          },
+          customFields: {
+            probe_latency_ms: 5002,
+            probe_http_status: null,
+            probe_error: 'Timeout',
+          },
+        })
+        expect(downRes.tagChanged).toBe(true)
+        expect(downRes.tags).toEqual(['core', 'probe-down'])
+        expect(downRes.customFields).toEqual({
+          endpoint: 'https://id.example.test/healthz',
+          probe_latency_ms: 5002,
+          probe_error: 'Timeout',
+        })
+
+        const nodes = yield* svc.listNodesForApi()
+        expect(nodes).toHaveLength(1)
+        expect(nodes[0]?.tags).toEqual(['core', 'probe-down'])
+        expect(nodes[0]?.customFields.endpoint).toBe(
+          'https://id.example.test/healthz',
+        )
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+})

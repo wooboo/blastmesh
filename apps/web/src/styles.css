@@ -1,0 +1,216 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@xyflow/react/dist/style.css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.96 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.96 0 0);
+  --muted-foreground: oklch(0.5 0 0);
+  --accent: oklch(0.95 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.905 0 0);
+  --input: oklch(0.905 0 0);
+  --ring: oklch(0.65 0 0);
+  --radius: 0.5rem;
+
+  /* Semantic BlastMesh status tokens */
+  --status-operational: oklch(0.55 0.16 150);
+  --status-operational-bg: oklch(0.95 0.04 150);
+  --status-outage: oklch(0.57 0.23 26);
+  --status-outage-bg: oklch(0.95 0.05 26);
+  --status-degraded: oklch(0.63 0.19 50);
+  --status-degraded-bg: oklch(0.96 0.05 55);
+  --status-delayed: oklch(0.62 0.15 80);
+  --status-delayed-bg: oklch(0.96 0.05 85);
+  --status-planned: oklch(0.53 0.18 255);
+  --status-planned-bg: oklch(0.95 0.04 255);
+  --status-release: oklch(0.54 0.14 295);
+  --status-release-bg: oklch(0.95 0.04 295);
+  --status-monitored: oklch(0.68 0.18 82);
+
+  /* Dependency category tokens */
+  --cat-technical: oklch(0.52 0.14 235);
+  --cat-technical-bg: oklch(0.94 0.03 235);
+  --cat-logical: oklch(0.52 0.15 295);
+  --cat-logical-bg: oklch(0.94 0.03 295);
+  --cat-business: oklch(0.54 0.15 160);
+  --cat-business-bg: oklch(0.94 0.03 160);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.98 0 0);
+  --card: oklch(0.185 0 0);
+  --card-foreground: oklch(0.98 0 0);
+  --popover: oklch(0.185 0 0);
+  --popover-foreground: oklch(0.98 0 0);
+  --primary: oklch(0.96 0 0);
+  --primary-foreground: oklch(0.18 0 0);
+  --secondary: oklch(0.25 0 0);
+  --secondary-foreground: oklch(0.98 0 0);
+  --muted: oklch(0.24 0 0);
+  --muted-foreground: oklch(0.69 0 0);
+  --accent: oklch(0.26 0 0);
+  --accent-foreground: oklch(0.98 0 0);
+  --destructive: oklch(0.65 0.22 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --border: oklch(0.29 0 0);
+  --input: oklch(0.29 0 0);
+  --ring: oklch(0.55 0 0);
+
+  /* Semantic BlastMesh status tokens (dark) */
+  --status-operational: oklch(0.72 0.16 150);
+  --status-operational-bg: oklch(0.24 0.05 150);
+  --status-outage: oklch(0.68 0.22 25);
+  --status-outage-bg: oklch(0.27 0.08 25);
+  --status-degraded: oklch(0.76 0.17 55);
+  --status-degraded-bg: oklch(0.28 0.07 55);
+  --status-delayed: oklch(0.78 0.15 85);
+  --status-delayed-bg: oklch(0.28 0.06 85);
+  --status-planned: oklch(0.72 0.16 255);
+  --status-planned-bg: oklch(0.26 0.07 255);
+  --status-release: oklch(0.74 0.15 295);
+  --status-release-bg: oklch(0.26 0.06 295);
+  --status-monitored: oklch(0.8 0.16 82);
+
+  /* Dependency category tokens (dark) */
+  --cat-technical: oklch(0.74 0.14 235);
+  --cat-technical-bg: oklch(0.25 0.05 235);
+  --cat-logical: oklch(0.76 0.14 295);
+  --cat-logical-bg: oklch(0.25 0.05 295);
+  --cat-business: oklch(0.74 0.14 160);
+  --cat-business-bg: oklch(0.25 0.05 160);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    margin: 0;
+  }
+}
+
+/* React Flow semantic overrides */
+.react-flow {
+  --xy-background-color: var(--background);
+  --xy-edge-stroke: var(--border);
+  --xy-edge-stroke-selected: var(--primary);
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-color-hover: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: color-mix(in oklch, var(--background) 70%, transparent);
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+@keyframes blastmesh-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes blastmesh-pulse-ring {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--pulse-color, var(--status-outage)) 45%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in oklch, var(--pulse-color, var(--status-outage)) 0%, transparent);
+  }
+}
+
+@keyframes blastmesh-edge-pulse {
+  0%,
+  100% {
+    opacity: 0.95;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.blastmesh-edge-active {
+  stroke-dasharray: 7 5;
+  animation: blastmesh-flow 0.65s linear infinite;
+}
+
+.blastmesh-edge-planned {
+  stroke-dasharray: 6 6;
+  animation: blastmesh-flow 1.4s linear infinite;
+}
+
+.blastmesh-edge-tag-flow {
+  animation: blastmesh-flow 1.2s linear infinite;
+}
+
+.blastmesh-edge-tag-marching {
+  animation: blastmesh-flow 0.45s linear infinite;
+}
+
+.blastmesh-edge-tag-pulse {
+  animation: blastmesh-edge-pulse 1.8s ease-in-out infinite;
+}
+
+.blastmesh-node-pulse {
+  animation: blastmesh-pulse-ring 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blastmesh-edge-active,
+  .blastmesh-edge-planned,
+  .blastmesh-edge-tag-flow,
+  .blastmesh-edge-tag-marching,
+  .blastmesh-edge-tag-pulse,
+  .blastmesh-node-pulse {
+    animation: none;
+  }
+}

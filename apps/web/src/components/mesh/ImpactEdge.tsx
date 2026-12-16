@@ -1,0 +1,360 @@
+import { Sparkles } from 'lucide-react'
+import {
+  BaseEdge,
+  EdgeLabelRenderer,
+  getBezierPath,
+  type Edge,
+  type EdgeProps,
+} from '@xyflow/react'
+import type { DependencyItem, ImpactSeverity, TagItem } from '@/domain/schema'
+import type { MixedTagStyle } from '@/domain/tag-style'
+import { DEPENDENCY_BADGE_LABELS, SEVERITY_STYLES } from './status-styles'
+
+export interface ImpactEdgeData extends Record<string, unknown> {
+  readonly dependencies: ReadonlyArray<DependencyItem>
+  readonly depTags: ReadonlyArray<TagItem>
+  readonly mixedStyle: MixedTagStyle | null
+  readonly graphFields: ReadonlyArray<{ readonly label: string; readonly value: string }>
+  readonly activeSeverity: ImpactSeverity | null
+  readonly plannedSeverity: ImpactSeverity | null
+  readonly reachesMonitored: boolean
+  readonly isBidirectional: boolean
+  readonly isReverse: boolean
+  readonly dimmed: boolean
+  readonly eventFilter: 'all' | 'active' | 'planned'
+}
+
+export type BlastMeshEdge = Edge<ImpactEdgeData, 'impact'>
+
+function computeBowedPath(
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  bendSign: 1 | -1,
+): { path: string; labelX: number; labelY: number } {
+  const dx = tx - sx
+  const dy = ty - sy
+  const len = Math.hypot(dx, dy) || 1
+  const nx = -dy / len
+  const ny = dx / len
+  const offset = Math.min(68, Math.max(40, len * 0.22)) * bendSign
+  const cx = (sx + tx) / 2 + nx * offset
+  const cy = (sy + ty) / 2 + ny * offset
+  const labelX = 0.25 * sx + 0.5 * cx + 0.25 * tx
+  const labelY = 0.25 * sy + 0.5 * cy + 0.25 * ty
+  return {
+    path: `M ${sx} ${sy} Q ${cx} ${cy} ${tx} ${ty}`,
+    labelX,
+    labelY,
+  }
+}
+
+export function ImpactEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  data,
+}: EdgeProps<BlastMeshEdge>) {
+  const isBidirectional = data?.isBidirectional ?? false
+  const isReverse = data?.isReverse ?? false
+
+  let edgePath: string
+  let labelX: number
+  let labelY: number
+
+  if (isBidirectional) {
+    const bowed = computeBowedPath(sourceX, sourceY, targetX, targetY, -1)
+    edgePath = bowed.path
+    labelX = bowed.labelX
+    labelY = bowed.labelY
+  } else {
+    const [p, lx, ly] = getBezierPath({
+      sourceX,
+      sourceY,
+      sourcePosition,
+      targetX,
+      targetY,
+      targetPosition,
+    })
+    edgePath = p
+    labelX = lx
+    labelY = ly
+  }
+
+  if (!data) {
+    return <BaseEdge id={id} path={edgePath} />
+  }
+
+  const {
+    dependencies,
+    depTags,
+    mixedStyle,
+    graphFields,
+    activeSeverity,
+    plannedSeverity,
+    reachesMonitored,
+    dimmed,
+    eventFilter,
+  } = data
+
+  const showActive = activeSeverity !== null && eventFilter !== 'planned'
+  const hasPlannedDowntime =
+    plannedSeverity !== null && plannedSeverity !== 'release'
+  const showPlanned = hasPlannedDowntime && eventFilter !== 'active'
+  const hasDowntime = (showActive || showPlanned) && !dimmed
+
+  const severityColor = showActive
+    ? SEVERITY_STYLES[activeSeverity!].colorVar
+    : showPlanned
+      ? SEVERITY_STYLES[plannedSeverity!].colorVar
+      : null
+
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const markerId = `blastmesh-arrow-${safeId}`
+  const gradId = `blastmesh-grad-${safeId}`
+  const hasMultiTagGradient =
+    !dimmed && !hasDowntime && (mixedStyle?.colors.length ?? 0) > 1
+
+  const tagMixedColor = mixedStyle?.color ?? null
+  const solidStrokeColor = hasDowntime
+    ? severityColor!
+    : !dimmed && tagMixedColor
+      ? tagMixedColor
+      : 'var(--muted-foreground)'
+
+  const strokeRef = hasMultiTagGradient ? `url(#${gradId})` : solidStrokeColor
+
+  // Mix tag width with downtime emphasis
+  const baseWidth = mixedStyle?.lineWidth ?? 1.75
+  const strokeWidth = hasDowntime
+    ? Math.max(reachesMonitored ? 3.25 : 2.5, baseWidth)
+    : baseWidth
+
+  // Mix tag line style (solid / dashed / dotted / double)
+  const isDouble = !dimmed && Boolean(mixedStyle?.isDouble)
+  const tagAnim = !dimmed ? mixedStyle?.animationType ?? null : null
+
+  const needsDashForAnim = tagAnim === 'flow' || tagAnim === 'marching'
+  const strokeDasharray = hasDowntime
+    ? mixedStyle?.strokeDasharray ?? (showActive ? '7 5' : '6 6')
+    : mixedStyle?.strokeDasharray ?? (needsDashForAnim ? '7 5' : undefined)
+
+  const animClass = hasDowntime
+    ? showActive
+      ? 'blastmesh-edge-active'
+      : 'blastmesh-edge-planned'
+    : tagAnim === 'flow'
+      ? 'blastmesh-edge-tag-flow'
+      : tagAnim === 'marching'
+        ? 'blastmesh-edge-tag-marching'
+        : tagAnim === 'pulse'
+          ? 'blastmesh-edge-tag-pulse'
+          : undefined
+
+  const showBeamDot =
+    !dimmed && ((hasDowntime && reachesMonitored) || tagAnim === 'beam')
+
+  const lineOpacity = dimmed
+    ? 0.1
+    : hasDowntime
+      ? 1
+      : tagMixedColor || isDouble || tagAnim
+        ? 0.72
+        : 0.45
+
+  const dirArrow = isReverse ? '←' : '→'
+  const uniqueImpactTypes = Array.from(new Set(dependencies.map((d) => d.type)))
+
+  return (
+    <>
+      <defs>
+        {hasMultiTagGradient && mixedStyle && (
+          <linearGradient
+            id={gradId}
+            gradientUnits="userSpaceOnUse"
+            x1={sourceX}
+            y1={sourceY}
+            x2={targetX}
+            y2={targetY}
+          >
+            {mixedStyle.colors.map((c, idx) => (
+              <stop
+                key={`${c}-${idx}`}
+                offset={`${(idx / (mixedStyle.colors.length - 1)) * 100}%`}
+                stopColor={c}
+              />
+            ))}
+          </linearGradient>
+        )}
+        <marker
+          id={markerId}
+          viewBox="0 0 12 12"
+          refX="10.5"
+          refY="6"
+          markerWidth={hasDowntime ? '13' : '11'}
+          markerHeight={hasDowntime ? '13' : '11'}
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path
+            d="M 1 1.5 L 11 6 L 1 10.5 L 3.2 6 Z"
+            fill={solidStrokeColor}
+            fillOpacity={dimmed ? 0.16 : hasDowntime ? 1 : 0.8}
+          />
+        </marker>
+      </defs>
+
+      {/* Soft halo under downtime edges, or double-line outer rail */}
+      {isDouble ? (
+        <>
+          <path
+            d={edgePath}
+            fill="none"
+            stroke={strokeRef}
+            strokeWidth={strokeWidth + 3.5}
+            opacity={lineOpacity}
+            className={animClass === 'blastmesh-edge-tag-pulse' ? animClass : undefined}
+          />
+          <path
+            d={edgePath}
+            fill="none"
+            stroke="var(--background)"
+            strokeWidth={Math.max(1.5, strokeWidth - 0.5)}
+            opacity={dimmed ? 0.2 : 1}
+          />
+          <BaseEdge
+            id={`${id}-base`}
+            path={edgePath}
+            markerEnd={`url(#${markerId})`}
+            style={{
+              stroke: 'transparent',
+              strokeWidth: 1,
+            }}
+          />
+        </>
+      ) : (
+        <BaseEdge
+          id={`${id}-base`}
+          path={edgePath}
+          markerEnd={`url(#${markerId})`}
+          style={{
+            stroke: hasDowntime
+              ? `color-mix(in oklch, ${solidStrokeColor} 28%, transparent)`
+              : strokeRef,
+            strokeWidth: hasDowntime ? strokeWidth + 2.5 : strokeWidth,
+            strokeDasharray: hasDowntime ? undefined : strokeDasharray,
+            strokeLinecap: 'round',
+            opacity: lineOpacity,
+          }}
+        />
+      )}
+
+      {/* Animated overlay for downtime OR animated tag lines */}
+      {(hasDowntime || (animClass && !isDouble)) && (
+        <path
+          id={id}
+          d={edgePath}
+          fill="none"
+          markerEnd={`url(#${markerId})`}
+          className={animClass}
+          style={{
+            stroke: strokeRef,
+            strokeWidth,
+            strokeDasharray,
+            opacity: lineOpacity,
+            strokeLinecap: 'round',
+          }}
+        />
+      )}
+
+      {/* Traveling directional beam dot */}
+      {showBeamDot && (
+        <circle r={4} fill={solidStrokeColor} className="motion-reduce:hidden">
+          <animateMotion
+            dur={showActive ? '1.35s' : tagAnim === 'beam' ? '1.8s' : '2.4s'}
+            repeatCount="indefinite"
+            path={edgePath}
+          />
+        </circle>
+      )}
+
+      <EdgeLabelRenderer>
+        <div
+          style={{
+            position: 'absolute',
+            transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+            pointerEvents: 'none',
+            opacity: dimmed ? 0.08 : hasDowntime ? 1 : 0.78,
+          }}
+          className="nodrag nopan"
+        >
+          <div
+            className="flex flex-wrap items-center justify-center gap-1 rounded-lg border bg-card/95 px-1.5 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs"
+            style={{
+              borderColor: hasDowntime
+                ? solidStrokeColor
+                : tagMixedColor
+                  ? `color-mix(in oklch, ${tagMixedColor} 50%, var(--border))`
+                  : 'var(--border)',
+              maxWidth: '220px',
+            }}
+          >
+            <span
+              className="font-bold leading-none"
+              style={{
+                color: solidStrokeColor,
+              }}
+              aria-hidden="true"
+            >
+              {dirArrow}
+            </span>
+
+            {depTags.length > 0 ? (
+              depTags.map((tag) => (
+                <span
+                  key={tag.id}
+                  className="inline-flex items-center gap-1 rounded px-1 py-px leading-tight"
+                  style={{
+                    color: tag.color ?? 'var(--foreground)',
+                    backgroundColor: tag.color
+                      ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                      : 'var(--muted)',
+                  }}
+                >
+                  {tag.computedRule ? (
+                    <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                  ) : tag.color ? (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: tag.color }}
+                    />
+                  ) : null}
+                  <span>{tag.name}</span>
+                </span>
+              ))
+            ) : (
+              <span className="text-muted-foreground">
+                {uniqueImpactTypes
+                  .map((t) => DEPENDENCY_BADGE_LABELS[t])
+                  .join(' · ')}
+              </span>
+            )}
+            {graphFields.map((gf) => (
+              <span
+                key={`${gf.label}:${gf.value}`}
+                className="rounded bg-muted px-1 py-px text-[9px] text-muted-foreground"
+              >
+                {gf.value}
+              </span>
+            ))}
+          </div>
+        </div>
+      </EdgeLabelRenderer>
+    </>
+  )
+}

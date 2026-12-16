@@ -1,0 +1,19 @@
+{
+  "name": "blastmesh-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "pnpm --filter @blastmesh/web dev",
+    "dev:web": "pnpm --filter @blastmesh/web dev",
+    "dev:probe": "pnpm --filter @blastmesh/probe dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "start:web": "pnpm --filter @blastmesh/web start",
+    "start:probe": "pnpm --filter @blastmesh/probe start",
+    "probe:once": "PROBE_ONCE=true pnpm --filter @blastmesh/probe start",
+    "db:generate": "pnpm --filter @blastmesh/web db:generate",
+    "db:migrate": "pnpm --filter @blastmesh/web db:migrate"
+  }
+}

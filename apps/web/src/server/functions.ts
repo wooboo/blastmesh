@@ -1,0 +1,277 @@
+import { createServerFn } from '@tanstack/react-start'
+import { getRequestHeaders } from '@tanstack/react-start/server'
+import { Cause, Effect, Exit, Schema } from 'effect'
+import type { DomainError } from '@/domain/errors'
+import {
+  CreateComponentInputSchema,
+  CreateCustomFieldInputSchema,
+  CreateDependencyInputSchema,
+  CreateEventInputSchema,
+  CreateTagInputSchema,
+  DeleteCustomFieldInputSchema,
+  DeleteTagInputSchema,
+  ImportGraphInputSchema,
+  SetComponentCustomFieldsInputSchema,
+  SetComponentTagsInputSchema,
+  SetDependencyCustomFieldsInputSchema,
+  SetDependencyTagsInputSchema,
+  ToggleSubscriptionInputSchema,
+  UpdateEventStatusInputSchema,
+  UpdateTagInputSchema,
+  type SessionUser,
+} from '@/domain/schema'
+import { getAuthConfig, resolveSessionFromHeaders } from './auth'
+import { appRuntime } from './runtime'
+import { BlastMeshService, type MeshSnapshot } from './service'
+
+function getCurrentUser(): SessionUser | null {
+  const headers = getRequestHeaders()
+  return resolveSessionFromHeaders(new Headers(headers))
+}
+
+function formatDomainError(err: DomainError): Error {
+  switch (err._tag) {
+    case 'NotFoundError':
+      return new Error(`${err.entity} "${err.id}" was not found.`)
+    case 'ForbiddenError':
+      return new Error(err.message)
+    case 'ValidationError':
+      return new Error(err.message)
+    case 'ConflictError':
+      return new Error(err.message)
+    case 'DbError':
+      return new Error(err.message)
+  }
+}
+
+async function runService<A>(
+  program: Effect.Effect<A, DomainError, BlastMeshService>,
+): Promise<A> {
+  const exit = await appRuntime.runPromiseExit(program)
+  if (Exit.isSuccess(exit)) {
+    return exit.value
+  }
+  const failure = Cause.findErrorOption(exit.cause)
+  if (failure._tag === 'Some') {
+    throw formatDomainError(failure.value)
+  }
+  throw new Error(Cause.pretty(exit.cause))
+}
+
+export interface SessionInfo {
+  readonly user: SessionUser | null
+  readonly authMode: 'oidc' | 'dev'
+}
+
+export const getSessionInfoFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<SessionInfo> => {
+    const config = getAuthConfig()
+    return {
+      user: getCurrentUser(),
+      authMode: config.mode,
+    }
+  },
+)
+
+export const getMeshSnapshotFn = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<MeshSnapshot> => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.getMeshSnapshot(user)
+      }),
+    )
+  },
+)
+
+export const createTagFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateTagInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createTag(user, data)
+      }),
+    )
+  })
+
+export const updateTagFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateTagInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateTag(user, data)
+      }),
+    )
+  })
+
+export const deleteTagFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteTagInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteTag(user, data.id)
+      }),
+    )
+  })
+
+export const createCustomFieldFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateCustomFieldInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createCustomField(user, data)
+      }),
+    )
+  })
+
+export const deleteCustomFieldFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteCustomFieldInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteCustomField(user, data.id)
+      }),
+    )
+  })
+
+export const setComponentCustomFieldsFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SetComponentCustomFieldsInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.setComponentCustomFields(user, data)
+      }),
+    )
+  })
+
+export const setDependencyCustomFieldsFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SetDependencyCustomFieldsInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.setDependencyCustomFields(user, data)
+      }),
+    )
+  })
+
+export const createComponentFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateComponentInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createComponent(user, data)
+      }),
+    )
+  })
+
+export const setComponentTagsFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SetComponentTagsInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.setComponentTags(user, data)
+      }),
+    )
+  })
+
+export const createDependencyFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateDependencyInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createDependency(user, data)
+      }),
+    )
+  })
+
+export const setDependencyTagsFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SetDependencyTagsInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.setDependencyTags(user, data)
+      }),
+    )
+  })
+
+export const createEventFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateEventInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createEvent(user, data)
+      }),
+    )
+  })
+
+export const updateEventStatusFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateEventStatusInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateEventStatus(user, data)
+      }),
+    )
+  })
+
+export const toggleSubscriptionFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(ToggleSubscriptionInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.toggleSubscription(user, data)
+      }),
+    )
+  })
+
+export const exportGraphFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.exportGraph({ includeEvents: true })
+      }),
+    )
+  },
+)
+
+export const importGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(ImportGraphInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.importGraph(user, data)
+      }),
+    )
+  })

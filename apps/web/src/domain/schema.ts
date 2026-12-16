@@ -1,0 +1,762 @@
+import { Schema } from 'effect'
+
+export const RoleSchema = Schema.Literals(['admin', 'component_owner', 'user'])
+export type Role = typeof RoleSchema.Type
+
+export const TagScopeSchema = Schema.Literals(['node', 'dependency'])
+export type TagScope = typeof TagScopeSchema.Type
+
+export const CustomFieldTypeSchema = Schema.Literals([
+  'text',
+  'number',
+  'url',
+  'boolean',
+  'select',
+])
+export type CustomFieldType = typeof CustomFieldTypeSchema.Type
+
+export const CustomFieldValueSchema = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Boolean,
+])
+export type CustomFieldValue = typeof CustomFieldValueSchema.Type
+
+export const CustomFieldsMapSchema = Schema.Record(
+  Schema.String,
+  CustomFieldValueSchema,
+)
+export type CustomFieldsMap = typeof CustomFieldsMapSchema.Type
+
+export const DistanceBandSchema = Schema.Struct({
+  maxDistance: Schema.Number,
+  value: Schema.String,
+})
+export type DistanceBand = typeof DistanceBandSchema.Type
+
+export const ComputedRuleSourceKindSchema = Schema.Literals([
+  'active_outage',
+  'planned_downtime',
+  'node_tag',
+  'custom_field',
+])
+export type ComputedRuleSourceKind = typeof ComputedRuleSourceKindSchema.Type
+
+export const ComputedRuleSourceSchema = Schema.Struct({
+  kind: ComputedRuleSourceKindSchema,
+  key: Schema.NullOr(Schema.String),
+  equals: Schema.NullOr(Schema.String),
+})
+export type ComputedRuleSource = typeof ComputedRuleSourceSchema.Type
+
+export const ComputedFieldRuleSchema = Schema.Struct({
+  source: ComputedRuleSourceSchema,
+  direction: Schema.Literals(['downstream', 'upstream']),
+  allowedDepTagSlugs: Schema.Array(Schema.String),
+  depTagWeights: Schema.Record(Schema.String, Schema.Number),
+  maxDistance: Schema.Number,
+  outputMode: Schema.Literals(['distance', 'bands']),
+  bands: Schema.Array(DistanceBandSchema),
+  fallbackValue: Schema.NullOr(Schema.String),
+  flagAsAlert: Schema.Boolean,
+})
+export type ComputedFieldRule = typeof ComputedFieldRuleSchema.Type
+
+export const CustomFieldDefSchema = Schema.Struct({
+  id: Schema.String,
+  scope: TagScopeSchema,
+  key: Schema.String,
+  label: Schema.String,
+  fieldType: CustomFieldTypeSchema,
+  options: Schema.Array(Schema.String),
+  showOnGraph: Schema.Boolean,
+  computedRule: Schema.NullOr(ComputedFieldRuleSchema),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+})
+export type CustomFieldDef = typeof CustomFieldDefSchema.Type
+
+export const TagLineStyleSchema = Schema.Literals([
+  'solid',
+  'dashed',
+  'dotted',
+  'double',
+])
+export type TagLineStyle = typeof TagLineStyleSchema.Type
+
+export const TagAnimationTypeSchema = Schema.Literals([
+  'none',
+  'flow',
+  'marching',
+  'pulse',
+  'beam',
+])
+export type TagAnimationType = typeof TagAnimationTypeSchema.Type
+
+export const TagComputedRuleSchema = Schema.Struct({
+  source: ComputedRuleSourceSchema,
+  direction: Schema.Literals(['downstream', 'upstream']),
+  allowedDepTagSlugs: Schema.Array(Schema.String),
+  depTagWeights: Schema.Record(Schema.String, Schema.Number),
+  minDistance: Schema.Number,
+  maxDistance: Schema.Number,
+  flagAsAlert: Schema.Boolean,
+})
+export type TagComputedRule = typeof TagComputedRuleSchema.Type
+
+export const TagSchema = Schema.Struct({
+  id: Schema.String,
+  scope: TagScopeSchema,
+  slug: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  lineWidth: Schema.NullOr(Schema.Number),
+  lineStyle: Schema.NullOr(TagLineStyleSchema),
+  animationType: Schema.NullOr(TagAnimationTypeSchema),
+  computedRule: Schema.NullOr(TagComputedRuleSchema),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+})
+export type TagItem = typeof TagSchema.Type
+
+export const DependencyTypeSchema = Schema.Literals([
+  'hard',
+  'degraded',
+  'async',
+  'deployment',
+])
+export type DependencyType = typeof DependencyTypeSchema.Type
+
+export const EventKindSchema = Schema.Literals([
+  'outage',
+  'planned_downtime',
+  'release',
+])
+export type EventKind = typeof EventKindSchema.Type
+
+export const EventStatusSchema = Schema.Literals([
+  'active',
+  'scheduled',
+  'resolved',
+])
+export type EventStatus = typeof EventStatusSchema.Type
+
+export const ImpactSeveritySchema = Schema.Literals([
+  'operational',
+  'release',
+  'planned',
+  'delayed',
+  'degraded',
+  'outage',
+])
+export type ImpactSeverity = typeof ImpactSeveritySchema.Type
+
+export const ComponentSchema = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  name: Schema.String,
+  team: Schema.String,
+  ownerGroup: Schema.NullOr(Schema.String),
+  description: Schema.String,
+  tier: Schema.Number,
+  tagIds: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+})
+export type ComponentItem = typeof ComponentSchema.Type
+
+export const DependencySchema = Schema.Struct({
+  id: Schema.String,
+  sourceId: Schema.String,
+  targetId: Schema.String,
+  type: DependencyTypeSchema,
+  impactDescription: Schema.String,
+  tagIds: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+  createdAt: Schema.String,
+})
+export type DependencyItem = typeof DependencySchema.Type
+
+export const DowntimeEventSchema = Schema.Struct({
+  id: Schema.String,
+  componentId: Schema.String,
+  kind: EventKindSchema,
+  status: EventStatusSchema,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.NullOr(Schema.String),
+  externalSource: Schema.NullOr(Schema.String),
+  externalRef: Schema.NullOr(Schema.String),
+  createdBy: Schema.String,
+  createdAt: Schema.String,
+})
+export type DowntimeEventItem = typeof DowntimeEventSchema.Type
+
+export const SubscriptionSchema = Schema.Struct({
+  id: Schema.String,
+  userSub: Schema.String,
+  componentId: Schema.String,
+  notifyPlanned: Schema.Boolean,
+  notifyUnplanned: Schema.Boolean,
+  createdAt: Schema.String,
+})
+export type SubscriptionItem = typeof SubscriptionSchema.Type
+
+export const SessionUserSchema = Schema.Struct({
+  sub: Schema.String,
+  name: Schema.String,
+  email: Schema.NullOr(Schema.String),
+  role: RoleSchema,
+  groups: Schema.Array(Schema.String),
+  authMode: Schema.Literals(['oidc', 'dev']),
+})
+export type SessionUser = typeof SessionUserSchema.Type
+
+// --- Mutation input schemas ---
+
+export const CreateTagInputSchema = Schema.Struct({
+  scope: TagScopeSchema,
+  name: Schema.String,
+  slug: Schema.String,
+  description: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  lineWidth: Schema.NullOr(Schema.Number),
+  lineStyle: Schema.NullOr(TagLineStyleSchema),
+  animationType: Schema.NullOr(TagAnimationTypeSchema),
+  computedRule: Schema.NullOr(TagComputedRuleSchema),
+})
+export type CreateTagInput = typeof CreateTagInputSchema.Type
+
+export const UpdateTagInputSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  lineWidth: Schema.NullOr(Schema.Number),
+  lineStyle: Schema.NullOr(TagLineStyleSchema),
+  animationType: Schema.NullOr(TagAnimationTypeSchema),
+  computedRule: Schema.NullOr(TagComputedRuleSchema),
+})
+export type UpdateTagInput = typeof UpdateTagInputSchema.Type
+
+export const DeleteTagInputSchema = Schema.Struct({
+  id: Schema.String,
+})
+export type DeleteTagInput = typeof DeleteTagInputSchema.Type
+
+export const SetComponentTagsInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  tagIds: Schema.Array(Schema.String),
+})
+export type SetComponentTagsInput = typeof SetComponentTagsInputSchema.Type
+
+export const SetDependencyTagsInputSchema = Schema.Struct({
+  dependencyId: Schema.String,
+  tagIds: Schema.Array(Schema.String),
+})
+export type SetDependencyTagsInput = typeof SetDependencyTagsInputSchema.Type
+
+export const CreateCustomFieldInputSchema = Schema.Struct({
+  scope: TagScopeSchema,
+  key: Schema.String,
+  label: Schema.String,
+  fieldType: CustomFieldTypeSchema,
+  options: Schema.Array(Schema.String),
+  showOnGraph: Schema.Boolean,
+  computedRule: Schema.NullOr(ComputedFieldRuleSchema),
+})
+export type CreateCustomFieldInput = typeof CreateCustomFieldInputSchema.Type
+
+export const DeleteCustomFieldInputSchema = Schema.Struct({
+  id: Schema.String,
+})
+export type DeleteCustomFieldInput = typeof DeleteCustomFieldInputSchema.Type
+
+export const SetComponentCustomFieldsInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  customFields: CustomFieldsMapSchema,
+})
+export type SetComponentCustomFieldsInput =
+  typeof SetComponentCustomFieldsInputSchema.Type
+
+export const SetDependencyCustomFieldsInputSchema = Schema.Struct({
+  dependencyId: Schema.String,
+  customFields: CustomFieldsMapSchema,
+})
+export type SetDependencyCustomFieldsInput =
+  typeof SetDependencyCustomFieldsInputSchema.Type
+
+export const CreateComponentInputSchema = Schema.Struct({
+  name: Schema.String,
+  slug: Schema.String,
+  team: Schema.String,
+  ownerGroup: Schema.NullOr(Schema.String),
+  description: Schema.String,
+  tier: Schema.Number,
+  tagIds: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+})
+export type CreateComponentInput = typeof CreateComponentInputSchema.Type
+
+export const CreateDependencyInputSchema = Schema.Struct({
+  sourceId: Schema.String,
+  targetId: Schema.String,
+  type: DependencyTypeSchema,
+  impactDescription: Schema.String,
+  tagIds: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+})
+export type CreateDependencyInput = typeof CreateDependencyInputSchema.Type
+
+export const CreateEventInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  kind: EventKindSchema,
+  status: EventStatusSchema,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.NullOr(Schema.String),
+  externalSource: Schema.NullOr(Schema.String),
+  externalRef: Schema.NullOr(Schema.String),
+})
+export type CreateEventInput = typeof CreateEventInputSchema.Type
+
+export const UpdateEventStatusInputSchema = Schema.Struct({
+  eventId: Schema.String,
+  status: EventStatusSchema,
+})
+export type UpdateEventStatusInput = typeof UpdateEventStatusInputSchema.Type
+
+export const ToggleSubscriptionInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  monitored: Schema.Boolean,
+  notifyPlanned: Schema.Boolean,
+  notifyUnplanned: Schema.Boolean,
+})
+export type ToggleSubscriptionInput = typeof ToggleSubscriptionInputSchema.Type
+
+// --- Portable Graph JSON Export / Import schemas ---
+
+export const GraphExportTagSchema = Schema.Struct({
+  scope: TagScopeSchema,
+  slug: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  lineWidth: Schema.NullOr(Schema.Number),
+  lineStyle: Schema.NullOr(TagLineStyleSchema),
+  animationType: Schema.NullOr(TagAnimationTypeSchema),
+  computedRule: Schema.NullOr(TagComputedRuleSchema),
+})
+export type GraphExportTag = typeof GraphExportTagSchema.Type
+
+export const GraphExportCustomFieldSchema = Schema.Struct({
+  scope: TagScopeSchema,
+  key: Schema.String,
+  label: Schema.String,
+  fieldType: CustomFieldTypeSchema,
+  options: Schema.Array(Schema.String),
+  showOnGraph: Schema.Boolean,
+  computedRule: Schema.NullOr(ComputedFieldRuleSchema),
+})
+export type GraphExportCustomField = typeof GraphExportCustomFieldSchema.Type
+
+export const GraphExportComponentSchema = Schema.Struct({
+  slug: Schema.String,
+  name: Schema.String,
+  team: Schema.String,
+  ownerGroup: Schema.NullOr(Schema.String),
+  description: Schema.String,
+  tier: Schema.Number,
+  tags: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+})
+export type GraphExportComponent = typeof GraphExportComponentSchema.Type
+
+export const GraphExportDependencySchema = Schema.Struct({
+  source: Schema.String,
+  target: Schema.String,
+  type: DependencyTypeSchema,
+  impactDescription: Schema.String,
+  tags: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+})
+export type GraphExportDependency = typeof GraphExportDependencySchema.Type
+
+export const GraphExportEventSchema = Schema.Struct({
+  component: Schema.String,
+  kind: EventKindSchema,
+  status: EventStatusSchema,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.NullOr(Schema.String),
+  externalSource: Schema.NullOr(Schema.String),
+  externalRef: Schema.NullOr(Schema.String),
+})
+export type GraphExportEvent = typeof GraphExportEventSchema.Type
+
+export const GraphExportV1Schema = Schema.Struct({
+  version: Schema.Literal(1),
+  exportedAt: Schema.String,
+  tags: Schema.Array(GraphExportTagSchema),
+  customFields: Schema.Array(GraphExportCustomFieldSchema),
+  components: Schema.Array(GraphExportComponentSchema),
+  dependencies: Schema.Array(GraphExportDependencySchema),
+  events: Schema.NullOr(Schema.Array(GraphExportEventSchema)),
+})
+export type GraphExportV1 = typeof GraphExportV1Schema.Type
+
+export const ImportGraphInputSchema = Schema.Struct({
+  json: Schema.String,
+})
+export type ImportGraphInput = typeof ImportGraphInputSchema.Type
+
+export interface ImportGraphSummary {
+  readonly tags: number
+  readonly customFields: number
+  readonly components: number
+  readonly dependencies: number
+  readonly events: number
+  readonly preservedSubscriptions: number
+}
+
+// --- External Probe / Machine Status REST API schemas ---
+
+export const ProbeAutoCreateTagSchema = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  color: Schema.NullOr(Schema.String),
+  lineWidth: Schema.NullOr(Schema.Number),
+  lineStyle: Schema.NullOr(TagLineStyleSchema),
+})
+export type ProbeAutoCreateTag = typeof ProbeAutoCreateTagSchema.Type
+
+export const ApplyNodeProbeStatusBodySchema = Schema.Struct({
+  statusTag: Schema.String,
+  managedTags: Schema.Array(Schema.String),
+  autoCreateTag: Schema.NullOr(ProbeAutoCreateTagSchema),
+  customFields: Schema.NullOr(
+    Schema.Record(
+      Schema.String,
+      Schema.NullOr(CustomFieldValueSchema),
+    ),
+  ),
+})
+export type ApplyNodeProbeStatusBody =
+  typeof ApplyNodeProbeStatusBodySchema.Type
+
+export interface ApplyNodeProbeStatusInput extends ApplyNodeProbeStatusBody {
+  readonly slug: string
+}
+
+export interface ApiNodeItem {
+  readonly id: string
+  readonly slug: string
+  readonly name: string
+  readonly team: string
+  readonly tags: ReadonlyArray<string>
+  readonly computedTags: ReadonlyArray<string>
+  readonly customFields: CustomFieldsMap
+  readonly computedFields: Record<string, string | number>
+}
+
+export interface ApiEdgeItem {
+  readonly id: string
+  readonly source: string
+  readonly target: string
+  readonly type: DependencyType
+  readonly impactDescription: string
+  readonly tags: ReadonlyArray<string>
+  readonly computedTags: ReadonlyArray<string>
+  readonly customFields: CustomFieldsMap
+}
+
+export const PatchEntityMetaBodySchema = Schema.Struct({
+  tags: Schema.NullOr(Schema.Array(Schema.String)),
+  addTags: Schema.NullOr(Schema.Array(Schema.String)),
+  removeTags: Schema.NullOr(Schema.Array(Schema.String)),
+  customFields: Schema.NullOr(
+    Schema.Record(Schema.String, Schema.NullOr(CustomFieldValueSchema)),
+  ),
+})
+export type PatchEntityMetaBody = typeof PatchEntityMetaBodySchema.Type
+
+export interface PatchNodeMetaInput extends PatchEntityMetaBody {
+  readonly slug: string
+}
+
+export interface PatchEdgeMetaInput extends PatchEntityMetaBody {
+  readonly id: string
+}
+
+export interface ApplyNodeProbeStatusResult {
+  readonly componentId: string
+  readonly slug: string
+  readonly statusTag: string
+  readonly tagChanged: boolean
+  readonly tags: ReadonlyArray<string>
+  readonly customFields: CustomFieldsMap
+}
+
+// --- URL search schemas (URL is the state) ---
+
+export const MeshModeSchema = Schema.Literals([
+  'all',
+  'monitored',
+  'only_mine',
+  'impacted',
+])
+export type MeshMode = typeof MeshModeSchema.Type
+
+export const MeshDisplaySchema = Schema.Literals(['dim', 'hide'])
+export type MeshDisplay = typeof MeshDisplaySchema.Type
+
+export const MeshEventFilterSchema = Schema.Literals([
+  'all',
+  'active',
+  'planned',
+])
+export type MeshEventFilter = typeof MeshEventFilterSchema.Type
+
+export const MESH_SEARCH_DEFAULTS = {
+  q: '',
+  team: 'all',
+  mode: 'all' as MeshMode,
+  display: 'dim' as MeshDisplay,
+  events: 'all' as MeshEventFilter,
+  depTag: 'all',
+  nodeTag: 'all',
+  selected: '',
+} as const
+
+export const MeshSearchSchema = Schema.Struct({
+  q: Schema.String,
+  team: Schema.String,
+  mode: MeshModeSchema,
+  display: MeshDisplaySchema,
+  events: MeshEventFilterSchema,
+  depTag: Schema.String,
+  nodeTag: Schema.String,
+  selected: Schema.String,
+})
+export type MeshSearch = typeof MeshSearchSchema.Type
+
+export const parseMeshSearch = (raw: Record<string, unknown>): MeshSearch => {
+  const candidate = {
+    q: typeof raw.q === 'string' ? raw.q : MESH_SEARCH_DEFAULTS.q,
+    team: typeof raw.team === 'string' ? raw.team : MESH_SEARCH_DEFAULTS.team,
+    mode:
+      raw.mode === 'all' ||
+      raw.mode === 'monitored' ||
+      raw.mode === 'only_mine' ||
+      raw.mode === 'impacted'
+        ? raw.mode
+        : MESH_SEARCH_DEFAULTS.mode,
+    display:
+      raw.display === 'dim' || raw.display === 'hide'
+        ? raw.display
+        : MESH_SEARCH_DEFAULTS.display,
+    events:
+      raw.events === 'all' ||
+      raw.events === 'active' ||
+      raw.events === 'planned'
+        ? raw.events
+        : MESH_SEARCH_DEFAULTS.events,
+    depTag:
+      typeof raw.depTag === 'string' && raw.depTag.trim()
+        ? raw.depTag
+        : MESH_SEARCH_DEFAULTS.depTag,
+    nodeTag:
+      typeof raw.nodeTag === 'string' && raw.nodeTag.trim()
+        ? raw.nodeTag
+        : MESH_SEARCH_DEFAULTS.nodeTag,
+    selected:
+      typeof raw.selected === 'string'
+        ? raw.selected
+        : MESH_SEARCH_DEFAULTS.selected,
+  }
+  return Schema.decodeUnknownSync(MeshSearchSchema)(candidate)
+}
+
+export const meshSearchValidator = {
+  types: {
+    input: {} as Partial<MeshSearch>,
+    output: {} as MeshSearch,
+  },
+  parse: (raw: unknown): MeshSearch =>
+    parseMeshSearch(
+      typeof raw === 'object' && raw !== null
+        ? (raw as Record<string, unknown>)
+        : {},
+    ),
+}
+
+export const stripDefaultMeshSearch = (
+  search: Partial<MeshSearch>,
+): {
+  q?: string
+  team?: string
+  mode?: MeshMode
+  display?: MeshDisplay
+  events?: MeshEventFilter
+  depTag?: string
+  nodeTag?: string
+  selected?: string
+} => {
+  const out: {
+    q?: string
+    team?: string
+    mode?: MeshMode
+    display?: MeshDisplay
+    events?: MeshEventFilter
+    depTag?: string
+    nodeTag?: string
+    selected?: string
+  } = {}
+  if (search.q && search.q !== MESH_SEARCH_DEFAULTS.q) out.q = search.q
+  if (search.team && search.team !== MESH_SEARCH_DEFAULTS.team) {
+    out.team = search.team
+  }
+  if (search.mode && search.mode !== MESH_SEARCH_DEFAULTS.mode) {
+    out.mode = search.mode
+  }
+  if (search.display && search.display !== MESH_SEARCH_DEFAULTS.display) {
+    out.display = search.display
+  }
+  if (search.events && search.events !== MESH_SEARCH_DEFAULTS.events) {
+    out.events = search.events
+  }
+  if (search.depTag && search.depTag !== MESH_SEARCH_DEFAULTS.depTag) {
+    out.depTag = search.depTag
+  }
+  if (search.nodeTag && search.nodeTag !== MESH_SEARCH_DEFAULTS.nodeTag) {
+    out.nodeTag = search.nodeTag
+  }
+  if (search.selected && search.selected !== MESH_SEARCH_DEFAULTS.selected) {
+    out.selected = search.selected
+  }
+  return out
+}
+
+export const CalendarKindFilterSchema = Schema.Literals([
+  'all',
+  'outage',
+  'planned_downtime',
+  'release',
+])
+export type CalendarKindFilter = typeof CalendarKindFilterSchema.Type
+
+export const CALENDAR_SEARCH_DEFAULTS = {
+  kind: 'all' as CalendarKindFilter,
+  monitoredOnly: false,
+} as const
+
+export const CalendarSearchSchema = Schema.Struct({
+  kind: CalendarKindFilterSchema,
+  monitoredOnly: Schema.Boolean,
+})
+export type CalendarSearch = typeof CalendarSearchSchema.Type
+
+export const parseCalendarSearch = (
+  raw: Record<string, unknown>,
+): CalendarSearch => {
+  const candidate = {
+    kind:
+      raw.kind === 'all' ||
+      raw.kind === 'outage' ||
+      raw.kind === 'planned_downtime' ||
+      raw.kind === 'release'
+        ? raw.kind
+        : CALENDAR_SEARCH_DEFAULTS.kind,
+    monitoredOnly:
+      raw.monitoredOnly === true || raw.monitoredOnly === 'true'
+        ? true
+        : CALENDAR_SEARCH_DEFAULTS.monitoredOnly,
+  }
+  return Schema.decodeUnknownSync(CalendarSearchSchema)(candidate)
+}
+
+export const calendarSearchValidator = {
+  types: {
+    input: {} as Partial<CalendarSearch>,
+    output: {} as CalendarSearch,
+  },
+  parse: (raw: unknown): CalendarSearch =>
+    parseCalendarSearch(
+      typeof raw === 'object' && raw !== null
+        ? (raw as Record<string, unknown>)
+        : {},
+    ),
+}
+
+export const stripDefaultCalendarSearch = (
+  search: Partial<CalendarSearch>,
+): { kind?: CalendarKindFilter; monitoredOnly?: boolean } => {
+  const out: { kind?: CalendarKindFilter; monitoredOnly?: boolean } = {}
+  if (search.kind && search.kind !== CALENDAR_SEARCH_DEFAULTS.kind) {
+    out.kind = search.kind
+  }
+  if (search.monitoredOnly) {
+    out.monitoredOnly = true
+  }
+  return out
+}
+
+export const DEPENDENCY_TYPE_META: Record<
+  DependencyType,
+  { label: string; shortImpact: string }
+> = {
+  hard: {
+    label: 'Hard',
+    shortImpact: 'Outage takes dependent down',
+  },
+  degraded: {
+    label: 'Degraded',
+    shortImpact: 'Outage degrades dependent features',
+  },
+  async: {
+    label: 'Async',
+    shortImpact: 'Outage causes queuing or delay',
+  },
+  deployment: {
+    label: 'Deployment',
+    shortImpact: 'Runtime unaffected; release coordination only',
+  },
+}
+
+export const TAG_LINE_STYLE_META: Record<
+  TagLineStyle,
+  { label: string; dasharray?: string }
+> = {
+  solid: { label: 'Solid' },
+  dashed: { label: 'Dashed', dasharray: '9 5' },
+  dotted: { label: 'Dotted', dasharray: '2.5 5' },
+  double: { label: 'Double' },
+}
+
+export const TAG_ANIMATION_META: Record<
+  TagAnimationType,
+  { label: string; description: string }
+> = {
+  none: { label: 'Static', description: 'No line animation' },
+  flow: { label: 'Flow', description: 'Steady flowing dashes along direction' },
+  marching: { label: 'Fast Flow', description: 'Rapid directional signal dashes' },
+  pulse: { label: 'Pulse', description: 'Rhythmic opacity glow along the line' },
+  beam: { label: 'Beam', description: 'Traveling signal dot along the arrow' },
+}
+
+export const SEVERITY_META: Record<
+  ImpactSeverity,
+  { label: string; rank: number }
+> = {
+  operational: { label: 'Operational', rank: 0 },
+  release: { label: 'Release', rank: 1 },
+  planned: { label: 'Planned Downtime', rank: 2 },
+  delayed: { label: 'Delayed', rank: 3 },
+  degraded: { label: 'Degraded', rank: 4 },
+  outage: { label: 'Outage', rank: 5 },
+}

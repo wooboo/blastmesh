@@ -1,0 +1,1274 @@
+import { useState } from 'react'
+import { Link } from '@tanstack/react-router'
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  CalendarClock,
+  CheckCircle2,
+  ExternalLink,
+  ListChecks,
+  Plus,
+  Sparkles,
+  Star,
+  Tag,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
+import type {
+  ComponentItem,
+  CustomFieldDef,
+  CustomFieldValue,
+  DependencyItem,
+  EventKind,
+  SessionUser,
+  TagItem,
+} from '@/domain/schema'
+import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
+import { DEPENDENCY_TYPE_META } from '@/domain/schema'
+import { cn } from '@/lib/utils'
+import { canManageComponent, canManageDependencies } from '@/server/rbac'
+import type { MeshSnapshot } from '@/server/service'
+import {
+  createEventFn,
+  setComponentCustomFieldsFn,
+  setComponentTagsFn,
+  setDependencyCustomFieldsFn,
+  setDependencyTagsFn,
+  toggleSubscriptionFn,
+  updateEventStatusFn,
+} from '@/server/functions'
+import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
+
+interface ComponentDetailSheetProps {
+  readonly component: ComponentItem | null
+  readonly snapshot: MeshSnapshot
+  readonly user: SessionUser | null
+  readonly onClose: () => void
+  readonly onSelectComponent: (slug: string) => void
+  readonly onMutated: () => Promise<void>
+}
+
+export function ComponentDetailSheet({
+  component,
+  snapshot,
+  user,
+  onClose,
+  onSelectComponent,
+  onMutated,
+}: ComponentDetailSheetProps) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [eventDialogOpen, setEventDialogOpen] = useState(false)
+  const [eventKind, setEventKind] = useState<EventKind>('outage')
+  const [eventTitle, setEventTitle] = useState('')
+  const [eventDescription, setEventDescription] = useState('')
+  const [eventExternalRef, setEventExternalRef] = useState('')
+  const [editingDepId, setEditingDepId] = useState<string | null>(null)
+  const [editingNodeFields, setEditingNodeFields] = useState(false)
+  const [nodeFieldDraft, setNodeFieldDraft] = useState<
+    Record<string, CustomFieldValue>
+  >({})
+  const [editingDepFieldsId, setEditingDepFieldsId] = useState<string | null>(
+    null,
+  )
+  const [depFieldDraft, setDepFieldDraft] = useState<
+    Record<string, CustomFieldValue>
+  >({})
+
+  if (!component) {
+    return <Sheet open={false} onOpenChange={() => {}} />
+  }
+
+  const impact = snapshot.propagation.components[component.id]
+  const subscription = snapshot.subscriptions.find(
+    (s) => s.componentId === component.id,
+  )
+  const isMonitored = Boolean(subscription)
+  const canEdit = canManageComponent(user, component)
+
+  const componentById = new Map(snapshot.components.map((c) => [c.id, c]))
+  const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
+  const allNodeTags = snapshot.tags.filter(
+    (t) => t.scope === 'node' && t.computedRule === null,
+  )
+  const computedNodeTraces =
+    snapshot.computedTags.nodeTracesByComponent[component.id] ?? []
+  const allDepTags = snapshot.tags.filter(
+    (t) => t.scope === 'dependency' && t.computedRule === null,
+  )
+  const nodeFieldDefs = snapshot.customFields.filter(
+    (f) => f.scope === 'node' && f.computedRule === null,
+  )
+  const computedFieldDefs = snapshot.customFields.filter(
+    (f) => f.scope === 'node' && f.computedRule !== null,
+  )
+  const computedForComp = snapshot.computedFields[component.id] ?? {}
+  const depFieldDefs = snapshot.customFields.filter(
+    (f) => f.scope === 'dependency',
+  )
+
+  const upstreamDeps = snapshot.dependencies.filter(
+    (d) => d.targetId === component.id,
+  )
+  const downstreamDeps = snapshot.dependencies.filter(
+    (d) => d.sourceId === component.id,
+  )
+
+  const severityStyle = SEVERITY_STYLES[impact?.effectiveSeverity ?? 'operational']
+
+  async function handleToggleMonitor(
+    monitored: boolean,
+    notifyPlanned = subscription?.notifyPlanned ?? true,
+    notifyUnplanned = subscription?.notifyUnplanned ?? true,
+  ) {
+    if (!component) return
+    setBusy(true)
+    setError(null)
+    try {
+      await toggleSubscriptionFn({
+        data: {
+          componentId: component.id,
+          monitored,
+          notifyPlanned,
+          notifyUnplanned,
+        },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update subscription.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleNodeTag(tagId: string) {
+    if (!component || !canEdit) return
+    const next = component.tagIds.includes(tagId)
+      ? component.tagIds.filter((id) => id !== tagId)
+      : [...component.tagIds, tagId]
+    setBusy(true)
+    setError(null)
+    try {
+      await setComponentTagsFn({
+        data: { componentId: component.id, tagIds: next },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update node tags.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleDepTag(dep: DependencyItem, tagId: string) {
+    const next = dep.tagIds.includes(tagId)
+      ? dep.tagIds.filter((id) => id !== tagId)
+      : [...dep.tagIds, tagId]
+    setBusy(true)
+    setError(null)
+    try {
+      await setDependencyTagsFn({
+        data: { dependencyId: dep.id, tagIds: next },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update dependency tags.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleCreateEvent(e: React.FormEvent) {
+    e.preventDefault()
+    if (!component) return
+    setBusy(true)
+    setError(null)
+    try {
+      const now = new Date()
+      const startsAt =
+        eventKind === 'outage'
+          ? now.toISOString()
+          : new Date(now.getTime() + 4 * 60 * 60 * 1000).toISOString()
+      const endsAt =
+        eventKind === 'outage'
+          ? null
+          : new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString()
+      await createEventFn({
+        data: {
+          componentId: component.id,
+          kind: eventKind,
+          status: eventKind === 'outage' ? 'active' : 'scheduled',
+          title: eventTitle,
+          description: eventDescription,
+          startsAt,
+          endsAt,
+          externalSource: eventExternalRef.trim() ? 'manual' : null,
+          externalRef: eventExternalRef.trim() || null,
+        },
+      })
+      setEventTitle('')
+      setEventDescription('')
+      setEventExternalRef('')
+      setEventDialogOpen(false)
+      await onMutated()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create event.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleResolveEvent(eventId: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await updateEventStatusFn({
+        data: { eventId, status: 'resolved' },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to resolve event.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSaveNodeFields(e: React.FormEvent) {
+    e.preventDefault()
+    if (!component) return
+    setBusy(true)
+    setError(null)
+    try {
+      await setComponentCustomFieldsFn({
+        data: { componentId: component.id, customFields: nodeFieldDraft },
+      })
+      setEditingNodeFields(false)
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to save custom fields.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSaveDepFields(e: React.FormEvent, depId: string) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await setDependencyCustomFieldsFn({
+        data: { dependencyId: depId, customFields: depFieldDraft },
+      })
+      setEditingDepFieldsId(null)
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to save custom fields.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function renderFieldEditor(
+    defs: ReadonlyArray<CustomFieldDef>,
+    draft: Record<string, CustomFieldValue>,
+    setDraft: React.Dispatch<
+      React.SetStateAction<Record<string, CustomFieldValue>>
+    >,
+  ) {
+    const groups = groupFieldsByPrefix(defs)
+    return (
+      <div className="space-y-3">
+        {groups.map((grp) => (
+          <div
+            key={grp.title}
+            className="space-y-2 rounded-md border bg-muted/20 p-2.5"
+          >
+            {(groups.length > 1 || grp.group !== null) && (
+              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {grp.title}
+              </div>
+            )}
+            {grp.items.map((field) => {
+              const val = draft[field.key]
+              if (field.fieldType === 'boolean') {
+                return (
+                  <div
+                    key={field.id}
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <Label>{field.label}</Label>
+                    <Switch
+                      checked={val === true}
+                      onCheckedChange={(checked) =>
+                        setDraft((prev) => ({ ...prev, [field.key]: checked }))
+                      }
+                    />
+                  </div>
+                )
+              }
+              if (field.fieldType === 'select') {
+                return (
+                  <div key={field.id} className="space-y-1">
+                    <Label className="text-xs">{field.label}</Label>
+                    <Select
+                      value={typeof val === 'string' ? val : '__empty__'}
+                      onValueChange={(v) =>
+                        setDraft((prev) => {
+                          const next = { ...prev }
+                          if (v === '__empty__') {
+                            delete next[field.key]
+                          } else {
+                            next[field.key] = v
+                          }
+                          return next
+                        })
+                      }
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="Not set" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__empty__">Not set</SelectItem>
+                        {field.options.map((opt) => (
+                          <SelectItem key={opt} value={opt}>
+                            {opt}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )
+              }
+              return (
+                <div key={field.id} className="space-y-1">
+                  <Label className="text-xs">
+                    {field.label}
+                    <span className="ml-1.5 font-mono text-[10px] font-normal text-muted-foreground">
+                      {parseFieldKey(field.key).leaf}
+                    </span>
+                  </Label>
+                  <Input
+                    type={
+                      field.fieldType === 'number'
+                        ? 'number'
+                        : field.fieldType === 'url'
+                          ? 'url'
+                          : 'text'
+                    }
+                    className="h-8 text-xs"
+                    value={
+                      val === undefined || typeof val === 'boolean'
+                        ? ''
+                        : String(val)
+                    }
+                    onChange={(e) => {
+                      const raw = e.target.value
+                      setDraft((prev) => {
+                        const next = { ...prev }
+                        if (!raw.trim()) {
+                          delete next[field.key]
+                        } else if (field.fieldType === 'number') {
+                          const n = Number(raw)
+                          if (!Number.isNaN(n)) next[field.key] = n
+                        } else {
+                          next[field.key] = raw
+                        }
+                        return next
+                      })
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  function renderDependencyRow(
+    dep: DependencyItem,
+    directionLabel: string,
+    peer: ComponentItem,
+  ) {
+    const src = componentById.get(dep.sourceId)
+    const dst = componentById.get(dep.targetId)
+    const canEditDep =
+      src && dst ? canManageDependencies(user, src, dst) : false
+    const appliedTags = dep.tagIds
+      .map((id) => tagById.get(id))
+      .filter((t): t is TagItem => Boolean(t))
+    const isEditingTags = editingDepId === dep.id
+    const isEditingFields = editingDepFieldsId === dep.id
+    const populatedDepFields = depFieldDefs.filter(
+      (f) => dep.customFields[f.key] !== undefined,
+    )
+
+    return (
+      <div key={dep.id} className="rounded-lg border bg-card p-2.5 space-y-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onSelectComponent(peer.slug)}
+            className="text-left text-sm font-medium underline-offset-2 hover:underline"
+          >
+            {directionLabel}
+          </button>
+          <div className="flex items-center gap-1">
+            <Badge variant="outline" className="text-[11px]">
+              {DEPENDENCY_TYPE_META[dep.type].label}
+            </Badge>
+            {canEditDep && (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-1.5 text-[11px]"
+                  onClick={() =>
+                    setEditingDepId(isEditingTags ? null : dep.id)
+                  }
+                >
+                  <Tag className="mr-1 h-3 w-3" />
+                  Tags
+                </Button>
+                {depFieldDefs.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-1.5 text-[11px]"
+                    onClick={() => {
+                      if (isEditingFields) {
+                        setEditingDepFieldsId(null)
+                      } else {
+                        setDepFieldDraft({ ...dep.customFields })
+                        setEditingDepFieldsId(dep.id)
+                      }
+                    }}
+                  >
+                    <ListChecks className="mr-1 h-3 w-3" />
+                    Fields
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {appliedTags.length > 0 && !isEditingTags && (
+          <div className="flex flex-wrap items-center gap-1">
+            {appliedTags.map((tag) => (
+              <span
+                key={tag.id}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                style={{
+                  color: tag.color ?? 'var(--foreground)',
+                  backgroundColor: tag.color
+                    ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                    : 'var(--muted)',
+                }}
+              >
+                {tag.color && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: tag.color }}
+                  />
+                )}
+                {tag.name}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {isEditingTags && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md bg-muted/50 p-2">
+            {allDepTags.map((tag) => {
+              const active = dep.tagIds.includes(tag.id)
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleToggleDepTag(dep, tag.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    active
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {tag.color && (
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: tag.color }}
+                    />
+                  )}
+                  {tag.name}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {!isEditingFields && populatedDepFields.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {populatedDepFields.map((f) => {
+              const v = dep.customFields[f.key]
+              const display =
+                typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)
+              return (
+                <span
+                  key={f.id}
+                  className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                >
+                  <span className="font-medium text-foreground">{f.label}:</span>
+                  {f.fieldType === 'url' && typeof v === 'string' ? (
+                    <a
+                      href={v}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 underline"
+                    >
+                      link
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  ) : (
+                    <span>{display}</span>
+                  )}
+                </span>
+              )
+            })}
+          </div>
+        )}
+
+        {isEditingFields && (
+          <form
+            onSubmit={(e) => handleSaveDepFields(e, dep.id)}
+            className="space-y-2.5 rounded-md bg-muted/50 p-2.5"
+          >
+            {renderFieldEditor(depFieldDefs, depFieldDraft, setDepFieldDraft)}
+            <div className="flex justify-end gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => setEditingDepFieldsId(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" className="h-7 text-xs" disabled={busy}>
+                Save
+              </Button>
+            </div>
+          </form>
+        )}
+
+        <p className="text-xs text-muted-foreground">
+          {dep.impactDescription}
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <Sheet open={Boolean(component)} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
+        <SheetHeader className="pr-8">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium"
+              style={{
+                color: severityStyle.colorVar,
+                backgroundColor: severityStyle.bgVar,
+              }}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: severityStyle.colorVar }}
+              />
+              {severityStyle.label}
+            </span>
+            <Badge variant="outline">{component.team}</Badge>
+          </div>
+          <SheetTitle className="mt-1 text-xl">{component.name}</SheetTitle>
+          <SheetDescription>{component.description}</SheetDescription>
+        </SheetHeader>
+
+        <div className="mt-4 space-y-5 px-4 pb-6">
+          {error && (
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </div>
+          )}
+
+          {/* Node Tags */}
+          <div className="space-y-2 rounded-lg border bg-card p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <Tag className="h-3.5 w-3.5" />
+                Node Tags
+              </span>
+              <Link
+                to="/settings"
+                className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                Manage styles
+              </Link>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {allNodeTags.map((tag) => {
+                const active = component.tagIds.includes(tag.id)
+                if (!active && !canEdit) return null
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    disabled={busy || !canEdit}
+                    onClick={() => handleToggleNodeTag(tag.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-all',
+                      active
+                        ? 'opacity-100'
+                        : 'border-dashed border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-100',
+                    )}
+                    style={
+                      active
+                        ? {
+                            color: tag.color ?? 'var(--foreground)',
+                            borderColor: tag.color ?? 'var(--primary)',
+                            backgroundColor: tag.color
+                              ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                              : 'var(--muted)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {tag.color && (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: tag.color }}
+                      />
+                    )}
+                    {tag.name}
+                  </button>
+                )
+              })}
+              {!canEdit && component.tagIds.length === 0 && computedNodeTraces.length === 0 && (
+                <span className="text-xs text-muted-foreground">
+                  No node tags assigned.
+                </span>
+              )}
+            </div>
+            {computedNodeTraces.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
+                {computedNodeTraces.map((trace) => {
+                  const tag = tagById.get(trace.tagId)
+                  if (!tag) return null
+                  return (
+                    <span
+                      key={trace.tagId}
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                      style={{
+                        color: tag.color ?? 'var(--foreground)',
+                        borderColor: tag.color ?? 'var(--border)',
+                        backgroundColor: tag.color
+                          ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                          : 'var(--muted)',
+                      }}
+                    >
+                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <span>{tag.name}</span>
+                      <span className="text-[10px] opacity-75">
+                        (← {trace.sourceComponentName}, d={trace.distance})
+                      </span>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Computed Graph Fields */}
+          {computedFieldDefs.length > 0 && (
+            <div className="space-y-2 rounded-lg border bg-card p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Computed from Graph
+                </span>
+                <Link
+                  to="/settings"
+                  className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  Edit rules
+                </Link>
+              </div>
+              <div className="space-y-1.5">
+                {computedFieldDefs.map((field) => {
+                  const trace = computedForComp[field.key]
+                  const srcComp = trace?.sourceComponentId
+                    ? componentById.get(trace.sourceComponentId)
+                    : null
+                  return (
+                    <div
+                      key={field.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/45 px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="text-muted-foreground">
+                        {field.label}
+                      </span>
+                      {trace ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="rounded px-1.5 py-0.5 font-medium"
+                            style={
+                              trace.isAlert
+                                ? {
+                                    color: 'var(--status-outage)',
+                                    backgroundColor: 'var(--status-outage-bg)',
+                                  }
+                                : {
+                                    color: 'var(--foreground)',
+                                    backgroundColor: 'var(--background)',
+                                  }
+                            }
+                          >
+                            {String(trace.value)}
+                          </span>
+                          {trace.distance !== null && trace.sourceComponentName && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                srcComp && onSelectComponent(srcComp.slug)
+                              }
+                              className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                            >
+                              {trace.distance === 0
+                                ? 'self'
+                                : `← ${trace.sourceComponentName} (dist ${trace.distance})`}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground/60">—</span>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Node Custom Fields */}
+          {nodeFieldDefs.length > 0 && (
+            <div className="space-y-2.5 rounded-lg border bg-card p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <ListChecks className="h-3.5 w-3.5" />
+                  Custom Fields
+                </span>
+                {canEdit && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => {
+                      if (editingNodeFields) {
+                        setEditingNodeFields(false)
+                      } else {
+                        setNodeFieldDraft({ ...component.customFields })
+                        setEditingNodeFields(true)
+                      }
+                    }}
+                  >
+                    {editingNodeFields ? 'Cancel' : 'Edit'}
+                  </Button>
+                )}
+              </div>
+
+              {editingNodeFields ? (
+                <form onSubmit={handleSaveNodeFields} className="space-y-3">
+                  {renderFieldEditor(
+                    nodeFieldDefs,
+                    nodeFieldDraft,
+                    setNodeFieldDraft,
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-xs"
+                      onClick={() => setEditingNodeFields(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={busy}
+                    >
+                      Save Fields
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-2.5">
+                  {(() => {
+                    const defByKey = new Map(nodeFieldDefs.map((f) => [f.key, f]))
+                    const entries: Array<{
+                      key: string
+                      label: string
+                      fieldType: CustomFieldDef['fieldType']
+                      value: CustomFieldValue | undefined
+                    }> = nodeFieldDefs.map((f) => ({
+                      key: f.key,
+                      label: f.label,
+                      fieldType: f.fieldType,
+                      value: component.customFields[f.key],
+                    }))
+                    for (const [k, v] of Object.entries(component.customFields)) {
+                      if (!defByKey.has(k)) {
+                        entries.push({
+                          key: k,
+                          label: parseFieldKey(k).leaf,
+                          fieldType:
+                            typeof v === 'string' && /^https?:\/\//i.test(v)
+                              ? 'url'
+                              : typeof v === 'boolean'
+                                ? 'boolean'
+                                : typeof v === 'number'
+                                  ? 'number'
+                                  : 'text',
+                          value: v,
+                        })
+                      }
+                    }
+                    const groups = groupFieldsByPrefix(entries)
+                    return groups.map((grp) => (
+                      <div
+                        key={grp.title}
+                        className="rounded-md border bg-muted/20 p-2.5"
+                      >
+                        {(groups.length > 1 || grp.group !== null) && (
+                          <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            {grp.title}
+                          </div>
+                        )}
+                        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                          {grp.items.map((item) => {
+                            const val = item.value
+                            return (
+                              <div key={item.key} className="min-w-0">
+                                <dt className="text-muted-foreground">
+                                  {item.label}
+                                </dt>
+                                <dd
+                                  className="mt-0.5 truncate font-medium"
+                                  title={val !== undefined ? String(val) : undefined}
+                                >
+                                  {val === undefined ? (
+                                    <span className="text-muted-foreground/60">
+                                      —
+                                    </span>
+                                  ) : item.fieldType === 'boolean' ? (
+                                    val ? (
+                                      'Yes'
+                                    ) : (
+                                      'No'
+                                    )
+                                  ) : item.fieldType === 'url' &&
+                                    typeof val === 'string' &&
+                                    /^https?:\/\//i.test(val) ? (
+                                    <a
+                                      href={val}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 underline underline-offset-2"
+                                    >
+                                      Open link
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  ) : (
+                                    String(val)
+                                  )}
+                                </dd>
+                              </div>
+                            )
+                          })}
+                        </dl>
+                      </div>
+                    ))
+                  })()}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Monitoring / subscription */}
+          <div className="rounded-lg border bg-card p-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Star
+                  className="h-4 w-4"
+                  style={{
+                    color: isMonitored
+                      ? 'var(--status-monitored)'
+                      : 'var(--muted-foreground)',
+                    fill: isMonitored ? 'var(--status-monitored)' : 'none',
+                  }}
+                />
+                <span className="text-sm font-medium">
+                  Monitor this component
+                </span>
+              </div>
+              <Switch
+                checked={isMonitored}
+                disabled={busy || !user}
+                onCheckedChange={(checked) => handleToggleMonitor(checked)}
+                aria-label="Monitor this component"
+              />
+            </div>
+
+            {isMonitored && subscription && (
+              <div className="mt-3 space-y-2 border-t pt-3 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">
+                    Upstream unplanned outages
+                  </span>
+                  <Switch
+                    checked={subscription.notifyUnplanned}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      handleToggleMonitor(
+                        true,
+                        subscription.notifyPlanned,
+                        checked,
+                      )
+                    }
+                    aria-label="Notify on unplanned outages"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">
+                    Upstream planned downtime
+                  </span>
+                  <Switch
+                    checked={subscription.notifyPlanned}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      handleToggleMonitor(
+                        true,
+                        checked,
+                        subscription.notifyUnplanned,
+                      )
+                    }
+                    aria-label="Notify on planned downtime"
+                  />
+                </div>
+              </div>
+            )}
+
+            {!user && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Sign in to watch components and highlight upstream impact.
+              </p>
+            )}
+          </div>
+
+          {/* Direct & propagated events */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                Active &amp; Scheduled Events
+              </h3>
+              {canEdit && (
+                <Dialog open={eventDialogOpen} onOpenChange={setEventDialogOpen}>
+                  <DialogTrigger asChild>
+                    <Button size="sm" variant="outline" className="h-8 gap-1.5">
+                      <Plus className="h-3.5 w-3.5" />
+                      Report / Schedule
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>New Event on {component.name}</DialogTitle>
+                    </DialogHeader>
+                    <form onSubmit={handleCreateEvent} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="event-kind">Event Type</Label>
+                        <Select
+                          value={eventKind}
+                          onValueChange={(v) => setEventKind(v as EventKind)}
+                        >
+                          <SelectTrigger id="event-kind">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="outage">
+                              Unplanned Outage (active now)
+                            </SelectItem>
+                            <SelectItem value="planned_downtime">
+                              Planned Downtime (scheduled)
+                            </SelectItem>
+                            <SelectItem value="release">
+                              Release (no downtime)
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="event-title">Title</Label>
+                        <Input
+                          id="event-title"
+                          required
+                          placeholder="e.g. Database failover maintenance"
+                          value={eventTitle}
+                          onChange={(e) => setEventTitle(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="event-desc">Impact description</Label>
+                        <Input
+                          id="event-desc"
+                          placeholder="What stops working or degrades?"
+                          value={eventDescription}
+                          onChange={(e) => setEventDescription(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="event-ref">
+                          External ticket / CR (optional)
+                        </Label>
+                        <Input
+                          id="event-ref"
+                          placeholder="e.g. CHG0042189 or INC-2026-0891"
+                          value={eventExternalRef}
+                          onChange={(e) => setEventExternalRef(e.target.value)}
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => setEventDialogOpen(false)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button type="submit" disabled={busy}>
+                          Save Event
+                        </Button>
+                      </div>
+                    </form>
+                  </DialogContent>
+                </Dialog>
+              )}
+            </div>
+
+            {impact && impact.directEvents.length > 0 ? (
+              <div className="space-y-2">
+                {impact.directEvents.map((evt) => {
+                  const evtSev =
+                    evt.kind === 'outage'
+                      ? SEVERITY_STYLES.outage
+                      : evt.kind === 'planned_downtime'
+                        ? SEVERITY_STYLES.planned
+                        : SEVERITY_STYLES.release
+                  return (
+                    <div
+                      key={evt.id}
+                      className="rounded-lg border p-3"
+                      style={{ borderColor: evtSev.colorVar }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                              style={{
+                                color: evtSev.colorVar,
+                                backgroundColor: evtSev.bgVar,
+                              }}
+                            >
+                              {evt.kind === 'outage' ? (
+                                <AlertTriangle className="h-3 w-3" />
+                              ) : (
+                                <CalendarClock className="h-3 w-3" />
+                              )}
+                              {EVENT_KIND_LABELS[evt.kind]}
+                            </span>
+                            {evt.externalRef && (
+                              <Badge variant="secondary" className="text-[11px]">
+                                {evt.externalRef}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="text-sm font-medium">{evt.title}</div>
+                          {evt.description && (
+                            <p className="text-xs text-muted-foreground">
+                              {evt.description}
+                            </p>
+                          )}
+                        </div>
+                        {canEdit && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 shrink-0 gap-1 text-xs"
+                            disabled={busy}
+                            onClick={() => handleResolveEvent(evt.id)}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Resolve
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No direct events on this component.
+              </p>
+            )}
+
+            {impact && impact.propagatedImpacts.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Upstream Impact Reaching This Component
+                </h4>
+                {impact.propagatedImpacts.map((imp) => {
+                  const impStyle = SEVERITY_STYLES[imp.severity]
+                  const srcComp = componentById.get(imp.sourceComponentId)
+                  return (
+                    <div
+                      key={`${imp.event.id}-${imp.pathIds.join('>')}`}
+                      className="rounded-lg border bg-muted/40 p-3 text-sm"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          className="font-medium underline-offset-2 hover:underline"
+                          onClick={() =>
+                            srcComp && onSelectComponent(srcComp.slug)
+                          }
+                        >
+                          From {imp.sourceComponentName}
+                        </button>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{
+                            color: impStyle.colorVar,
+                            backgroundColor: impStyle.bgVar,
+                          }}
+                        >
+                          {impStyle.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          <Separator />
+
+          {/* Upstream dependencies */}
+          <div className="space-y-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <ArrowUpRight className="h-4 w-4 text-muted-foreground" />
+              Depends On ({upstreamDeps.length})
+            </h3>
+            {upstreamDeps.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No upstream dependencies registered.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {upstreamDeps.map((dep) => {
+                  const src = componentById.get(dep.sourceId)
+                  if (!src) return null
+                  return renderDependencyRow(
+                    dep,
+                    `${src.name} → ${component.name}`,
+                    src,
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Downstream dependents */}
+          <div className="space-y-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <ArrowDownRight className="h-4 w-4 text-muted-foreground" />
+              Used By ({downstreamDeps.length})
+            </h3>
+            {downstreamDeps.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No downstream dependents registered.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {downstreamDeps.map((dep) => {
+                  const dst = componentById.get(dep.targetId)
+                  if (!dst) return null
+                  return renderDependencyRow(
+                    dep,
+                    `${component.name} → ${dst.name}`,
+                    dst,
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}

@@ -1,0 +1,41 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_PATH: /data/blastmesh.db
+      BLASTMESH_SEED: "true"
+      BLASTMESH_API_TOKEN: ${BLASTMESH_API_TOKEN:-change-me-probe-token}
+      DEV_AUTH_TOKEN: ${DEV_AUTH_TOKEN:-dev-local-token}
+      DEV_AUTO_LOGIN: ${DEV_AUTO_LOGIN:-true}
+    volumes:
+      - blastmesh-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  probe:
+    build:
+      context: .
+      dockerfile: packages/probe/Dockerfile
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    environment:
+      BLASTMESH_URL: http://web:3000
+      BLASTMESH_API_TOKEN: ${BLASTMESH_API_TOKEN:-change-me-probe-token}
+      PROBE_ENDPOINT_FIELD: endpoint
+      PROBE_INTERVAL_MS: "30000"
+      PROBE_TIMEOUT_MS: "5000"
+      PROBE_DEGRADED_MS: "1500"
+      PROBE_HEALTH_PORT: "3001"
+
+volumes:
+  blastmesh-data:
