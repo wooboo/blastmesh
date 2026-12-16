@@ -24,16 +24,20 @@ export const Route = createFileRoute('/api/auth/callback')({
             config,
           )
           const headers = new Headers({ Location: '/' })
+          const isHttps =
+            config.oidc?.redirectUri.startsWith('https://') ||
+            request.headers.get('x-forwarded-proto') === 'https'
           headers.append(
             'Set-Cookie',
-            serializeSessionCookie(user, config.sessionSecret),
+            serializeSessionCookie(user, config.sessionSecret, isHttps),
           )
           headers.append(
             'Set-Cookie',
-            `${OIDC_FLOW_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+            `${OIDC_FLOW_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? '; Secure' : ''}`,
           )
           return new Response(null, { status: 302, headers })
         } catch (err) {
+          console.error('[auth] OIDC callback failed:', err)
           const message =
             err instanceof Error ? err.message : 'OIDC callback failed'
           return Response.json({ error: message }, { status: 401 })

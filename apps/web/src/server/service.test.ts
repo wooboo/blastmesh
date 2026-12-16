@@ -2,6 +2,7 @@ import { Effect, Exit, Layer } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { createDatabase } from '@/db/client'
 import type { SessionUser } from '@/domain/schema'
+import { buildCanonicalOidcCallbackUrl } from './auth'
 import { resolveRoleFromGroups } from './rbac'
 import { BlastMeshRepo, makeSqliteRepo } from './repo'
 import { BlastMeshService, BlastMeshServiceLive } from './service'
@@ -40,6 +41,16 @@ function makeTestLayer() {
 }
 
 describe('OIDC role mapping & BlastMeshService', () => {
+  it('preserves HTTPS redirect_uri scheme for OIDC callbacks behind reverse proxies', () => {
+    const canonical = buildCanonicalOidcCallbackUrl(
+      new URL('http://internal-host:3000/api/auth/callback?code=abc123&state=xyz'),
+      'https://blastmesh.example.com/api/auth/callback',
+    )
+    expect(canonical.href).toBe(
+      'https://blastmesh.example.com/api/auth/callback?code=abc123&state=xyz',
+    )
+  })
+
   it('maps OIDC groups into admin, component_owner, and user roles', () => {
     const cfg = {
       adminGroup: 'blastmesh-admins',

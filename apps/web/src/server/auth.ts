@@ -280,9 +280,24 @@ export async function startOidcLogin(
     JSON.stringify({ codeVerifier, state }),
     config.sessionSecret,
   )
-  const flowCookie = `${OIDC_FLOW_COOKIE_NAME}=${encodeURIComponent(flowSigned)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`
+  const isHttps = config.oidc.redirectUri.startsWith('https://')
+  const flowCookie = `${OIDC_FLOW_COOKIE_NAME}=${encodeURIComponent(flowSigned)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${isHttps ? '; Secure' : ''}`
 
   return { redirectUrl: authUrl.href, flowCookie }
+}
+
+/**
+ * Reconstruct the external callback URL from the configured OIDC_REDIRECT_URI
+ * plus the incoming query string so reverse proxies terminating TLS (sending
+ * plain http:// to the Node server) never cause a redirect_uri scheme mismatch.
+ */
+export function buildCanonicalOidcCallbackUrl(
+  incomingUrl: URL,
+  configuredRedirectUri: string,
+): URL {
+  const canonical = new URL(configuredRedirectUri)
+  canonical.search = incomingUrl.search
+  return canonical
 }
 
 export async function completeOidcCallback(
@@ -308,10 +323,18 @@ export async function completeOidcCallback(
   }
 
   const client = await getOidcClient(config)
-  const tokens = await oidc.authorizationCodeGrant(client, requestUrl, {
-    pkceCodeVerifier: codeVerifier,
-    expectedState: state,
-  })
+  const canonicalCallbackUrl = buildCanonicalOidcCallbackUrl(
+    requestUrl,
+    config.oidc.redirectUri,
+  )
+  const tokens = await oidc.authorizationCodeGrant(
+    client,
+    canonicalCallbackUrl,
+    {
+      pkceCodeVerifier: codeVerifier,
+      expectedState: state,
+    },
+  )
 
   const claims = tokens.claims()
   if (!claims?.sub) {
