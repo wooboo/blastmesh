@@ -1,15 +1,17 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
-import { CalendarClock, Flame, Sparkles, Star } from 'lucide-react'
+import { CalendarClock, Flame, Plus, Search, Sparkles, Star } from 'lucide-react'
 import type { ComponentImpactState } from '@/domain/propagation'
 import type { ComponentItem, TagItem } from '@/domain/schema'
 import type { MixedTagStyle } from '@/domain/tag-style'
 import { cn } from '@/lib/utils'
+import type { NeighborSide } from './layout'
 import { SEVERITY_STYLES } from './status-styles'
 
 export interface ComponentNodeData extends Record<string, unknown> {
   readonly component: ComponentItem
   readonly impact: ComponentImpactState
   readonly nodeTags: ReadonlyArray<TagItem>
+  readonly scheduledTagIds?: ReadonlyArray<string>
   readonly mixedStyle: MixedTagStyle | null
   readonly graphFields: ReadonlyArray<{
     readonly label: string
@@ -17,7 +19,12 @@ export interface ComponentNodeData extends Record<string, unknown> {
     readonly isAlert?: boolean
   }>
   readonly isSelected: boolean
+  readonly isPathHighlighted?: boolean
   readonly dimmed: boolean
+  readonly canEditGraph?: boolean
+  readonly isConnecting?: boolean
+  readonly onInspect?: (slug: string) => void
+  readonly onAddFromNode?: (componentId: string, side: NeighborSide) => void
   readonly hasDowntimeInView: boolean
   readonly summaryHeadline: string | null
   readonly summarySubtext: string | null
@@ -31,15 +38,90 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
     component,
     impact,
     nodeTags,
+    scheduledTagIds = [],
     mixedStyle,
     graphFields,
     isSelected,
+    isPathHighlighted = false,
     dimmed,
+    canEditGraph = false,
+    isConnecting = false,
+    onInspect,
+    onAddFromNode,
     hasDowntimeInView,
     summaryHeadline,
     summarySubtext,
     externalRef,
   } = data
+
+  const quickConnectHandles = canEditGraph ? (
+    <>
+      <Handle
+        id="add-left"
+        type="source"
+        position={Position.Left}
+        onClick={(e) => {
+          e.stopPropagation()
+          onAddFromNode?.(component.id, 'upstream')
+        }}
+        title="Click to add upstream node, or drag onto an existing node to connect"
+        aria-label={`Add upstream node or connect to ${component.name}`}
+        style={{
+          top: '50%',
+          left: '-11px',
+          transform: 'translateY(-50%)',
+        }}
+        className={cn(
+          '!z-20 !flex !h-[22px] !w-[22px] !cursor-pointer !items-center !justify-center !rounded-full !border !border-primary/50 !bg-card !text-primary shadow-sm transition-all hover:!scale-110 hover:!border-primary hover:!bg-primary hover:!text-primary-foreground',
+          isSelected || isConnecting
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100',
+        )}
+      >
+        <Plus className="pointer-events-none h-3 w-3" />
+      </Handle>
+      <Handle
+        id="add-right"
+        type="source"
+        position={Position.Right}
+        onClick={(e) => {
+          e.stopPropagation()
+          onAddFromNode?.(component.id, 'downstream')
+        }}
+        title="Click to add downstream node, or drag onto an existing node to connect"
+        aria-label={`Add downstream node or connect from ${component.name}`}
+        style={{
+          top: '50%',
+          right: '-11px',
+          transform: 'translateY(-50%)',
+        }}
+        className={cn(
+          '!z-20 !flex !h-[22px] !w-[22px] !cursor-pointer !items-center !justify-center !rounded-full !border !border-primary/50 !bg-card !text-primary shadow-sm transition-all hover:!scale-110 hover:!border-primary hover:!bg-primary hover:!text-primary-foreground',
+          isSelected || isConnecting
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100',
+        )}
+      >
+        <Plus className="pointer-events-none h-3 w-3" />
+      </Handle>
+    </>
+  ) : null
+  const scheduledSet = new Set(scheduledTagIds)
+  const prioritizedTags = [...nodeTags].sort((a, b) => {
+    const score = (t: TagItem) =>
+      (t.computedRule?.flagAsAlert ? 4 : 0) +
+      (scheduledSet.has(t.id) ? 3 : 0) +
+      (t.computedRule ? 2 : 0)
+    return score(b) - score(a)
+  })
+  const visibleTags = prioritizedTags.slice(0, 3)
+  const hiddenTags = prioritizedTags.slice(3)
+
+  const prioritizedFields = [...graphFields].sort(
+    (a, b) => (b.isAlert ? 1 : 0) - (a.isAlert ? 1 : 0),
+  )
+  const visibleFields = prioritizedFields.slice(0, 2)
+  const hiddenFields = prioritizedFields.slice(2)
   const style = SEVERITY_STYLES[impact.effectiveSeverity]
 
   const borderStyle = mixedStyle?.lineStyle ?? 'solid'
@@ -54,9 +136,11 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
     return (
       <div
         className={cn(
-          'relative flex w-[184px] items-center justify-between gap-2 overflow-hidden rounded-lg border bg-muted/50 px-2.5 py-2 text-muted-foreground opacity-60 transition-all hover:opacity-95',
+          'group relative flex w-[184px] cursor-pointer items-center justify-between gap-2 rounded-lg border bg-muted/50 px-2.5 py-2 text-muted-foreground opacity-60 transition-all hover:opacity-95',
+          isPathHighlighted && !dimmed && 'bg-card text-card-foreground opacity-100 shadow-xs',
           isSelected &&
-            'opacity-100 ring-2 ring-primary ring-offset-2 ring-offset-background',
+            'bg-card text-card-foreground opacity-100 ring-2 ring-primary ring-offset-2 ring-offset-background',
+          isConnecting && 'hover:ring-2 hover:ring-primary/70 hover:ring-offset-1',
           dimmed && 'opacity-16 grayscale',
         )}
         style={{
@@ -69,11 +153,15 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
         }}
       >
         {!dimmed && mixedStyle?.cssGradient && (
-          <div
-            className="pointer-events-none absolute inset-x-0 top-0 h-[3px] opacity-65"
-            style={{ background: mixedStyle.cssGradient }}
-          />
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+            <div
+              className="absolute inset-x-0 top-0 h-[3px] opacity-65"
+              style={{ background: mixedStyle.cssGradient }}
+            />
+          </div>
         )}
+
+        {quickConnectHandles}
 
         <Handle
           id="left-target"
@@ -90,33 +178,84 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
           className="!h-1.5 !w-1.5 !border-0 !bg-transparent"
         />
 
-        <div className="flex min-w-0 items-center gap-1.5">
-          {nodeTags.some((t) => t.color) ? (
-            <span className="flex shrink-0 items-center -space-x-1">
-              {nodeTags
-                .filter((t) => t.color)
-                .slice(0, 3)
-                .map((t) => (
-                  <span
-                    key={t.id}
-                    className="h-2 w-2 rounded-full ring-1 ring-background"
-                    style={{ backgroundColor: t.color! }}
-                    title={t.name}
-                  />
-                ))}
-            </span>
-          ) : (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
-          )}
-          <span className="truncate text-xs font-medium">{component.name}</span>
-        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {nodeTags.some((t) => t.color) ? (
+                <span className="flex shrink-0 items-center -space-x-1">
+                  {nodeTags
+                    .filter((t) => t.color)
+                    .slice(0, 3)
+                    .map((t) => (
+                      <span
+                        key={t.id}
+                        className="h-2 w-2 rounded-full ring-1 ring-background"
+                        style={{ backgroundColor: t.color! }}
+                        title={t.name}
+                      />
+                    ))}
+                </span>
+              ) : (
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+              )}
+              <span className="truncate text-xs font-medium">
+                {component.name}
+              </span>
+            </div>
 
-        {impact.isMonitored && (
-          <Star
-            className="h-3 w-3 shrink-0 fill-current text-muted-foreground"
-            aria-label="Watched component"
-          />
-        )}
+            <div className="flex shrink-0 items-center gap-1">
+              {impact.isMonitored && (
+                <Star
+                  className="h-3 w-3 shrink-0 fill-current text-muted-foreground"
+                  aria-label="Watched component"
+                />
+              )}
+              {onInspect && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onInspect(component.slug)
+                  }}
+                  title={`Open details for ${component.name}`}
+                  aria-label={`Open details for ${component.name}`}
+                  className={cn(
+                    'nodrag nopan flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-all hover:bg-primary/15 hover:text-primary',
+                    isSelected
+                      ? 'bg-primary/10 text-primary opacity-100'
+                      : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                  )}
+                >
+                  <Search className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {visibleFields.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {visibleFields.map((gf) => (
+                <span
+                  key={gf.label}
+                  className="max-w-[155px] truncate rounded bg-background/70 px-1 py-px text-[9px] text-muted-foreground"
+                  title={`${gf.label}: ${gf.value}`}
+                >
+                  {gf.label}: <span className="font-medium text-foreground/85">{gf.value}</span>
+                </span>
+              ))}
+              {hiddenFields.length > 0 && (
+                <span
+                  className="rounded bg-background/70 px-1 py-px text-[9px] text-muted-foreground"
+                  title={hiddenFields
+                    .map((f) => `${f.label}: ${f.value}`)
+                    .join(' · ')}
+                >
+                  +{hiddenFields.length}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
 
         <Handle
           id="right-source"
@@ -167,12 +306,13 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
   return (
     <div
       className={cn(
-        'relative w-[276px] overflow-hidden rounded-xl bg-card p-3.5 text-card-foreground transition-all',
+        'group relative w-[276px] cursor-pointer rounded-xl bg-card p-3.5 text-card-foreground transition-all',
         dimmed
           ? 'border-border/60 opacity-18 shadow-none grayscale'
           : 'opacity-100 shadow-md',
         isSelected &&
           'opacity-100 grayscale-0 ring-2 ring-primary ring-offset-2 ring-offset-background',
+        isConnecting && 'hover:ring-2 hover:ring-primary/70 hover:ring-offset-1',
         shouldPulse && !dimmed && 'blastmesh-node-pulse',
       )}
       style={{
@@ -186,11 +326,15 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
       }}
     >
       {topAccent && (
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-1"
-          style={{ background: topAccent }}
-        />
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+          <div
+            className="absolute inset-x-0 top-0 h-1"
+            style={{ background: topAccent }}
+          />
+        </div>
       )}
+
+      {quickConnectHandles}
 
       <Handle
         id="left-target"
@@ -217,20 +361,41 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
           </div>
         </div>
 
-        {impact.isMonitored && (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
-            style={{
-              color: 'var(--status-monitored)',
-              backgroundColor:
-                'color-mix(in oklch, var(--status-monitored) 16%, transparent)',
-            }}
-            title="Monitored by you"
-          >
-            <Star className="h-3 w-3 fill-current" />
-            <span>Watched</span>
-          </span>
-        )}
+        <div className="flex shrink-0 items-center gap-1">
+          {impact.isMonitored && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
+              style={{
+                color: 'var(--status-monitored)',
+                backgroundColor:
+                  'color-mix(in oklch, var(--status-monitored) 16%, transparent)',
+              }}
+              title="Monitored by you"
+            >
+              <Star className="h-3 w-3 fill-current" />
+              <span>Watched</span>
+            </span>
+          )}
+          {onInspect && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onInspect(component.slug)
+              }}
+              title={`Open details for ${component.name}`}
+              aria-label={`Open details for ${component.name}`}
+              className={cn(
+                'nodrag nopan flex h-6 w-6 items-center justify-center rounded-md border border-transparent text-muted-foreground transition-all hover:border-border hover:bg-accent hover:text-foreground',
+                isSelected
+                  ? 'border-primary/30 bg-primary/10 text-primary opacity-100'
+                  : 'opacity-70 group-hover:opacity-100 focus-visible:opacity-100',
+              )}
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -282,9 +447,9 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
         )}
       </div>
 
-      {(nodeTags.length > 0 || graphFields.length > 0) && (
+      {(visibleTags.length > 0 || visibleFields.length > 0) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          {nodeTags.map((tag) => (
+          {visibleTags.map((tag) => (
             <span
               key={tag.id}
               className="inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] font-medium"
@@ -295,7 +460,9 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
                   : 'var(--muted)',
               }}
             >
-              {tag.computedRule ? (
+              {scheduledSet.has(tag.id) ? (
+                <CalendarClock className="h-2.5 w-2.5 shrink-0" />
+              ) : tag.computedRule ? (
                 <Sparkles className="h-2.5 w-2.5 shrink-0" />
               ) : tag.color ? (
                 <span
@@ -306,7 +473,15 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
               {tag.name}
             </span>
           ))}
-          {graphFields.map((gf) => (
+          {hiddenTags.length > 0 && (
+            <span
+              className="rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+              title={`More tags: ${hiddenTags.map((t) => t.name).join(', ')}`}
+            >
+              +{hiddenTags.length}
+            </span>
+          )}
+          {visibleFields.map((gf) => (
             <span
               key={gf.label}
               className="rounded px-1.5 py-px text-[10px]"
@@ -335,6 +510,16 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
               </span>
             </span>
           ))}
+          {hiddenFields.length > 0 && (
+            <span
+              className="rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground"
+              title={hiddenFields
+                .map((f) => `${f.label}: ${f.value}`)
+                .join(' · ')}
+            >
+              +{hiddenFields.length} fields
+            </span>
+          )}
         </div>
       )}
 

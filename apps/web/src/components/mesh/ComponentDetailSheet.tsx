@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   AlertTriangle,
@@ -7,13 +7,19 @@ import {
   CalendarClock,
   CheckCircle2,
   ExternalLink,
+  Eye,
+  EyeOff,
   History,
   ListChecks,
+  Pencil,
   Plus,
   Sparkles,
   Star,
   Tag,
+  Trash2,
+  XCircle,
 } from 'lucide-react'
+import { TagScheduleDialog } from '@/components/TagScheduleDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -50,20 +56,30 @@ import type {
   EventKind,
   SessionUser,
   TagItem,
+  TagScheduleItem,
 } from '@/domain/schema'
 import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
 import { DEPENDENCY_TYPE_META } from '@/domain/schema'
+import { formatMinutesCompact } from '@/domain/tag-schedules'
+import { useRealtime } from '@/lib/realtime'
 import { cn } from '@/lib/utils'
-import { canManageComponent, canManageDependencies } from '@/server/rbac'
+import {
+  canManageComponent,
+  canManageDependencies,
+  canManageTags,
+} from '@/server/rbac'
 import type { MeshSnapshot } from '@/server/service'
 import {
   createEventFn,
+  deleteTagScheduleFn,
   setComponentCustomFieldsFn,
   setComponentTagsFn,
   setDependencyCustomFieldsFn,
   setDependencyTagsFn,
   toggleSubscriptionFn,
+  updateCustomFieldFn,
   updateEventStatusFn,
+  updateTagScheduleFn,
 } from '@/server/functions'
 import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
 import { NodeHistoryPanel } from './NodeHistoryPanel'
@@ -85,15 +101,23 @@ export function ComponentDetailSheet({
   onSelectComponent,
   onMutated,
 }: ComponentDetailSheetProps) {
+  const realtime = useRealtime()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'overview' | 'history'>('overview')
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'properties' | 'schedule' | 'history'
+  >('overview')
+  const [activePropTab, setActivePropTab] = useState<string>('tags')
   const [historyRefreshToken, setHistoryRefreshToken] = useState(0)
   const [eventDialogOpen, setEventDialogOpen] = useState(false)
   const [eventKind, setEventKind] = useState<EventKind>('outage')
   const [eventTitle, setEventTitle] = useState('')
   const [eventDescription, setEventDescription] = useState('')
   const [eventExternalRef, setEventExternalRef] = useState('')
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false)
+  const [editingSchedule, setEditingSchedule] =
+    useState<TagScheduleItem | null>(null)
+  const [showPastSchedules, setShowPastSchedules] = useState(false)
   const [editingDepId, setEditingDepId] = useState<string | null>(null)
   const [editingNodeFields, setEditingNodeFields] = useState(false)
   const [nodeFieldDraft, setNodeFieldDraft] = useState<
@@ -106,6 +130,63 @@ export function ComponentDetailSheet({
     Record<string, CustomFieldValue>
   >({})
 
+  // Auto-refresh open NodeHistoryPanel when SSE reports changes for this component
+  useEffect(() => {
+    if (!component || realtime.revision === 0) return
+    if (
+      realtime.lastComponentSlugs.length === 0 ||
+      realtime.lastComponentSlugs.includes(component.slug)
+    ) {
+      setHistoryRefreshToken((n) => n + 1)
+    }
+  }, [component, realtime.revision, realtime.lastComponentSlugs])
+
+  // Build dynamic dot-prefixed property groups for the Properties & Tags tabs
+  const nodeFieldDefs = useMemo(
+    () =>
+      snapshot.customFields.filter(
+        (f) => f.scope === 'node' && f.computedRule === null,
+      ),
+    [snapshot.customFields],
+  )
+
+  const propertyGroups = useMemo(() => {
+    if (!component) return []
+    const defByKey = new Map(nodeFieldDefs.map((f) => [f.key, f]))
+    const entries: Array<{
+      key: string
+      label: string
+      fieldType: CustomFieldDef['fieldType']
+      showOnGraph: boolean
+      value: CustomFieldValue | undefined
+    }> = nodeFieldDefs.map((f) => ({
+      key: f.key,
+      label: f.label,
+      fieldType: f.fieldType,
+      showOnGraph: f.showOnGraph,
+      value: component.customFields[f.key],
+    }))
+    for (const [k, v] of Object.entries(component.customFields)) {
+      if (!defByKey.has(k)) {
+        entries.push({
+          key: k,
+          label: parseFieldKey(k).leaf,
+          fieldType:
+            typeof v === 'string' && /^https?:\/\//i.test(v)
+              ? 'url'
+              : typeof v === 'boolean'
+                ? 'boolean'
+                : typeof v === 'number'
+                  ? 'number'
+                  : 'text',
+          showOnGraph: false,
+          value: v,
+        })
+      }
+    }
+    return groupFieldsByPrefix(entries)
+  }, [component, nodeFieldDefs])
+
   if (!component) {
     return <Sheet open={false} onOpenChange={() => {}} />
   }
@@ -116,19 +197,50 @@ export function ComponentDetailSheet({
   )
   const isMonitored = Boolean(subscription)
   const canEdit = canManageComponent(user, component)
+  const canToggleFieldVisibility = canManageTags(user)
+
+  async function handleToggleFieldOnGraph(
+    fieldId: string,
+    nextShow: boolean,
+  ) {
+    setBusy(true)
+    setError(null)
+    try {
+      await updateCustomFieldFn({
+        data: { id: fieldId, showOnGraph: nextShow },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to update field visibility.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const componentById = new Map(snapshot.components.map((c) => [c.id, c]))
   const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
   const allNodeTags = snapshot.tags.filter(
     (t) => t.scope === 'node' && t.computedRule === null,
   )
+  const activeScheduledTagIds =
+    snapshot.tagScheduleEval.activeTagIdsByComponent[component.id] ?? []
+  const componentSchedules = snapshot.tagScheduleEval.items.filter(
+    (item) => item.schedule.componentId === component.id,
+  )
+  const activeAndUpcomingSchedules = componentSchedules.filter(
+    (item) => item.phase === 'active' || item.phase === 'upcoming',
+  )
+  const visibleSchedules = showPastSchedules
+    ? componentSchedules
+    : activeAndUpcomingSchedules
   const computedNodeTraces =
     snapshot.computedTags.nodeTracesByComponent[component.id] ?? []
   const allDepTags = snapshot.tags.filter(
     (t) => t.scope === 'dependency' && t.computedRule === null,
-  )
-  const nodeFieldDefs = snapshot.customFields.filter(
-    (f) => f.scope === 'node' && f.computedRule === null,
   )
   const computedFieldDefs = snapshot.customFields.filter(
     (f) => f.scope === 'node' && f.computedRule !== null,
@@ -137,6 +249,62 @@ export function ComponentDetailSheet({
   const depFieldDefs = snapshot.customFields.filter(
     (f) => f.scope === 'dependency',
   )
+
+  const validPropTabKeys = [
+    'tags',
+    ...(computedFieldDefs.length > 0 ? ['computed'] : []),
+    ...propertyGroups.map((g) => `grp:${g.title}`),
+  ]
+  const effectivePropTab = validPropTabKeys.includes(activePropTab)
+    ? activePropTab
+    : 'tags'
+
+  const activeTagsCount = new Set([
+    ...component.tagIds,
+    ...activeScheduledTagIds,
+    ...computedNodeTraces.map((t) => t.tagId),
+  ]).size
+
+  async function handleToggleCancelSchedule(schedule: TagScheduleItem) {
+    setBusy(true)
+    setError(null)
+    try {
+      await updateTagScheduleFn({
+        data: {
+          id: schedule.id,
+          tagId: schedule.tagId,
+          title: schedule.title,
+          description: schedule.description,
+          startsAt: schedule.startsAt,
+          endsAt: schedule.endsAt,
+          externalRef: schedule.externalRef,
+          cancelledAt: schedule.cancelledAt ? null : new Date().toISOString(),
+        },
+      })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update tag schedule.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleDeleteSchedule(id: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      await deleteTagScheduleFn({ data: { id } })
+      await onMutated()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to delete tag schedule.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const upstreamDeps = snapshot.dependencies.filter(
     (d) => d.targetId === component.id,
@@ -643,23 +811,49 @@ export function ComponentDetailSheet({
               variant="outline"
               value={activeTab}
               onValueChange={(v) => {
-                if (v === 'overview' || v === 'history') setActiveTab(v)
+                if (
+                  v === 'overview' ||
+                  v === 'properties' ||
+                  v === 'schedule' ||
+                  v === 'history'
+                ) {
+                  setActiveTab(v)
+                }
               }}
-              className="w-full justify-start"
+              className="grid w-full grid-cols-4"
               aria-label="Node detail view"
             >
               <ToggleGroupItem
                 value="overview"
-                className="flex-1 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+                className="px-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
               >
                 Overview
               </ToggleGroupItem>
               <ToggleGroupItem
-                value="history"
-                className="flex-1 gap-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+                value="properties"
+                className="gap-1 px-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
               >
-                <History className="h-3.5 w-3.5" />
-                History
+                <ListChecks className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Fields</span>
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="schedule"
+                className="gap-1 px-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+              >
+                <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Schedule
+                  {activeAndUpcomingSchedules.length > 0
+                    ? ` (${activeAndUpcomingSchedules.length})`
+                    : ''}
+                </span>
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="history"
+                className="gap-1 px-1.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+              >
+                <History className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">History</span>
               </ToggleGroupItem>
             </ToggleGroup>
           </div>
@@ -672,323 +866,903 @@ export function ComponentDetailSheet({
             </div>
           )}
 
-          {activeTab === 'history' ? (
+          {activeTab === 'history' && (
             <NodeHistoryPanel
               component={component}
               tags={snapshot.tags}
               fieldDefs={nodeFieldDefs}
               refreshToken={historyRefreshToken}
             />
-          ) : (
-            <>
+          )}
 
-          {/* Node Tags */}
-          <div className="space-y-2 rounded-lg border bg-card p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                <Tag className="h-3.5 w-3.5" />
-                Node Tags
-              </span>
-              <Link
-                to="/settings"
-                className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              >
-                Manage styles
-              </Link>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {allNodeTags.map((tag) => {
-                const active = component.tagIds.includes(tag.id)
-                if (!active && !canEdit) return null
-                return (
+          {activeTab === 'properties' && (
+            <div className="space-y-4">
+              {/* Sub-tabs for Tags, Computed, and each dot-prefixed property group */}
+              <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingNodeFields(false)
+                    setActivePropTab('tags')
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    effectivePropTab === 'tags'
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  <Tag className="h-3 w-3" />
+                  <span>Tags</span>
+                  <span className="text-[10px] opacity-80">
+                    ({activeTagsCount})
+                  </span>
+                </button>
+
+                {computedFieldDefs.length > 0 && (
                   <button
-                    key={tag.id}
                     type="button"
-                    disabled={busy || !canEdit}
-                    onClick={() => handleToggleNodeTag(tag.id)}
+                    onClick={() => {
+                      setEditingNodeFields(false)
+                      setActivePropTab('computed')
+                    }}
                     className={cn(
-                      'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-all',
-                      active
-                        ? 'opacity-100'
-                        : 'border-dashed border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-100',
+                      'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                      effectivePropTab === 'computed'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
                     )}
-                    style={
-                      active
-                        ? {
-                            color: tag.color ?? 'var(--foreground)',
-                            borderColor: tag.color ?? 'var(--primary)',
-                            backgroundColor: tag.color
-                              ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
-                              : 'var(--muted)',
-                          }
-                        : undefined
-                    }
                   >
-                    {tag.color && (
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                    )}
-                    {tag.name}
-                  </button>
-                )
-              })}
-              {!canEdit && component.tagIds.length === 0 && computedNodeTraces.length === 0 && (
-                <span className="text-xs text-muted-foreground">
-                  No node tags assigned.
-                </span>
-              )}
-            </div>
-            {computedNodeTraces.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
-                {computedNodeTraces.map((trace) => {
-                  const tag = tagById.get(trace.tagId)
-                  if (!tag) return null
-                  return (
-                    <span
-                      key={trace.tagId}
-                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
-                      style={{
-                        color: tag.color ?? 'var(--foreground)',
-                        borderColor: tag.color ?? 'var(--border)',
-                        backgroundColor: tag.color
-                          ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
-                          : 'var(--muted)',
-                      }}
-                    >
-                      <Sparkles className="h-3 w-3 shrink-0" />
-                      <span>{tag.name}</span>
-                      <span className="text-[10px] opacity-75">
-                        (← {trace.sourceComponentName}, d={trace.distance})
-                      </span>
+                    <Sparkles className="h-3 w-3" />
+                    <span>Computed</span>
+                    <span className="text-[10px] opacity-80">
+                      ({computedFieldDefs.length})
                     </span>
+                  </button>
+                )}
+
+                {propertyGroups.map((grp) => {
+                  const tabKey = `grp:${grp.title}`
+                  const filledCount = grp.items.filter(
+                    (i) => i.value !== undefined,
+                  ).length
+                  return (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => {
+                        setEditingNodeFields(false)
+                        setActivePropTab(tabKey)
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors',
+                        effectivePropTab === tabKey
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )}
+                    >
+                      <span>{grp.title}</span>
+                      <span className="text-[10px] opacity-80">
+                        ({filledCount}/{grp.items.length})
+                      </span>
+                    </button>
                   )
                 })}
               </div>
-            )}
-          </div>
 
-          {/* Computed Graph Fields */}
-          {computedFieldDefs.length > 0 && (
-            <div className="space-y-2 rounded-lg border bg-card p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Computed from Graph
-                </span>
-                <Link
-                  to="/settings"
-                  className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-                >
-                  Edit rules
-                </Link>
-              </div>
-              <div className="space-y-1.5">
-                {computedFieldDefs.map((field) => {
-                  const trace = computedForComp[field.key]
-                  const srcComp = trace?.sourceComponentId
-                    ? componentById.get(trace.sourceComponentId)
-                    : null
-                  return (
-                    <div
-                      key={field.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/45 px-2.5 py-1.5 text-xs"
+              {/* Sub-tab: Tags */}
+              {effectivePropTab === 'tags' && (
+                <div className="space-y-3 rounded-lg border bg-card p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <Tag className="h-3.5 w-3.5" />
+                      Manual Node Tags
+                    </span>
+                    <Link
+                      to="/settings"
+                      className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                     >
-                      <span className="text-muted-foreground">
-                        {field.label}
-                      </span>
-                      {trace ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className="rounded px-1.5 py-0.5 font-medium"
-                            style={
-                              trace.isAlert
-                                ? {
-                                    color: 'var(--status-outage)',
-                                    backgroundColor: 'var(--status-outage-bg)',
-                                  }
-                                : {
-                                    color: 'var(--foreground)',
-                                    backgroundColor: 'var(--background)',
-                                  }
-                            }
-                          >
-                            {String(trace.value)}
-                          </span>
-                          {trace.distance !== null && trace.sourceComponentName && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                srcComp && onSelectComponent(srcComp.slug)
-                              }
-                              className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                      Manage styles
+                    </Link>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {allNodeTags.map((tag) => {
+                      const active = component.tagIds.includes(tag.id)
+                      const isScheduledNow = activeScheduledTagIds.includes(
+                        tag.id,
+                      )
+                      if (!active && !isScheduledNow && !canEdit) return null
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          disabled={busy || !canEdit}
+                          onClick={() => handleToggleNodeTag(tag.id)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium transition-all',
+                            active || isScheduledNow
+                              ? 'opacity-100'
+                              : 'border-dashed border-border bg-transparent text-muted-foreground opacity-60 hover:opacity-100',
+                          )}
+                          style={
+                            active || isScheduledNow
+                              ? {
+                                  color: tag.color ?? 'var(--foreground)',
+                                  borderColor: tag.color ?? 'var(--primary)',
+                                  backgroundColor: tag.color
+                                    ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                                    : 'var(--muted)',
+                                }
+                              : undefined
+                          }
+                        >
+                          {isScheduledNow && !active ? (
+                            <CalendarClock className="h-3 w-3 shrink-0" />
+                          ) : tag.color ? (
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: tag.color }}
+                            />
+                          ) : null}
+                          {tag.name}
+                          {isScheduledNow && !active && (
+                            <span className="text-[10px] opacity-75">
+                              (scheduled)
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                    {!canEdit &&
+                      component.tagIds.length === 0 &&
+                      activeScheduledTagIds.length === 0 &&
+                      computedNodeTraces.length === 0 && (
+                        <span className="text-xs text-muted-foreground">
+                          No node tags assigned.
+                        </span>
+                      )}
+                  </div>
+
+                  {computedNodeTraces.length > 0 && (
+                    <div className="space-y-1.5 border-t pt-2.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Computed &amp; Reminder Tags
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {computedNodeTraces.map((trace) => {
+                          const tag = tagById.get(trace.tagId)
+                          if (!tag) return null
+                          return (
+                            <span
+                              key={trace.tagId}
+                              className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                              style={{
+                                color: tag.color ?? 'var(--foreground)',
+                                borderColor: tag.color ?? 'var(--border)',
+                                backgroundColor: tag.color
+                                  ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                                  : 'var(--muted)',
+                              }}
                             >
-                              {trace.distance === 0
-                                ? 'self'
-                                : `← ${trace.sourceComponentName} (dist ${trace.distance})`}
-                            </button>
+                              <Sparkles className="h-3 w-3 shrink-0" />
+                              <span>{tag.name}</span>
+                              <span className="text-[10px] opacity-75">
+                                {trace.scheduleMinutesUntilStart !== undefined &&
+                                trace.scheduleMinutesUntilStart !== null &&
+                                trace.scheduleMinutesUntilStart > 0
+                                  ? `(in ${formatMinutesCompact(trace.scheduleMinutesUntilStart)}${trace.distance > 0 ? ` · ← ${trace.sourceComponentName}` : ''})`
+                                  : `(← ${trace.sourceComponentName}, d=${trace.distance})`}
+                              </span>
+                            </span>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sub-tab: Computed fields */}
+              {effectivePropTab === 'computed' && computedFieldDefs.length > 0 && (
+                <div className="space-y-2 rounded-lg border bg-card p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Computed from Graph
+                    </span>
+                    <Link
+                      to="/settings"
+                      className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    >
+                      Edit rules
+                    </Link>
+                  </div>
+                  <div className="space-y-1.5">
+                    {computedFieldDefs.map((field) => {
+                      const trace = computedForComp[field.key]
+                      const srcComp = trace?.sourceComponentId
+                        ? componentById.get(trace.sourceComponentId)
+                        : null
+                      return (
+                        <div
+                          key={field.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/45 px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-muted-foreground">
+                              {field.label}
+                            </span>
+                            {canToggleFieldVisibility ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  handleToggleFieldOnGraph(
+                                    field.id,
+                                    !field.showOnGraph,
+                                  )
+                                }
+                                title={
+                                  field.showOnGraph
+                                    ? 'Visible on graph node (click to hide)'
+                                    : 'Hidden on graph node (click to show on node)'
+                                }
+                                className="inline-flex items-center text-muted-foreground/70 hover:text-foreground"
+                              >
+                                {field.showOnGraph ? (
+                                  <Eye className="h-3 w-3 text-primary" />
+                                ) : (
+                                  <EyeOff className="h-3 w-3 opacity-50" />
+                                )}
+                              </button>
+                            ) : (
+                              field.showOnGraph && (
+                                <Eye
+                                  className="h-3 w-3 text-muted-foreground/70"
+                                  aria-label="Visible on graph node"
+                                />
+                              )
+                            )}
+                          </div>
+                          {trace ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className="rounded px-1.5 py-0.5 font-medium"
+                                style={
+                                  trace.isAlert
+                                    ? {
+                                        color: 'var(--status-outage)',
+                                        backgroundColor:
+                                          'var(--status-outage-bg)',
+                                      }
+                                    : {
+                                        color: 'var(--foreground)',
+                                        backgroundColor: 'var(--background)',
+                                      }
+                                }
+                              >
+                                {String(trace.value)}
+                              </span>
+                              {trace.distance !== null &&
+                                trace.sourceComponentName && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      srcComp && onSelectComponent(srcComp.slug)
+                                    }
+                                    className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                                  >
+                                    {trace.distance === 0
+                                      ? 'self'
+                                      : `← ${trace.sourceComponentName} (dist ${trace.distance})`}
+                                  </button>
+                                )}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground/60">—</span>
                           )}
                         </div>
-                      ) : (
-                        <span className="text-muted-foreground/60">—</span>
-                      )}
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-tab: Specific dot-prefixed property group */}
+              {effectivePropTab.startsWith('grp:') && (() => {
+                const groupTitle = effectivePropTab.slice(4)
+                const grp = propertyGroups.find((g) => g.title === groupTitle)
+                if (!grp) return null
+                const groupFieldKeys = new Set(grp.items.map((i) => i.key))
+                const groupDefs = nodeFieldDefs.filter((f) =>
+                  groupFieldKeys.has(f.key),
+                )
+                return (
+                  <div className="space-y-2.5 rounded-lg border bg-card p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <ListChecks className="h-3.5 w-3.5" />
+                        {grp.title}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Link
+                          to="/settings"
+                          className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                        >
+                          Graph visibility
+                        </Link>
+                        {canEdit && groupDefs.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              if (editingNodeFields) {
+                                setEditingNodeFields(false)
+                              } else {
+                                setNodeFieldDraft({ ...component.customFields })
+                                setEditingNodeFields(true)
+                              }
+                            }}
+                          >
+                            {editingNodeFields ? 'Cancel' : 'Edit'}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  )
-                })}
-              </div>
+
+                    {editingNodeFields ? (
+                      <form
+                        onSubmit={handleSaveNodeFields}
+                        className="space-y-3"
+                      >
+                        {renderFieldEditor(
+                          groupDefs,
+                          nodeFieldDraft,
+                          setNodeFieldDraft,
+                        )}
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => setEditingNodeFields(false)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={busy}
+                          >
+                            Save Fields
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+                        {grp.items.map((item) => {
+                          const val = item.value
+                          const fieldDef = nodeFieldDefs.find(
+                            (f) => f.key === item.key,
+                          )
+                          return (
+                            <div
+                              key={item.key}
+                              className="min-w-0 rounded-md bg-muted/25 p-2"
+                            >
+                              <dt className="flex items-center justify-between gap-1 text-muted-foreground">
+                                <span className="truncate">{item.label}</span>
+                                {fieldDef && canToggleFieldVisibility ? (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      handleToggleFieldOnGraph(
+                                        fieldDef.id,
+                                        !fieldDef.showOnGraph,
+                                      )
+                                    }
+                                    title={
+                                      fieldDef.showOnGraph
+                                        ? 'Visible on graph node (click to hide)'
+                                        : 'Hidden on graph node (click to show on node)'
+                                    }
+                                    className="inline-flex shrink-0 items-center text-muted-foreground/75 hover:text-foreground"
+                                  >
+                                    {fieldDef.showOnGraph ? (
+                                      <Eye className="h-3 w-3 text-primary" />
+                                    ) : (
+                                      <EyeOff className="h-3 w-3 opacity-45" />
+                                    )}
+                                  </button>
+                                ) : (
+                                  item.showOnGraph && (
+                                    <span
+                                      title="Pinned on graph node card"
+                                      className="inline-flex shrink-0 items-center text-muted-foreground/75"
+                                    >
+                                      <Eye className="h-3 w-3" />
+                                    </span>
+                                  )
+                                )}
+                              </dt>
+                              <dd
+                                className="mt-0.5 truncate font-medium"
+                                title={
+                                  val !== undefined ? String(val) : undefined
+                                }
+                              >
+                                {val === undefined ? (
+                                  <span className="text-muted-foreground/60">
+                                    —
+                                  </span>
+                                ) : item.fieldType === 'boolean' ? (
+                                  val ? (
+                                    'Yes'
+                                  ) : (
+                                    'No'
+                                  )
+                                ) : item.fieldType === 'url' &&
+                                  typeof val === 'string' &&
+                                  /^https?:\/\//i.test(val) ? (
+                                  <a
+                                    href={val}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 underline underline-offset-2"
+                                  >
+                                    Open link
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                ) : (
+                                  String(val)
+                                )}
+                              </dd>
+                            </div>
+                          )
+                        })}
+                      </dl>
+                    )}
+                  </div>
+                )
+              })()}
             </div>
           )}
 
-          {/* Node Custom Fields */}
-          {nodeFieldDefs.length > 0 && (
-            <div className="space-y-2.5 rounded-lg border bg-card p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  <ListChecks className="h-3.5 w-3.5" />
-                  Custom Fields
-                </span>
-                {canEdit && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-xs"
-                    onClick={() => {
-                      if (editingNodeFields) {
-                        setEditingNodeFields(false)
-                      } else {
-                        setNodeFieldDraft({ ...component.customFields })
-                        setEditingNodeFields(true)
-                      }
-                    }}
-                  >
-                    {editingNodeFields ? 'Cancel' : 'Edit'}
-                  </Button>
+          {activeTab === 'schedule' && (
+            <div className="space-y-5">
+              {/* Scheduled Tags on this component */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">Scheduled Tags</h3>
+                  <div className="flex items-center gap-2">
+                    {componentSchedules.length >
+                      activeAndUpcomingSchedules.length && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPastSchedules((v) => !v)}
+                        className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                      >
+                        {showPastSchedules ? 'Hide past' : 'Show past'}
+                      </button>
+                    )}
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 gap-1.5"
+                        onClick={() => {
+                          setEditingSchedule(null)
+                          setScheduleDialogOpen(true)
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Schedule Tag
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {visibleSchedules.length === 0 ? (
+                  <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                    No active or upcoming scheduled tags for {component.name}.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {visibleSchedules.map((item) => {
+                      const {
+                        schedule,
+                        phase,
+                        minutesUntilStart,
+                        minutesUntilEnd,
+                      } = item
+                      const tag = tagById.get(schedule.tagId)
+                      return (
+                        <div
+                          key={schedule.id}
+                          className={cn(
+                            'rounded-lg border p-3',
+                            (phase === 'completed' || phase === 'cancelled') &&
+                              'opacity-65',
+                          )}
+                          style={{
+                            borderLeftWidth: '3px',
+                            borderLeftColor:
+                              tag?.color ?? 'var(--status-planned)',
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                  style={{
+                                    color: tag?.color ?? 'var(--foreground)',
+                                    backgroundColor: tag?.color
+                                      ? `color-mix(in oklch, ${tag.color} 14%, transparent)`
+                                      : 'var(--muted)',
+                                  }}
+                                >
+                                  <Tag className="h-2.5 w-2.5" />
+                                  {tag?.name ?? 'Tag'}
+                                </span>
+                                <Badge variant="outline" className="text-[10px]">
+                                  {phase === 'active'
+                                    ? minutesUntilEnd !== null
+                                      ? `Active · ${formatMinutesCompact(minutesUntilEnd)} left`
+                                      : 'Active'
+                                    : phase === 'upcoming'
+                                      ? minutesUntilStart !== null
+                                        ? `Starts in ${formatMinutesCompact(minutesUntilStart)}`
+                                        : 'Upcoming'
+                                      : phase}
+                                </Badge>
+                                {schedule.externalRef && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[10px]"
+                                  >
+                                    {schedule.externalRef}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="text-sm font-medium">
+                                {schedule.title}
+                              </div>
+                              {schedule.description && (
+                                <p className="text-xs text-muted-foreground">
+                                  {schedule.description}
+                                </p>
+                              )}
+                              <div className="text-[11px] text-muted-foreground">
+                                {new Date(schedule.startsAt).toLocaleString()} →{' '}
+                                {new Date(schedule.endsAt).toLocaleString()}
+                              </div>
+                            </div>
+                            {canEdit && (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setEditingSchedule(schedule)
+                                    setScheduleDialogOpen(true)
+                                  }}
+                                  aria-label="Edit schedule"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    handleToggleCancelSchedule(schedule)
+                                  }
+                                  aria-label="Cancel or restore schedule"
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-7 w-7 text-destructive hover:text-destructive"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    handleDeleteSchedule(schedule.id)
+                                  }
+                                  aria-label="Delete schedule"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
               </div>
 
-              {editingNodeFields ? (
-                <form onSubmit={handleSaveNodeFields} className="space-y-3">
-                  {renderFieldEditor(
-                    nodeFieldDefs,
-                    nodeFieldDraft,
-                    setNodeFieldDraft,
-                  )}
-                  <div className="flex justify-end gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 text-xs"
-                      onClick={() => setEditingNodeFields(false)}
+              <Separator />
+
+              {/* Legacy / Incident events */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold">
+                    Active Incidents &amp; Releases
+                  </h3>
+                  {canEdit && (
+                    <Dialog
+                      open={eventDialogOpen}
+                      onOpenChange={setEventDialogOpen}
                     >
-                      Cancel
-                    </Button>
-                    <Button
-                      type="submit"
-                      size="sm"
-                      className="h-7 text-xs"
-                      disabled={busy}
-                    >
-                      Save Fields
-                    </Button>
-                  </div>
-                </form>
-              ) : (
-                <div className="space-y-2.5">
-                  {(() => {
-                    const defByKey = new Map(nodeFieldDefs.map((f) => [f.key, f]))
-                    const entries: Array<{
-                      key: string
-                      label: string
-                      fieldType: CustomFieldDef['fieldType']
-                      value: CustomFieldValue | undefined
-                    }> = nodeFieldDefs.map((f) => ({
-                      key: f.key,
-                      label: f.label,
-                      fieldType: f.fieldType,
-                      value: component.customFields[f.key],
-                    }))
-                    for (const [k, v] of Object.entries(component.customFields)) {
-                      if (!defByKey.has(k)) {
-                        entries.push({
-                          key: k,
-                          label: parseFieldKey(k).leaf,
-                          fieldType:
-                            typeof v === 'string' && /^https?:\/\//i.test(v)
-                              ? 'url'
-                              : typeof v === 'boolean'
-                                ? 'boolean'
-                                : typeof v === 'number'
-                                  ? 'number'
-                                  : 'text',
-                          value: v,
-                        })
-                      }
-                    }
-                    const groups = groupFieldsByPrefix(entries)
-                    return groups.map((grp) => (
-                      <div
-                        key={grp.title}
-                        className="rounded-md border bg-muted/20 p-2.5"
-                      >
-                        {(groups.length > 1 || grp.group !== null) && (
-                          <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                            {grp.title}
+                      <DialogTrigger asChild>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 gap-1.5"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Report Outage
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>
+                            New Event on {component.name}
+                          </DialogTitle>
+                        </DialogHeader>
+                        <form onSubmit={handleCreateEvent} className="space-y-4">
+                          <div className="space-y-1.5">
+                            <Label htmlFor="event-kind">Event Type</Label>
+                            <Select
+                              value={eventKind}
+                              onValueChange={(v) =>
+                                setEventKind(v as EventKind)
+                              }
+                            >
+                              <SelectTrigger id="event-kind">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="outage">
+                                  Unplanned Outage (active now)
+                                </SelectItem>
+                                <SelectItem value="planned_downtime">
+                                  Planned Downtime (legacy event)
+                                </SelectItem>
+                                <SelectItem value="release">
+                                  Release (no downtime)
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
                           </div>
-                        )}
-                        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-                          {grp.items.map((item) => {
-                            const val = item.value
-                            return (
-                              <div key={item.key} className="min-w-0">
-                                <dt className="text-muted-foreground">
-                                  {item.label}
-                                </dt>
-                                <dd
-                                  className="mt-0.5 truncate font-medium"
-                                  title={val !== undefined ? String(val) : undefined}
-                                >
-                                  {val === undefined ? (
-                                    <span className="text-muted-foreground/60">
-                                      —
-                                    </span>
-                                  ) : item.fieldType === 'boolean' ? (
-                                    val ? (
-                                      'Yes'
-                                    ) : (
-                                      'No'
-                                    )
-                                  ) : item.fieldType === 'url' &&
-                                    typeof val === 'string' &&
-                                    /^https?:\/\//i.test(val) ? (
-                                    <a
-                                      href={val}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-1 underline underline-offset-2"
-                                    >
-                                      Open link
-                                      <ExternalLink className="h-3 w-3" />
-                                    </a>
-                                  ) : (
-                                    String(val)
-                                  )}
-                                </dd>
-                              </div>
-                            )
-                          })}
-                        </dl>
-                      </div>
-                    ))
-                  })()}
+                          <div className="space-y-1.5">
+                            <Label htmlFor="event-title">Title</Label>
+                            <Input
+                              id="event-title"
+                              required
+                              placeholder="e.g. Database failover incident"
+                              value={eventTitle}
+                              onChange={(e) => setEventTitle(e.target.value)}
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="event-desc">
+                              Impact description
+                            </Label>
+                            <Input
+                              id="event-desc"
+                              placeholder="What stops working or degrades?"
+                              value={eventDescription}
+                              onChange={(e) =>
+                                setEventDescription(e.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="event-ref">
+                              External ticket / CR (optional)
+                            </Label>
+                            <Input
+                              id="event-ref"
+                              placeholder="e.g. CHG0042189 or INC-2026-0891"
+                              value={eventExternalRef}
+                              onChange={(e) =>
+                                setEventExternalRef(e.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              onClick={() => setEventDialogOpen(false)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button type="submit" disabled={busy}>
+                              Save Event
+                            </Button>
+                          </div>
+                        </form>
+                      </DialogContent>
+                    </Dialog>
+                  )}
                 </div>
-              )}
+
+                {impact && impact.directEvents.length > 0 ? (
+                  <div className="space-y-2">
+                    {impact.directEvents.map((evt) => {
+                      const evtSev =
+                        evt.kind === 'outage'
+                          ? SEVERITY_STYLES.outage
+                          : evt.kind === 'planned_downtime'
+                            ? SEVERITY_STYLES.planned
+                            : SEVERITY_STYLES.release
+                      return (
+                        <div
+                          key={evt.id}
+                          className="rounded-lg border p-3"
+                          style={{ borderColor: evtSev.colorVar }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                  style={{
+                                    color: evtSev.colorVar,
+                                    backgroundColor: evtSev.bgVar,
+                                  }}
+                                >
+                                  {evt.kind === 'outage' ? (
+                                    <AlertTriangle className="h-3 w-3" />
+                                  ) : (
+                                    <CalendarClock className="h-3 w-3" />
+                                  )}
+                                  {EVENT_KIND_LABELS[evt.kind]}
+                                </span>
+                                {evt.externalRef && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="text-[11px]"
+                                  >
+                                    {evt.externalRef}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="text-sm font-medium">
+                                {evt.title}
+                              </div>
+                              {evt.description && (
+                                <p className="text-xs text-muted-foreground">
+                                  {evt.description}
+                                </p>
+                              )}
+                            </div>
+                            {canEdit && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 shrink-0 gap-1 text-xs"
+                                disabled={busy}
+                                onClick={() => handleResolveEvent(evt.id)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Resolve
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No active incidents on this component.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          {/* Monitoring / subscription */}
+          {activeTab === 'overview' && (
+            <>
+              {/* Quick tags & schedule summary strip */}
+              {(activeTagsCount > 0 || activeAndUpcomingSchedules.length > 0) && (
+                <div className="space-y-2 rounded-lg border bg-card p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Active Tags &amp; Windows
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('properties')}
+                      className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    >
+                      All tags &amp; fields →
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Array.from(
+                      new Set([
+                        ...component.tagIds,
+                        ...activeScheduledTagIds,
+                        ...computedNodeTraces.map((t) => t.tagId),
+                      ]),
+                    ).map((tid) => {
+                      const tag = tagById.get(tid)
+                      if (!tag) return null
+                      const isScheduled = activeScheduledTagIds.includes(tid)
+                      return (
+                        <span
+                          key={tid}
+                          className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium"
+                          style={{
+                            color: tag.color ?? 'var(--foreground)',
+                            borderColor: tag.color ?? 'var(--border)',
+                            backgroundColor: tag.color
+                              ? `color-mix(in oklch, ${tag.color} 12%, transparent)`
+                              : 'var(--muted)',
+                          }}
+                        >
+                          {isScheduled ? (
+                            <CalendarClock className="h-3 w-3 shrink-0" />
+                          ) : tag.computedRule ? (
+                            <Sparkles className="h-3 w-3 shrink-0" />
+                          ) : tag.color ? (
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: tag.color }}
+                            />
+                          ) : null}
+                          {tag.name}
+                        </span>
+                      )
+                    })}
+                  </div>
+                  {activeAndUpcomingSchedules.length > 0 && (
+                    <div className="flex items-center justify-between border-t pt-2 text-xs">
+                      <span className="text-muted-foreground">
+                        Next window:{' '}
+                        <span className="font-medium text-foreground">
+                          {activeAndUpcomingSchedules[0]!.schedule.title}
+                        </span>{' '}
+                        (
+                        {activeAndUpcomingSchedules[0]!.phase === 'active'
+                          ? 'active now'
+                          : activeAndUpcomingSchedules[0]!.minutesUntilStart !==
+                              null
+                            ? `in ${formatMinutesCompact(activeAndUpcomingSchedules[0]!.minutesUntilStart!)}`
+                            : 'upcoming'}
+                        )
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('schedule')}
+                        className="shrink-0 font-medium underline-offset-2 hover:underline"
+                      >
+                        Schedule →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Monitoring / subscription */}
           <div className="rounded-lg border bg-card p-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -1059,205 +1833,48 @@ export function ComponentDetailSheet({
             )}
           </div>
 
-          {/* Direct & propagated events */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">
-                Active &amp; Scheduled Events
-              </h3>
-              {canEdit && (
-                <Dialog open={eventDialogOpen} onOpenChange={setEventDialogOpen}>
-                  <DialogTrigger asChild>
-                    <Button size="sm" variant="outline" className="h-8 gap-1.5">
-                      <Plus className="h-3.5 w-3.5" />
-                      Report / Schedule
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>New Event on {component.name}</DialogTitle>
-                    </DialogHeader>
-                    <form onSubmit={handleCreateEvent} className="space-y-4">
-                      <div className="space-y-1.5">
-                        <Label htmlFor="event-kind">Event Type</Label>
-                        <Select
-                          value={eventKind}
-                          onValueChange={(v) => setEventKind(v as EventKind)}
-                        >
-                          <SelectTrigger id="event-kind">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="outage">
-                              Unplanned Outage (active now)
-                            </SelectItem>
-                            <SelectItem value="planned_downtime">
-                              Planned Downtime (scheduled)
-                            </SelectItem>
-                            <SelectItem value="release">
-                              Release (no downtime)
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="event-title">Title</Label>
-                        <Input
-                          id="event-title"
-                          required
-                          placeholder="e.g. Database failover maintenance"
-                          value={eventTitle}
-                          onChange={(e) => setEventTitle(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="event-desc">Impact description</Label>
-                        <Input
-                          id="event-desc"
-                          placeholder="What stops working or degrades?"
-                          value={eventDescription}
-                          onChange={(e) => setEventDescription(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="event-ref">
-                          External ticket / CR (optional)
-                        </Label>
-                        <Input
-                          id="event-ref"
-                          placeholder="e.g. CHG0042189 or INC-2026-0891"
-                          value={eventExternalRef}
-                          onChange={(e) => setEventExternalRef(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() => setEventDialogOpen(false)}
-                        >
-                          Cancel
-                        </Button>
-                        <Button type="submit" disabled={busy}>
-                          Save Event
-                        </Button>
-                      </div>
-                    </form>
-                  </DialogContent>
-                </Dialog>
-              )}
+          {/* Upstream propagated impacts (overview) */}
+          {impact && impact.propagatedImpacts.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Upstream Impact Reaching This Component
+              </h4>
+              {impact.propagatedImpacts.map((imp) => {
+                const impStyle = SEVERITY_STYLES[imp.severity]
+                const srcComp = componentById.get(imp.sourceComponentId)
+                return (
+                  <div
+                    key={`${imp.event.id}-${imp.pathIds.join('>')}`}
+                    className="rounded-lg border bg-muted/40 p-3 text-sm"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        className="font-medium underline-offset-2 hover:underline"
+                        onClick={() =>
+                          srcComp && onSelectComponent(srcComp.slug)
+                        }
+                      >
+                        From {imp.sourceComponentName}
+                      </button>
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[11px] font-medium"
+                        style={{
+                          color: impStyle.colorVar,
+                          backgroundColor: impStyle.bgVar,
+                        }}
+                      >
+                        {impStyle.label}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-
-            {impact && impact.directEvents.length > 0 ? (
-              <div className="space-y-2">
-                {impact.directEvents.map((evt) => {
-                  const evtSev =
-                    evt.kind === 'outage'
-                      ? SEVERITY_STYLES.outage
-                      : evt.kind === 'planned_downtime'
-                        ? SEVERITY_STYLES.planned
-                        : SEVERITY_STYLES.release
-                  return (
-                    <div
-                      key={evt.id}
-                      className="rounded-lg border p-3"
-                      style={{ borderColor: evtSev.colorVar }}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
-                              style={{
-                                color: evtSev.colorVar,
-                                backgroundColor: evtSev.bgVar,
-                              }}
-                            >
-                              {evt.kind === 'outage' ? (
-                                <AlertTriangle className="h-3 w-3" />
-                              ) : (
-                                <CalendarClock className="h-3 w-3" />
-                              )}
-                              {EVENT_KIND_LABELS[evt.kind]}
-                            </span>
-                            {evt.externalRef && (
-                              <Badge variant="secondary" className="text-[11px]">
-                                {evt.externalRef}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="text-sm font-medium">{evt.title}</div>
-                          {evt.description && (
-                            <p className="text-xs text-muted-foreground">
-                              {evt.description}
-                            </p>
-                          )}
-                        </div>
-                        {canEdit && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 shrink-0 gap-1 text-xs"
-                            disabled={busy}
-                            onClick={() => handleResolveEvent(evt.id)}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Resolve
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                No direct events on this component.
-              </p>
-            )}
-
-            {impact && impact.propagatedImpacts.length > 0 && (
-              <div className="space-y-2 pt-1">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Upstream Impact Reaching This Component
-                </h4>
-                {impact.propagatedImpacts.map((imp) => {
-                  const impStyle = SEVERITY_STYLES[imp.severity]
-                  const srcComp = componentById.get(imp.sourceComponentId)
-                  return (
-                    <div
-                      key={`${imp.event.id}-${imp.pathIds.join('>')}`}
-                      className="rounded-lg border bg-muted/40 p-3 text-sm"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          className="font-medium underline-offset-2 hover:underline"
-                          onClick={() =>
-                            srcComp && onSelectComponent(srcComp.slug)
-                          }
-                        >
-                          From {imp.sourceComponentName}
-                        </button>
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[11px] font-medium"
-                          style={{
-                            color: impStyle.colorVar,
-                            backgroundColor: impStyle.bgVar,
-                          }}
-                        >
-                          {impStyle.label}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs text-muted-foreground">
-                        {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          )}
 
           <Separator />
 
@@ -1314,6 +1931,16 @@ export function ComponentDetailSheet({
           )}
         </div>
       </SheetContent>
+      <TagScheduleDialog
+        open={scheduleDialogOpen}
+        onOpenChange={setScheduleDialogOpen}
+        components={snapshot.components}
+        tags={snapshot.tags}
+        customFields={snapshot.customFields}
+        fixedComponentId={component.id}
+        editingSchedule={editingSchedule}
+        onSaved={onMutated}
+      />
     </Sheet>
   )
 }

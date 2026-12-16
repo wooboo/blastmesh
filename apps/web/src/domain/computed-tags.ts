@@ -4,7 +4,13 @@ import type {
   DowntimeEventItem,
   TagComputedRule,
   TagItem,
+  TagScheduleItem,
 } from './schema'
+import {
+  evaluateTagSchedules,
+  matchScheduledTagRule,
+  type TagScheduleEvaluation,
+} from './tag-schedules'
 
 export interface ComputedTagTrace {
   readonly tagId: string
@@ -13,6 +19,8 @@ export interface ComputedTagTrace {
   readonly sourceComponentId: string
   readonly sourceComponentName: string
   readonly isAlert: boolean
+  readonly scheduleMinutesUntilStart?: number | null
+  readonly scheduleTitle?: string | null
 }
 
 export interface ComputedTagsResult {
@@ -27,34 +35,72 @@ export interface ComputedTagsResult {
   >
 }
 
+interface SourceMatch {
+  readonly matched: boolean
+  readonly scheduleMinutesUntilStart?: number | null
+  readonly scheduleTitle?: string | null
+}
+
 function matchesSource(
   component: ComponentItem,
   rule: TagComputedRule,
   tagSlugById: ReadonlyMap<string, string>,
   openEventsByComp: ReadonlyMap<string, ReadonlyArray<DowntimeEventItem>>,
-): boolean {
+  scheduleEval: TagScheduleEvaluation,
+): SourceMatch {
   const { source } = rule
   switch (source.kind) {
     case 'active_outage': {
       const evts = openEventsByComp.get(component.id) ?? []
-      return evts.some((e) => e.kind === 'outage' && e.status === 'active')
+      return {
+        matched: evts.some((e) => e.kind === 'outage' && e.status === 'active'),
+      }
     }
     case 'planned_downtime': {
       const evts = openEventsByComp.get(component.id) ?? []
-      return evts.some(
-        (e) => e.kind === 'planned_downtime' && e.status !== 'resolved',
-      )
+      return {
+        matched: evts.some(
+          (e) => e.kind === 'planned_downtime' && e.status !== 'resolved',
+        ),
+      }
     }
     case 'node_tag': {
-      if (!source.key) return false
-      return component.tagIds.some((id) => tagSlugById.get(id) === source.key)
+      if (!source.key) return { matched: false }
+      const activeScheduledIds =
+        scheduleEval.activeTagIdsByComponent[component.id] ?? []
+      const hasManual = component.tagIds.some(
+        (id) => tagSlugById.get(id) === source.key,
+      )
+      const hasScheduled = activeScheduledIds.some(
+        (id) => tagSlugById.get(id) === source.key,
+      )
+      return { matched: hasManual || hasScheduled }
     }
     case 'custom_field': {
-      if (!source.key) return false
+      if (!source.key) return { matched: false }
       const val = component.customFields[source.key]
-      if (val === undefined) return false
-      if (source.equals === null || source.equals === '') return true
-      return String(val).toLowerCase() === source.equals.toLowerCase()
+      if (val === undefined) return { matched: false }
+      if (source.equals === null || source.equals === '') {
+        return { matched: true }
+      }
+      return {
+        matched: String(val).toLowerCase() === source.equals.toLowerCase(),
+      }
+    }
+    case 'scheduled_tag': {
+      const match = matchScheduledTagRule({
+        componentId: component.id,
+        tagSlug: source.key,
+        leadTimeMinutes: source.leadTimeMinutes,
+        tagSlugById,
+        evaluation: scheduleEval,
+      })
+      if (!match) return { matched: false }
+      return {
+        matched: true,
+        scheduleMinutesUntilStart: match.minutesUntilStart,
+        scheduleTitle: match.schedule.title,
+      }
     }
   }
 }
@@ -90,8 +136,14 @@ export function evaluateComputedTags(params: {
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly events: ReadonlyArray<DowntimeEventItem>
   readonly tags: ReadonlyArray<TagItem>
+  readonly tagSchedules?: ReadonlyArray<TagScheduleItem>
+  readonly nowMs?: number
 }): ComputedTagsResult {
   const { components, dependencies, events, tags } = params
+  const scheduleEval = evaluateTagSchedules(
+    params.tagSchedules ?? [],
+    params.nowMs ?? Date.now(),
+  )
 
   const nodeTagIds: Record<string, Array<string>> = {}
   const nodeTraces: Record<string, Array<ComputedTagTrace>> = {}
@@ -141,12 +193,32 @@ export function evaluateComputedTags(params: {
       adj.set(from, list)
     }
 
-    const best = new Map<string, { readonly dist: number; readonly sourceId: string }>()
+    const best = new Map<
+      string,
+      {
+        readonly dist: number
+        readonly sourceId: string
+        readonly scheduleMinutesUntilStart?: number | null
+        readonly scheduleTitle?: string | null
+      }
+    >()
     const queue: Array<{ readonly id: string; readonly dist: number }> = []
 
     for (const comp of components) {
-      if (matchesSource(comp, rule, tagSlugById, openEventsByComp)) {
-        best.set(comp.id, { dist: 0, sourceId: comp.id })
+      const match = matchesSource(
+        comp,
+        rule,
+        tagSlugById,
+        openEventsByComp,
+        scheduleEval,
+      )
+      if (match.matched) {
+        best.set(comp.id, {
+          dist: 0,
+          sourceId: comp.id,
+          scheduleMinutesUntilStart: match.scheduleMinutesUntilStart,
+          scheduleTitle: match.scheduleTitle,
+        })
         queue.push({ id: comp.id, dist: 0 })
       }
     }
@@ -180,6 +252,8 @@ export function evaluateComputedTags(params: {
           best.set(edge.to, {
             dist: nextDist,
             sourceId: currentEntry.sourceId,
+            scheduleMinutesUntilStart: currentEntry.scheduleMinutesUntilStart,
+            scheduleTitle: currentEntry.scheduleTitle,
           })
           queue.push({ id: edge.to, dist: nextDist })
         }
@@ -200,6 +274,8 @@ export function evaluateComputedTags(params: {
           sourceComponentName:
             compById.get(hit.sourceId)?.name ?? hit.sourceId,
           isAlert: rule.flagAsAlert,
+          scheduleMinutesUntilStart: hit.scheduleMinutesUntilStart,
+          scheduleTitle: hit.scheduleTitle,
         })
       }
     } else {

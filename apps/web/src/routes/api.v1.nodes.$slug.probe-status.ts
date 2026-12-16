@@ -81,12 +81,15 @@ export const Route = createFileRoute('/api/v1/nodes/$slug/probe-status')({
           )
         }
 
+        const graphSlug =
+          new URL(request.url).searchParams.get('graph') ?? undefined
         const exit = await appRuntime.runPromiseExit(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
             return yield* svc.applyNodeProbeStatus(user, {
               ...body,
               slug: params.slug,
+              graphSlug,
             })
           }),
         )

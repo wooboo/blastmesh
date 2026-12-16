@@ -61,6 +61,7 @@ export function GraphJsonDialog({
       components: snapshot.components,
       dependencies: snapshot.dependencies,
       events: snapshot.events,
+      tagSchedules: snapshot.tagSchedules,
       includeEvents: withEvents,
     })
     return JSON.stringify(exported, null, 2)
@@ -92,7 +93,7 @@ export function GraphJsonDialog({
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'blastmesh-graph.json'
+    a.download = `blastmesh-${snapshot.graph.slug}.json`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -147,7 +148,9 @@ export function GraphJsonDialog({
     setServerError(null)
     setStatusNote(null)
     try {
-      await importGraphFn({ data: { json: draft } })
+      await importGraphFn({
+        data: { graphId: snapshot.graph.id, json: draft },
+      })
       await onImported()
       setOpen(false)
     } catch (err) {

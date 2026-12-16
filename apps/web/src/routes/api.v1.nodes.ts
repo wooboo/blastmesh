@@ -6,11 +6,13 @@ import { BlastMeshService } from '@/server/service'
 export const Route = createFileRoute('/api/v1/nodes')({
   server: {
     handlers: {
-      GET: async () => {
+      GET: async ({ request }) => {
+        const graphSlug =
+          new URL(request.url).searchParams.get('graph') ?? undefined
         const exit = await appRuntime.runPromiseExit(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            return yield* svc.listNodesForApi()
+            return yield* svc.listNodesForApi(graphSlug)
           }),
         )
 

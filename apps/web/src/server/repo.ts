@@ -9,11 +9,14 @@ import type {
   ComponentHistoryEntry,
   ComponentHistoryKind,
   ComponentItem,
+  ComponentPositionEntry,
   CreateComponentInput,
   CreateCustomFieldInput,
   CreateDependencyInput,
   CreateEventInput,
+  CreateGraphInput,
   CreateTagInput,
+  CreateTagScheduleInput,
   CustomFieldDef,
   CustomFieldsMap,
   DependencyItem,
@@ -21,11 +24,17 @@ import type {
   EventStatus,
   FieldChange,
   GraphExportV1,
+  GraphItem,
+  GraphLayoutMode,
   ImportGraphSummary,
   SubscriptionItem,
   TagItem,
+  TagScheduleItem,
+  UpdateCustomFieldInput,
   UpdateDependencyInput,
+  UpdateGraphInput,
   UpdateTagInput,
+  UpdateTagScheduleInput,
 } from '@/domain/schema'
 import {
   ComputedFieldRuleSchema,
@@ -38,7 +47,25 @@ import {
 import { Schema } from 'effect'
 
 export interface BlastMeshRepoShape {
-  readonly listTags: () => Effect.Effect<ReadonlyArray<TagItem>, DbError>
+  readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
+  readonly getGraphById: (
+    id: string,
+  ) => Effect.Effect<GraphItem, NotFoundError | DbError>
+  readonly getGraphBySlug: (
+    slug: string,
+  ) => Effect.Effect<GraphItem, NotFoundError | DbError>
+  readonly createGraph: (
+    input: CreateGraphInput,
+  ) => Effect.Effect<GraphItem, ConflictError | DbError>
+  readonly updateGraph: (
+    input: UpdateGraphInput,
+  ) => Effect.Effect<GraphItem, NotFoundError | DbError>
+  readonly deleteGraph: (
+    id: string,
+  ) => Effect.Effect<void, NotFoundError | DbError>
+  readonly listTags: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<TagItem>, DbError>
   readonly getTagById: (
     id: string,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
@@ -49,26 +76,33 @@ export interface BlastMeshRepoShape {
     input: UpdateTagInput,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly deleteTag: (id: string) => Effect.Effect<void, NotFoundError | DbError>
-  readonly listCustomFields: () => Effect.Effect<
-    ReadonlyArray<CustomFieldDef>,
-    DbError
-  >
+  readonly listCustomFields: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<CustomFieldDef>, DbError>
   readonly createCustomField: (
     input: CreateCustomFieldInput,
   ) => Effect.Effect<CustomFieldDef, ConflictError | DbError>
+  readonly updateCustomField: (
+    input: UpdateCustomFieldInput,
+  ) => Effect.Effect<CustomFieldDef, NotFoundError | DbError>
   readonly deleteCustomField: (
     id: string,
   ) => Effect.Effect<void, NotFoundError | DbError>
-  readonly listComponents: () => Effect.Effect<
-    ReadonlyArray<ComponentItem>,
-    DbError
-  >
+  readonly listComponents: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<ComponentItem>, DbError>
   readonly getComponentById: (
     id: string,
   ) => Effect.Effect<ComponentItem, NotFoundError | DbError>
   readonly createComponent: (
     input: CreateComponentInput,
   ) => Effect.Effect<ComponentItem, ConflictError | DbError>
+  readonly saveComponentPositions: (params: {
+    readonly graphId: string
+    readonly positions: ReadonlyArray<ComponentPositionEntry>
+    readonly clearAll?: boolean
+    readonly layoutMode?: GraphLayoutMode
+  }) => Effect.Effect<void, DbError>
   readonly setComponentTags: (
     componentId: string,
     tagIds: ReadonlyArray<string>,
@@ -77,15 +111,14 @@ export interface BlastMeshRepoShape {
     componentId: string,
     customFields: CustomFieldsMap,
   ) => Effect.Effect<CustomFieldsMap, DbError>
-  readonly listDependencies: () => Effect.Effect<
-    ReadonlyArray<DependencyItem>,
-    DbError
-  >
+  readonly listDependencies: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<DependencyItem>, DbError>
   readonly getDependencyById: (
     id: string,
   ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
   readonly createDependency: (
-    input: CreateDependencyInput,
+    input: CreateDependencyInput & { readonly graphId?: string },
   ) => Effect.Effect<DependencyItem, DbError>
   readonly updateDependency: (
     input: UpdateDependencyInput,
@@ -101,10 +134,9 @@ export interface BlastMeshRepoShape {
     dependencyId: string,
     customFields: CustomFieldsMap,
   ) => Effect.Effect<CustomFieldsMap, DbError>
-  readonly listEvents: () => Effect.Effect<
-    ReadonlyArray<DowntimeEventItem>,
-    DbError
-  >
+  readonly listEvents: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<DowntimeEventItem>, DbError>
   readonly getEventById: (
     id: string,
   ) => Effect.Effect<DowntimeEventItem, NotFoundError | DbError>
@@ -116,8 +148,25 @@ export interface BlastMeshRepoShape {
     eventId: string,
     status: EventStatus,
   ) => Effect.Effect<DowntimeEventItem, NotFoundError | DbError>
+  readonly listTagSchedules: (
+    graphId?: string,
+  ) => Effect.Effect<ReadonlyArray<TagScheduleItem>, DbError>
+  readonly getTagScheduleById: (
+    id: string,
+  ) => Effect.Effect<TagScheduleItem, NotFoundError | DbError>
+  readonly createTagSchedule: (
+    input: CreateTagScheduleInput,
+    createdBy: string,
+  ) => Effect.Effect<TagScheduleItem, DbError>
+  readonly updateTagSchedule: (
+    input: UpdateTagScheduleInput,
+  ) => Effect.Effect<TagScheduleItem, NotFoundError | DbError>
+  readonly deleteTagSchedule: (
+    id: string,
+  ) => Effect.Effect<void, NotFoundError | DbError>
   readonly listSubscriptionsForUser: (
     userSub: string,
+    graphId?: string,
   ) => Effect.Effect<ReadonlyArray<SubscriptionItem>, DbError>
   readonly upsertSubscription: (params: {
     readonly userSub: string
@@ -132,6 +181,7 @@ export interface BlastMeshRepoShape {
   readonly replaceGraph: (
     graph: GraphExportV1,
     actorName: string,
+    graphId?: string,
   ) => Effect.Effect<ImportGraphSummary, DbError>
   readonly recordComponentHistory: (params: {
     readonly componentId: string
@@ -200,6 +250,25 @@ function parseComputedRuleJson(raw: string | null): ComputedFieldRule | null {
   }
 }
 
+function mapTagScheduleRow(
+  row: typeof schema.tagSchedules.$inferSelect,
+): TagScheduleItem {
+  return {
+    id: row.id,
+    componentId: row.componentId,
+    tagId: row.tagId,
+    title: row.title,
+    description: row.description,
+    startsAt: row.startsAt,
+    endsAt: row.endsAt,
+    externalRef: row.externalRef,
+    cancelledAt: row.cancelledAt,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
 function mapCustomFieldRow(
   row: typeof schema.customFields.$inferSelect,
 ): CustomFieldDef {
@@ -226,12 +295,25 @@ function mapCustomFieldRow(
   }
 }
 
+function mapGraphRow(row: typeof schema.graphs.$inferSelect): GraphItem {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    layoutMode: row.layoutMode,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
 function mapComponentRow(
   row: typeof schema.components.$inferSelect,
   tagIds: ReadonlyArray<string>,
 ): ComponentItem {
   return {
     id: row.id,
+    graphId: row.graphId,
     slug: row.slug,
     name: row.name,
     team: row.team,
@@ -240,6 +322,8 @@ function mapComponentRow(
     tier: row.tier,
     tagIds,
     customFields: parseCustomFieldsJson(row.customFieldsJson),
+    posX: row.posX,
+    posY: row.posY,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -336,12 +420,158 @@ function isUniqueConstraintError(err: unknown): boolean {
 
 export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
   return {
-    listTags: () =>
+    listGraphs: () =>
+      Effect.try({
+        try: () =>
+          db
+            .select()
+            .from(schema.graphs)
+            .orderBy(asc(schema.graphs.createdAt), asc(schema.graphs.name))
+            .all()
+            .map(mapGraphRow),
+        catch: (cause) =>
+          new DbError({ message: 'Failed to list graphs', cause }),
+      }),
+
+    getGraphById: (id) =>
+      Effect.try({
+        try: () =>
+          db.select().from(schema.graphs).where(eq(schema.graphs.id, id)).get(),
+        catch: (cause) =>
+          new DbError({ message: 'Failed to load graph', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapGraphRow(row))
+            : Effect.fail(new NotFoundError({ entity: 'Graph', id })),
+        ),
+      ),
+
+    getGraphBySlug: (slug) =>
+      Effect.try({
+        try: () =>
+          db
+            .select()
+            .from(schema.graphs)
+            .where(eq(schema.graphs.slug, slug))
+            .get(),
+        catch: (cause) =>
+          new DbError({ message: 'Failed to load graph', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapGraphRow(row))
+            : Effect.fail(new NotFoundError({ entity: 'Graph', id: slug })),
+        ),
+      ),
+
+    createGraph: (input) =>
+      Effect.try({
+        try: () => {
+          const now = new Date().toISOString()
+          const id = `graph-${crypto.randomUUID().slice(0, 8)}`
+          const row = {
+            id,
+            slug: input.slug,
+            name: input.name,
+            description: input.description,
+            layoutMode: 'dagre-lr' as const,
+            createdAt: now,
+            updatedAt: now,
+          }
+          db.insert(schema.graphs).values(row).run()
+          return mapGraphRow(row)
+        },
+        catch: (cause) =>
+          isUniqueConstraintError(cause)
+            ? new ConflictError({
+                message: `Graph with slug "${input.slug}" already exists.`,
+              })
+            : new DbError({ message: 'Failed to create graph', cause }),
+      }),
+
+    updateGraph: (input) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select()
+            .from(schema.graphs)
+            .where(eq(schema.graphs.id, input.id))
+            .get()
+          if (!existing) return null
+          const now = new Date().toISOString()
+          db.update(schema.graphs)
+            .set({
+              name: input.name !== undefined ? input.name : existing.name,
+              description:
+                input.description !== undefined
+                  ? input.description
+                  : existing.description,
+              layoutMode:
+                input.layoutMode !== undefined
+                  ? input.layoutMode
+                  : existing.layoutMode,
+              updatedAt: now,
+            })
+            .where(eq(schema.graphs.id, input.id))
+            .run()
+          return db
+            .select()
+            .from(schema.graphs)
+            .where(eq(schema.graphs.id, input.id))
+            .get()
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to update graph', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapGraphRow(row))
+            : Effect.fail(new NotFoundError({ entity: 'Graph', id: input.id })),
+        ),
+      ),
+
+    deleteGraph: (id) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select({ id: schema.graphs.id })
+            .from(schema.graphs)
+            .where(eq(schema.graphs.id, id))
+            .get()
+          if (!existing) return false
+          db.transaction((tx) => {
+            tx.delete(schema.dependencies)
+              .where(eq(schema.dependencies.graphId, id))
+              .run()
+            tx.delete(schema.components)
+              .where(eq(schema.components.graphId, id))
+              .run()
+            tx.delete(schema.tags).where(eq(schema.tags.graphId, id)).run()
+            tx.delete(schema.customFields)
+              .where(eq(schema.customFields.graphId, id))
+              .run()
+            tx.delete(schema.graphs).where(eq(schema.graphs.id, id)).run()
+          })
+          return true
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to delete graph', cause }),
+      }).pipe(
+        Effect.flatMap((deleted) =>
+          deleted
+            ? Effect.void
+            : Effect.fail(new NotFoundError({ entity: 'Graph', id })),
+        ),
+      ),
+
+    listTags: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
         try: () =>
           db
             .select()
             .from(schema.tags)
+            .where(eq(schema.tags.graphId, graphId))
             .orderBy(asc(schema.tags.scope), asc(schema.tags.name))
             .all()
             .map(mapTagRow),
@@ -368,6 +598,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           const id = `tag-${input.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`
           const row = {
             id,
+            graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
             scope: input.scope,
             slug: input.slug,
             name: input.name,
@@ -450,13 +681,17 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         ),
       ),
 
-    listCustomFields: () =>
+    listCustomFields: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
         try: () =>
           db
             .select()
             .from(schema.customFields)
-            .orderBy(asc(schema.customFields.scope), asc(schema.customFields.label))
+            .where(eq(schema.customFields.graphId, graphId))
+            .orderBy(
+              asc(schema.customFields.scope),
+              asc(schema.customFields.label),
+            )
             .all()
             .map(mapCustomFieldRow),
         catch: (cause) =>
@@ -470,6 +705,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           const id = `cf-${input.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`
           const row = {
             id,
+            graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
             scope: input.scope,
             key: input.key,
             label: input.label,
@@ -492,6 +728,51 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               })
             : new DbError({ message: 'Failed to create custom field', cause }),
       }),
+
+    updateCustomField: (input) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select()
+            .from(schema.customFields)
+            .where(eq(schema.customFields.id, input.id))
+            .get()
+          if (!existing) return null
+          const now = new Date().toISOString()
+          db.update(schema.customFields)
+            .set({
+              label: input.label !== undefined ? input.label : existing.label,
+              showOnGraph:
+                input.showOnGraph !== undefined
+                  ? input.showOnGraph
+                  : existing.showOnGraph,
+              computedRuleJson:
+                input.computedRule !== undefined
+                  ? input.computedRule
+                    ? JSON.stringify(input.computedRule)
+                    : null
+                  : existing.computedRuleJson,
+              updatedAt: now,
+            })
+            .where(eq(schema.customFields.id, input.id))
+            .run()
+          return db
+            .select()
+            .from(schema.customFields)
+            .where(eq(schema.customFields.id, input.id))
+            .get()
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to update custom field', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapCustomFieldRow(row))
+            : Effect.fail(
+                new NotFoundError({ entity: 'CustomField', id: input.id }),
+              ),
+        ),
+      ),
 
     deleteCustomField: (id) =>
       Effect.try({
@@ -517,11 +798,23 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         ),
       ),
 
-    listComponents: () =>
+    listComponents: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
         try: () => {
-          const rows = db.select().from(schema.components).all()
-          const joinRows = db.select().from(schema.componentTags).all()
+          const rows = db
+            .select()
+            .from(schema.components)
+            .where(eq(schema.components.graphId, graphId))
+            .all()
+          const compIds = rows.map((r) => r.id)
+          const joinRows =
+            compIds.length > 0
+              ? db
+                  .select()
+                  .from(schema.componentTags)
+                  .where(inArray(schema.componentTags.componentId, compIds))
+                  .all()
+              : []
           const tagsByComp = new Map<string, Array<string>>()
           for (const j of joinRows) {
             const list = tagsByComp.get(j.componentId) ?? []
@@ -572,6 +865,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           const id = `cmp-${crypto.randomUUID().slice(0, 8)}`
           const row = {
             id,
+            graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
             slug: input.slug,
             name: input.name,
             team: input.team,
@@ -579,6 +873,8 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
             description: input.description,
             tier: input.tier,
             customFieldsJson: JSON.stringify(input.customFields),
+            posX: null,
+            posY: null,
             createdAt: now,
             updatedAt: now,
           }
@@ -605,6 +901,43 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                 message: `Component with slug "${input.slug}" already exists.`,
               })
             : new DbError({ message: 'Failed to create component', cause }),
+      }),
+
+    saveComponentPositions: (params) =>
+      Effect.try({
+        try: () => {
+          const now = new Date().toISOString()
+          db.transaction((tx) => {
+            if (params.clearAll) {
+              tx.update(schema.components)
+                .set({ posX: null, posY: null })
+                .where(eq(schema.components.graphId, params.graphId))
+                .run()
+            }
+            for (const pos of params.positions) {
+              tx.update(schema.components)
+                .set({ posX: pos.x, posY: pos.y })
+                .where(
+                  and(
+                    eq(schema.components.id, pos.componentId),
+                    eq(schema.components.graphId, params.graphId),
+                  ),
+                )
+                .run()
+            }
+            if (params.layoutMode) {
+              tx.update(schema.graphs)
+                .set({ layoutMode: params.layoutMode, updatedAt: now })
+                .where(eq(schema.graphs.id, params.graphId))
+                .run()
+            }
+          })
+        },
+        catch: (cause) =>
+          new DbError({
+            message: 'Failed to save component positions',
+            cause,
+          }),
       }),
 
     setComponentTags: (componentId, tagIds) =>
@@ -652,11 +985,23 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           }),
       }),
 
-    listDependencies: () =>
+    listDependencies: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
         try: () => {
-          const rows = db.select().from(schema.dependencies).all()
-          const joinRows = db.select().from(schema.dependencyTags).all()
+          const rows = db
+            .select()
+            .from(schema.dependencies)
+            .where(eq(schema.dependencies.graphId, graphId))
+            .all()
+          const depIds = rows.map((r) => r.id)
+          const joinRows =
+            depIds.length > 0
+              ? db
+                  .select()
+                  .from(schema.dependencyTags)
+                  .where(inArray(schema.dependencyTags.dependencyId, depIds))
+                  .all()
+              : []
           const tagsByDep = new Map<string, Array<string>>()
           for (const j of joinRows) {
             const list = tagsByDep.get(j.dependencyId) ?? []
@@ -707,6 +1052,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           const id = `dep-${crypto.randomUUID().slice(0, 8)}`
           const row = {
             id,
+            graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
             sourceId: input.sourceId,
             targetId: input.targetId,
             type: input.type,
@@ -843,15 +1189,24 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           }),
       }),
 
-    listEvents: () =>
+    listEvents: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
-        try: () =>
-          db
+        try: () => {
+          const compIds = db
+            .select({ id: schema.components.id })
+            .from(schema.components)
+            .where(eq(schema.components.graphId, graphId))
+            .all()
+            .map((r) => r.id)
+          if (compIds.length === 0) return []
+          return db
             .select()
             .from(schema.downtimeEvents)
+            .where(inArray(schema.downtimeEvents.componentId, compIds))
             .orderBy(desc(schema.downtimeEvents.startsAt))
             .all()
-            .map(mapEventRow),
+            .map(mapEventRow)
+        },
         catch: (cause) =>
           new DbError({ message: 'Failed to list events', cause }),
       }),
@@ -923,15 +1278,28 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         ),
       ),
 
-    listSubscriptionsForUser: (userSub) =>
+    listSubscriptionsForUser: (userSub, graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
-        try: () =>
-          db
+        try: () => {
+          const compIds = db
+            .select({ id: schema.components.id })
+            .from(schema.components)
+            .where(eq(schema.components.graphId, graphId))
+            .all()
+            .map((r) => r.id)
+          if (compIds.length === 0) return []
+          return db
             .select()
             .from(schema.subscriptions)
-            .where(eq(schema.subscriptions.userSub, userSub))
+            .where(
+              and(
+                eq(schema.subscriptions.userSub, userSub),
+                inArray(schema.subscriptions.componentId, compIds),
+              ),
+            )
             .all()
-            .map(mapSubscriptionRow),
+            .map(mapSubscriptionRow)
+        },
         catch: (cause) =>
           new DbError({ message: 'Failed to list subscriptions', cause }),
       }),
@@ -996,16 +1364,38 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           new DbError({ message: 'Failed to delete subscription', cause }),
       }),
 
-    replaceGraph: (graph, actorName) =>
+    replaceGraph: (graph, actorName, graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.try({
         try: () => {
           const now = new Date().toISOString()
 
           return db.transaction((tx) => {
-            // Preserve existing component IDs, snapshots, history, subscriptions, and (optionally) events by slug
-            const existingComponents = tx.select().from(schema.components).all()
-            const existingTags = tx.select().from(schema.tags).all()
-            const existingCompTags = tx.select().from(schema.componentTags).all()
+            // Preserve existing component IDs, positions, snapshots, history, subscriptions, and (optionally) events by slug for this graph only
+            const existingComponents = tx
+              .select()
+              .from(schema.components)
+              .where(eq(schema.components.graphId, graphId))
+              .all()
+            const existingCompIds = existingComponents.map((c) => c.id)
+            const existingTags = tx
+              .select()
+              .from(schema.tags)
+              .where(eq(schema.tags.graphId, graphId))
+              .all()
+            const existingDeps = tx
+              .select({ id: schema.dependencies.id })
+              .from(schema.dependencies)
+              .where(eq(schema.dependencies.graphId, graphId))
+              .all()
+            const existingDepIds = existingDeps.map((d) => d.id)
+            const existingCompTags =
+              existingCompIds.length > 0
+                ? tx
+                    .select()
+                    .from(schema.componentTags)
+                    .where(inArray(schema.componentTags.componentId, existingCompIds))
+                    .all()
+                : []
             const oldTagSlugById = new Map(existingTags.map((t) => [t.id, t.slug]))
             const oldTagSlugsByCompId = new Map<string, Array<string>>()
             for (const ct of existingCompTags) {
@@ -1022,6 +1412,12 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
             const oldSlugToId = new Map(
               existingComponents.map((c) => [c.slug, c.id]),
             )
+            const oldPosBySlug = new Map(
+              existingComponents.map((c) => [
+                c.slug,
+                { posX: c.posX, posY: c.posY },
+              ]),
+            )
             const oldStateBySlug = new Map(
               existingComponents.map((c) => [
                 c.slug,
@@ -1032,31 +1428,55 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               ]),
             )
 
-            const existingHistory = tx
-              .select()
-              .from(schema.componentHistory)
-              .all()
-              .map((h) => ({
-                ...h,
-                componentSlug: oldIdToSlug.get(h.componentId) ?? null,
-              }))
-              .filter((h) => h.componentSlug !== null)
+            const existingHistory =
+              existingCompIds.length > 0
+                ? tx
+                    .select()
+                    .from(schema.componentHistory)
+                    .where(
+                      inArray(
+                        schema.componentHistory.componentId,
+                        existingCompIds,
+                      ),
+                    )
+                    .all()
+                    .map((h) => ({
+                      ...h,
+                      componentSlug: oldIdToSlug.get(h.componentId) ?? null,
+                    }))
+                    .filter((h) => h.componentSlug !== null)
+                : []
 
-            const existingSubs = tx
-              .select()
-              .from(schema.subscriptions)
-              .all()
-              .map((s) => ({
-                ...s,
-                componentSlug: oldIdToSlug.get(s.componentId) ?? null,
-              }))
-              .filter((s) => s.componentSlug !== null)
+            const existingSubs =
+              existingCompIds.length > 0
+                ? tx
+                    .select()
+                    .from(schema.subscriptions)
+                    .where(
+                      inArray(
+                        schema.subscriptions.componentId,
+                        existingCompIds,
+                      ),
+                    )
+                    .all()
+                    .map((s) => ({
+                      ...s,
+                      componentSlug: oldIdToSlug.get(s.componentId) ?? null,
+                    }))
+                    .filter((s) => s.componentSlug !== null)
+                : []
 
             const existingEvents =
-              graph.events === null
+              graph.events === null && existingCompIds.length > 0
                 ? tx
                     .select()
                     .from(schema.downtimeEvents)
+                    .where(
+                      inArray(
+                        schema.downtimeEvents.componentId,
+                        existingCompIds,
+                      ),
+                    )
                     .all()
                     .map((e) => ({
                       ...e,
@@ -1065,16 +1485,73 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                     .filter((e) => e.componentSlug !== null)
                 : []
 
-            // Clear tables in foreign-key-safe order
-            tx.delete(schema.componentHistory).run()
-            tx.delete(schema.dependencyTags).run()
-            tx.delete(schema.componentTags).run()
-            tx.delete(schema.dependencies).run()
-            tx.delete(schema.downtimeEvents).run()
-            tx.delete(schema.subscriptions).run()
-            tx.delete(schema.components).run()
-            tx.delete(schema.tags).run()
-            tx.delete(schema.customFields).run()
+            const existingSchedules =
+              graph.tagSchedules === undefined && existingCompIds.length > 0
+                ? tx
+                    .select()
+                    .from(schema.tagSchedules)
+                    .where(
+                      inArray(
+                        schema.tagSchedules.componentId,
+                        existingCompIds,
+                      ),
+                    )
+                    .all()
+                    .map((s) => ({
+                      ...s,
+                      componentSlug: oldIdToSlug.get(s.componentId) ?? null,
+                      tagSlug: oldTagSlugById.get(s.tagId) ?? null,
+                    }))
+                    .filter(
+                      (s) => s.componentSlug !== null && s.tagSlug !== null,
+                    )
+                : []
+
+            // Clear only this graph's rows in foreign-key-safe order
+            if (existingCompIds.length > 0) {
+              tx.delete(schema.componentHistory)
+                .where(
+                  inArray(schema.componentHistory.componentId, existingCompIds),
+                )
+                .run()
+              tx.delete(schema.tagSchedules)
+                .where(
+                  inArray(schema.tagSchedules.componentId, existingCompIds),
+                )
+                .run()
+              tx.delete(schema.componentTags)
+                .where(
+                  inArray(schema.componentTags.componentId, existingCompIds),
+                )
+                .run()
+              tx.delete(schema.downtimeEvents)
+                .where(
+                  inArray(schema.downtimeEvents.componentId, existingCompIds),
+                )
+                .run()
+              tx.delete(schema.subscriptions)
+                .where(
+                  inArray(schema.subscriptions.componentId, existingCompIds),
+                )
+                .run()
+            }
+            if (existingDepIds.length > 0) {
+              tx.delete(schema.dependencyTags)
+                .where(inArray(schema.dependencyTags.dependencyId, existingDepIds))
+                .run()
+            }
+            tx.delete(schema.dependencies)
+              .where(eq(schema.dependencies.graphId, graphId))
+              .run()
+            tx.delete(schema.components)
+              .where(eq(schema.components.graphId, graphId))
+              .run()
+            tx.delete(schema.tags)
+              .where(eq(schema.tags.graphId, graphId))
+              .run()
+            tx.delete(schema.customFields)
+              .where(eq(schema.customFields.graphId, graphId))
+              .run()
 
             // 1. Insert tags
             const nodeTagIdBySlug = new Map<string, string>()
@@ -1084,6 +1561,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               tx.insert(schema.tags)
                 .values({
                   id,
+                  graphId,
                   scope: tag.scope,
                   slug: tag.slug,
                   name: tag.name,
@@ -1112,6 +1590,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               tx.insert(schema.customFields)
                 .values({
                   id,
+                  graphId,
                   scope: field.scope,
                   key: field.key,
                   label: field.label,
@@ -1133,10 +1612,12 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               const id =
                 oldSlugToId.get(comp.slug) ??
                 `cmp-${crypto.randomUUID().slice(0, 8)}`
+              const prevPos = oldPosBySlug.get(comp.slug)
               compIdBySlug.set(comp.slug, id)
               tx.insert(schema.components)
                 .values({
                   id,
+                  graphId,
                   slug: comp.slug,
                   name: comp.name,
                   team: comp.team,
@@ -1144,6 +1625,8 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                   description: comp.description,
                   tier: comp.tier,
                   customFieldsJson: JSON.stringify(comp.customFields),
+                  posX: prevPos?.posX ?? null,
+                  posY: prevPos?.posY ?? null,
                   createdAt: now,
                   updatedAt: now,
                 })
@@ -1172,6 +1655,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               tx.insert(schema.dependencies)
                 .values({
                   id: depId,
+                  graphId,
                   sourceId,
                   targetId,
                   type: dep.type,
@@ -1331,6 +1815,53 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               }
             }
 
+            // 5b. Restore or import tag schedules
+            if (graph.tagSchedules !== undefined) {
+              for (const sch of graph.tagSchedules) {
+                const componentId = compIdBySlug.get(sch.component)
+                const tagId = nodeTagIdBySlug.get(sch.tag)
+                if (!componentId || !tagId) continue
+                tx.insert(schema.tagSchedules)
+                  .values({
+                    id: `sch-${crypto.randomUUID().slice(0, 8)}`,
+                    componentId,
+                    tagId,
+                    title: sch.title,
+                    description: sch.description,
+                    startsAt: sch.startsAt,
+                    endsAt: sch.endsAt,
+                    externalRef: sch.externalRef,
+                    cancelledAt: sch.cancelledAt ?? null,
+                    createdBy: actorName,
+                    createdAt: now,
+                    updatedAt: now,
+                  })
+                  .run()
+              }
+            } else {
+              for (const sch of existingSchedules) {
+                const componentId = compIdBySlug.get(sch.componentSlug!)
+                const tagId = nodeTagIdBySlug.get(sch.tagSlug!)
+                if (!componentId || !tagId) continue
+                tx.insert(schema.tagSchedules)
+                  .values({
+                    id: sch.id,
+                    componentId,
+                    tagId,
+                    title: sch.title,
+                    description: sch.description,
+                    startsAt: sch.startsAt,
+                    endsAt: sch.endsAt,
+                    externalRef: sch.externalRef,
+                    cancelledAt: sch.cancelledAt,
+                    createdBy: sch.createdBy,
+                    createdAt: sch.createdAt,
+                    updatedAt: sch.updatedAt,
+                  })
+                  .run()
+              }
+            }
+
             return {
               tags: graph.tags.length,
               customFields: graph.customFields.length,
@@ -1403,6 +1934,139 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         catch: (cause) =>
           new DbError({ message: 'Failed to list component history', cause }),
       }),
+
+    listTagSchedules: (graphId = schema.DEFAULT_GRAPH_ID) =>
+      Effect.try({
+        try: () => {
+          const compIds = db
+            .select({ id: schema.components.id })
+            .from(schema.components)
+            .where(eq(schema.components.graphId, graphId))
+            .all()
+            .map((r) => r.id)
+          if (compIds.length === 0) return []
+          return db
+            .select()
+            .from(schema.tagSchedules)
+            .where(inArray(schema.tagSchedules.componentId, compIds))
+            .orderBy(asc(schema.tagSchedules.startsAt))
+            .all()
+            .map(mapTagScheduleRow)
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to list tag schedules', cause }),
+      }),
+
+    getTagScheduleById: (id) =>
+      Effect.try({
+        try: () =>
+          db
+            .select()
+            .from(schema.tagSchedules)
+            .where(eq(schema.tagSchedules.id, id))
+            .get(),
+        catch: (cause) =>
+          new DbError({ message: 'Failed to load tag schedule', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapTagScheduleRow(row))
+            : Effect.fail(new NotFoundError({ entity: 'TagSchedule', id })),
+        ),
+      ),
+
+    createTagSchedule: (input, createdBy) =>
+      Effect.try({
+        try: () => {
+          const now = new Date().toISOString()
+          const row = {
+            id: `sch-${crypto.randomUUID().slice(0, 8)}`,
+            componentId: input.componentId,
+            tagId: input.tagId,
+            title: input.title,
+            description: input.description,
+            startsAt: input.startsAt,
+            endsAt: input.endsAt,
+            externalRef: input.externalRef,
+            cancelledAt: null,
+            createdBy,
+            createdAt: now,
+            updatedAt: now,
+          }
+          db.insert(schema.tagSchedules).values(row).run()
+          return mapTagScheduleRow(row)
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to create tag schedule', cause }),
+      }),
+
+    updateTagSchedule: (input) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select()
+            .from(schema.tagSchedules)
+            .where(eq(schema.tagSchedules.id, input.id))
+            .get()
+          if (!existing) return null
+          const now = new Date().toISOString()
+          db.update(schema.tagSchedules)
+            .set({
+              tagId: input.tagId,
+              title: input.title,
+              description: input.description,
+              startsAt: input.startsAt,
+              endsAt: input.endsAt,
+              externalRef: input.externalRef,
+              cancelledAt:
+                input.cancelledAt !== undefined
+                  ? input.cancelledAt
+                  : existing.cancelledAt,
+              updatedAt: now,
+            })
+            .where(eq(schema.tagSchedules.id, input.id))
+            .run()
+          return db
+            .select()
+            .from(schema.tagSchedules)
+            .where(eq(schema.tagSchedules.id, input.id))
+            .get()
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to update tag schedule', cause }),
+      }).pipe(
+        Effect.flatMap((row) =>
+          row
+            ? Effect.succeed(mapTagScheduleRow(row))
+            : Effect.fail(
+                new NotFoundError({ entity: 'TagSchedule', id: input.id }),
+              ),
+        ),
+      ),
+
+    deleteTagSchedule: (id) =>
+      Effect.try({
+        try: () => {
+          const existing = db
+            .select({ id: schema.tagSchedules.id })
+            .from(schema.tagSchedules)
+            .where(eq(schema.tagSchedules.id, id))
+            .get()
+          if (!existing) return false
+          db.delete(schema.tagSchedules)
+            .where(eq(schema.tagSchedules.id, id))
+            .run()
+          return true
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to delete tag schedule', cause }),
+      }).pipe(
+        Effect.flatMap((deleted) =>
+          deleted
+            ? Effect.void
+            : Effect.fail(new NotFoundError({ entity: 'TagSchedule', id })),
+        ),
+      ),
   }
 }
 

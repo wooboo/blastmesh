@@ -9,12 +9,19 @@ import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
 import { TanStackDevtools } from '@tanstack/react-devtools'
 import { AppShell } from '@/components/AppShell'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { RealtimeProvider } from '@/lib/realtime'
 import { THEME_INIT_SCRIPT } from '@/lib/theme'
-import { getSessionInfoFn } from '@/server/functions'
+import { getSessionInfoFn, listGraphsFn } from '@/server/functions'
 import appCss from '../styles.css?url'
 
 export const Route = createRootRoute({
-  loader: () => getSessionInfoFn(),
+  loader: async () => {
+    const [session, graphs] = await Promise.all([
+      getSessionInfoFn(),
+      listGraphsFn(),
+    ])
+    return { session, graphs }
+  },
   head: () => ({
     meta: [
       {
@@ -66,19 +73,22 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 }
 
 function RootLayout() {
-  const session = Route.useLoaderData()
+  const { session, graphs } = Route.useLoaderData()
   const router = useRouter()
 
   return (
     <TooltipProvider delayDuration={200}>
-      <AppShell
-        session={session}
-        onSessionChanged={async () => {
-          await router.invalidate()
-        }}
-      >
-        <Outlet />
-      </AppShell>
+      <RealtimeProvider>
+        <AppShell
+          session={session}
+          graphs={graphs}
+          onSessionChanged={async () => {
+            await router.invalidate()
+          }}
+        >
+          <Outlet />
+        </AppShell>
+      </RealtimeProvider>
     </TooltipProvider>
   )
 }

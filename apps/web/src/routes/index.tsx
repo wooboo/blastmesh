@@ -8,19 +8,13 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
+import { MultiSelectFilter } from '@/components/MultiSelectFilter'
 import { ComponentDetailSheet } from '@/components/mesh/ComponentDetailSheet'
 import { EdgeDetailSheet } from '@/components/mesh/EdgeDetailSheet'
 import { MeshCanvas } from '@/components/mesh/MeshCanvas'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import {
   Sheet,
   SheetContent,
@@ -38,21 +32,24 @@ import {
 import {
   MESH_SEARCH_DEFAULTS,
   meshSearchValidator,
+  parseMultiFilter,
   type MeshDisplay,
   type MeshEventFilter,
   type MeshMode,
   type MeshSearch,
 } from '@/domain/schema'
 import { getMeshSnapshotFn, getSessionInfoFn } from '@/server/functions'
+import { canManageTags } from '@/server/rbac'
 
 export const Route = createFileRoute('/')({
   validateSearch: meshSearchValidator,
   search: {
     middlewares: [stripSearchParams(MESH_SEARCH_DEFAULTS)],
   },
-  loader: async () => {
+  loaderDeps: ({ search }) => ({ graph: search.graph }),
+  loader: async ({ deps }) => {
     const [snapshot, session] = await Promise.all([
-      getMeshSnapshotFn(),
+      getMeshSnapshotFn({ data: { graph: deps.graph } }),
       getSessionInfoFn(),
     ])
     return { snapshot, session }
@@ -122,6 +119,31 @@ function MeshPage() {
     [snapshot.tags],
   )
 
+  const teamOptions = useMemo(
+    () => teams.map((team) => ({ value: team, label: team })),
+    [teams],
+  )
+
+  const depTagOptions = useMemo(
+    () =>
+      depTags.map((tag) => ({
+        value: tag.slug,
+        label: tag.name,
+        color: tag.color,
+      })),
+    [depTags],
+  )
+
+  const nodeTagOptions = useMemo(
+    () =>
+      nodeTags.map((tag) => ({
+        value: tag.slug,
+        label: tag.name,
+        color: tag.color,
+      })),
+    [nodeTags],
+  )
+
   const selectedComponent = useMemo(
     () =>
       search.selected
@@ -154,19 +176,23 @@ function MeshPage() {
 
   const activeFilterCount =
     (search.q.trim() ? 1 : 0) +
-    (search.team !== MESH_SEARCH_DEFAULTS.team ? 1 : 0) +
+    (parseMultiFilter(search.team).length > 0 ? 1 : 0) +
     (search.mode !== MESH_SEARCH_DEFAULTS.mode ? 1 : 0) +
     (search.display !== MESH_SEARCH_DEFAULTS.display ? 1 : 0) +
     (search.events !== MESH_SEARCH_DEFAULTS.events ? 1 : 0) +
-    (search.depTag !== MESH_SEARCH_DEFAULTS.depTag ? 1 : 0) +
-    (search.nodeTag !== MESH_SEARCH_DEFAULTS.nodeTag ? 1 : 0)
+    (parseMultiFilter(search.depTag).length > 0 ? 1 : 0) +
+    (parseMultiFilter(search.nodeTag).length > 0 ? 1 : 0)
 
   const activeOutageCount = snapshot.events.filter(
     (e) => e.status === 'active' && e.kind === 'outage',
   ).length
-  const plannedDowntimeCount = snapshot.events.filter(
-    (e) => e.status !== 'resolved' && e.kind === 'planned_downtime',
-  ).length
+  const plannedDowntimeCount =
+    snapshot.events.filter(
+      (e) => e.status !== 'resolved' && e.kind === 'planned_downtime',
+    ).length +
+    snapshot.tagScheduleEval.items.filter(
+      (s) => s.phase === 'active' || s.phase === 'upcoming',
+    ).length
   const impactedMonitoredCount = snapshot.propagation.impactedMonitoredIds.length
 
   const segmentedItemClass =
@@ -185,25 +211,15 @@ function MeshPage() {
         />
       </div>
 
-      <Select
+      <MultiSelectFilter
+        options={teamOptions}
         value={search.team}
-        onValueChange={(value) => updateSearch({ team: value })}
-      >
-        <SelectTrigger
-          className="h-10 w-full md:h-9 md:w-44"
-          aria-label="Filter by team"
-        >
-          <SelectValue placeholder="All teams" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All teams</SelectItem>
-          {teams.map((team) => (
-            <SelectItem key={team} value={team}>
-              {team}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        onChange={(value) => updateSearch({ team: value })}
+        allLabel="All teams"
+        pluralNoun="teams"
+        ariaLabel="Filter by teams"
+        className="w-full md:w-44"
+      />
 
       <ToggleGroup
         type="single"
@@ -268,61 +284,25 @@ function MeshPage() {
         </ToggleGroupItem>
       </ToggleGroup>
 
-      <Select
+      <MultiSelectFilter
+        options={depTagOptions}
         value={search.depTag}
-        onValueChange={(value) => updateSearch({ depTag: value })}
-      >
-        <SelectTrigger
-          className="h-10 w-full md:h-9 md:w-40"
-          aria-label="Filter by dependency tag"
-        >
-          <SelectValue placeholder="All dep tags" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All dep tags</SelectItem>
-          {depTags.map((tag) => (
-            <SelectItem key={tag.id} value={tag.slug}>
-              <span className="inline-flex items-center gap-1.5">
-                {tag.color && (
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: tag.color }}
-                  />
-                )}
-                {tag.name}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        onChange={(value) => updateSearch({ depTag: value })}
+        allLabel="All dep tags"
+        pluralNoun="dep tags"
+        ariaLabel="Filter by dependency tags"
+        className="w-full md:w-40"
+      />
 
-      <Select
+      <MultiSelectFilter
+        options={nodeTagOptions}
         value={search.nodeTag}
-        onValueChange={(value) => updateSearch({ nodeTag: value })}
-      >
-        <SelectTrigger
-          className="h-10 w-full md:h-9 md:w-40"
-          aria-label="Filter by node tag"
-        >
-          <SelectValue placeholder="All node tags" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">All node tags</SelectItem>
-          {nodeTags.map((tag) => (
-            <SelectItem key={tag.id} value={tag.slug}>
-              <span className="inline-flex items-center gap-1.5">
-                {tag.color && (
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: tag.color }}
-                  />
-                )}
-                {tag.name}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        onChange={(value) => updateSearch({ nodeTag: value })}
+        allLabel="All node tags"
+        pluralNoun="node tags"
+        ariaLabel="Filter by node tags"
+        className="w-full md:w-40"
+      />
 
       {activeFilterCount > 0 && (
         <Tooltip>
@@ -453,11 +433,15 @@ function MeshPage() {
           <MeshCanvas
             snapshot={snapshot}
             search={search}
+            canEditLayout={canManageTags(session.user)}
             onSelectSlug={(slug) => updateSearch({ selected: slug, edge: '' })}
             onSelectEdge={(edgeSlugKey) =>
               updateSearch({ edge: edgeSlugKey, selected: '' })
             }
             onResetFilters={resetFilters}
+            onMutated={async () => {
+              await router.invalidate()
+            }}
           />
         </div>
       </div>

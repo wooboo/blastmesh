@@ -5,7 +5,13 @@ import type {
   DependencyItem,
   DowntimeEventItem,
   TagItem,
+  TagScheduleItem,
 } from './schema'
+import {
+  evaluateTagSchedules,
+  matchScheduledTagRule,
+  type TagScheduleEvaluation,
+} from './tag-schedules'
 
 export interface ComputedFieldTrace {
   readonly fieldKey: string
@@ -27,6 +33,7 @@ function matchesRuleSource(
   rule: ComputedFieldRule,
   tagSlugById: ReadonlyMap<string, string>,
   openEventsByComp: ReadonlyMap<string, ReadonlyArray<DowntimeEventItem>>,
+  scheduleEval: TagScheduleEvaluation,
 ): boolean {
   const { source } = rule
   switch (source.kind) {
@@ -42,8 +49,11 @@ function matchesRuleSource(
     }
     case 'node_tag': {
       if (!source.key) return false
-      return component.tagIds.some(
-        (id) => tagSlugById.get(id) === source.key,
+      const activeScheduledIds =
+        scheduleEval.activeTagIdsByComponent[component.id] ?? []
+      return (
+        component.tagIds.some((id) => tagSlugById.get(id) === source.key) ||
+        activeScheduledIds.some((id) => tagSlugById.get(id) === source.key)
       )
     }
     case 'custom_field': {
@@ -52,6 +62,17 @@ function matchesRuleSource(
       if (val === undefined) return false
       if (source.equals === null || source.equals === '') return true
       return String(val).toLowerCase() === source.equals.toLowerCase()
+    }
+    case 'scheduled_tag': {
+      return (
+        matchScheduledTagRule({
+          componentId: component.id,
+          tagSlug: source.key,
+          leadTimeMinutes: source.leadTimeMinutes,
+          tagSlugById,
+          evaluation: scheduleEval,
+        }) !== null
+      )
     }
   }
 }
@@ -91,8 +112,14 @@ export function evaluateComputedFields(params: {
   readonly events: ReadonlyArray<DowntimeEventItem>
   readonly tags: ReadonlyArray<TagItem>
   readonly customFields: ReadonlyArray<CustomFieldDef>
+  readonly tagSchedules?: ReadonlyArray<TagScheduleItem>
+  readonly nowMs?: number
 }): ComputedFieldsByComponent {
   const { components, dependencies, events, tags, customFields } = params
+  const scheduleEval = evaluateTagSchedules(
+    params.tagSchedules ?? [],
+    params.nowMs ?? Date.now(),
+  )
   const computedDefs = customFields.filter(
     (f) => f.scope === 'node' && f.computedRule !== null,
   )
@@ -139,7 +166,9 @@ export function evaluateComputedFields(params: {
     const queue: Array<{ readonly id: string; readonly dist: number }> = []
 
     for (const comp of components) {
-      if (matchesRuleSource(comp, rule, tagSlugById, openEventsByComp)) {
+      if (
+        matchesRuleSource(comp, rule, tagSlugById, openEventsByComp, scheduleEval)
+      ) {
         best.set(comp.id, {
           dist: 0,
           sourceId: comp.id,

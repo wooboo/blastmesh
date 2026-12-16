@@ -67,9 +67,9 @@ describe('@blastmesh/probe', () => {
     const def = loadProbeConfig({})
     expect(def.blastmeshUrl).toBe('http://127.0.0.1:3000')
     expect(def.endpointField).toBe('endpoint')
-    expect(def.tagUp).toBe('probe-up')
-    expect(def.tagDegraded).toBe('probe-degraded')
-    expect(def.tagDown).toBe('probe-down')
+    expect(def.tagUp).toBe('probe.status.up')
+    expect(def.tagDegraded).toBe('probe.status.degraded')
+    expect(def.tagDown).toBe('probe.status.down')
 
     const custom = loadProbeConfig({
       BLASTMESH_URL: 'https://mesh.example.com/',
@@ -342,9 +342,9 @@ describe('@blastmesh/probe', () => {
       const downUpdate = updates.find((u) => u.slug === 'svc-down')
 
       expect(okUpdate?.authHeader).toBe('Bearer probe-secret')
-      expect(okUpdate?.body.statusTag).toBe('probe-up')
+      expect(okUpdate?.body.statusTag).toBe('probe.status.up')
       expect(downUpdate?.authHeader).toBe('Bearer probe-secret')
-      expect(downUpdate?.body.statusTag).toBe('probe-down')
+      expect(downUpdate?.body.statusTag).toBe('probe.status.down')
     } finally {
       await new Promise<void>((resolve) => mockBlastMesh.close(() => resolve()))
     }

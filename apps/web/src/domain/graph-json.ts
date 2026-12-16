@@ -8,6 +8,7 @@ import {
   type DowntimeEventItem,
   type GraphExportV1,
   type TagItem,
+  type TagScheduleItem,
 } from './schema'
 import { parseHexColor } from './tag-style'
 
@@ -17,6 +18,7 @@ export interface BuildGraphExportInput {
   readonly components: ReadonlyArray<ComponentItem>
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly events: ReadonlyArray<DowntimeEventItem>
+  readonly tagSchedules?: ReadonlyArray<TagScheduleItem>
   readonly includeEvents?: boolean
 }
 
@@ -123,6 +125,27 @@ export function buildGraphExport(input: BuildGraphExportInput): GraphExportV1 {
         .filter((e): e is NonNullable<typeof e> => e !== null)
     : null
 
+  const tagSchedules =
+    includeEvents && input.tagSchedules
+      ? input.tagSchedules
+          .map((s) => {
+            const component = compById.get(s.componentId)?.slug
+            const tag = tagById.get(s.tagId)?.slug
+            if (!component || !tag) return null
+            return {
+              component,
+              tag,
+              title: s.title,
+              description: s.description,
+              startsAt: s.startsAt,
+              endsAt: s.endsAt,
+              externalRef: s.externalRef,
+              ...(s.cancelledAt ? { cancelledAt: s.cancelledAt } : {}),
+            }
+          })
+          .filter((s): s is NonNullable<typeof s> => s !== null)
+      : undefined
+
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -131,6 +154,7 @@ export function buildGraphExport(input: BuildGraphExportInput): GraphExportV1 {
     components,
     dependencies,
     events,
+    ...(tagSchedules && tagSchedules.length > 0 ? { tagSchedules } : {}),
   }
 }
 
@@ -242,6 +266,25 @@ function normalizeRawGraphPayload(raw: unknown): unknown {
     }
   }
 
+  const normalizeTagSchedule = (item: unknown): unknown => {
+    const r = asRecord(item)
+    if (!r) return item
+    return {
+      component:
+        typeof r.component === 'string'
+          ? r.component.trim().toLowerCase()
+          : r.component,
+      tag: typeof r.tag === 'string' ? r.tag.trim().toLowerCase() : r.tag,
+      title: typeof r.title === 'string' ? r.title.trim() : r.title,
+      description:
+        typeof r.description === 'string' ? r.description.trim() : '',
+      startsAt: r.startsAt,
+      endsAt: r.endsAt,
+      externalRef: r.externalRef ?? null,
+      ...(r.cancelledAt !== undefined ? { cancelledAt: r.cancelledAt } : {}),
+    }
+  }
+
   return {
     version: root.version ?? 1,
     exportedAt:
@@ -264,6 +307,13 @@ function normalizeRawGraphPayload(raw: unknown): unknown {
         : Array.isArray(root.events)
           ? root.events.map(normalizeEvent)
           : root.events,
+    ...(root.tagSchedules !== undefined
+      ? {
+          tagSchedules: Array.isArray(root.tagSchedules)
+            ? root.tagSchedules.map(normalizeTagSchedule)
+            : root.tagSchedules,
+        }
+      : {}),
   }
 }
 
@@ -304,9 +354,9 @@ export function parseAndValidateGraphJson(rawJson: string): ParseGraphJsonResult
     if (!tag.name) {
       errors.push(`Tag "${tag.slug}" must have a non-empty name.`)
     }
-    if (!/^[a-z0-9-]+$/.test(tag.slug)) {
+    if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(tag.slug)) {
       errors.push(
-        `Tag slug "${tag.slug}" must use lowercase letters, digits, and hyphens.`,
+        `Tag slug "${tag.slug}" must use lowercase letters, digits, hyphens, and optional dot prefixes.`,
       )
     }
     if (tag.color !== null && !parseHexColor(tag.color)) {

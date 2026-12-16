@@ -38,7 +38,7 @@ function parseIntEnv(
 
 function parseSlugEnv(raw: string | undefined, fallback: string): string {
   const val = raw?.trim().toLowerCase()
-  if (!val || !/^[a-z0-9-]+$/.test(val)) return fallback
+  if (!val || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(val)) return fallback
   return val
 }
 
@@ -72,9 +72,9 @@ export function loadProbeConfig(
     retries: parseIntEnv(env['PROBE_RETRIES'], 1, 0, 5),
     concurrency: parseIntEnv(env['PROBE_CONCURRENCY'], 8, 1, 64),
     method,
-    tagUp: parseSlugEnv(env['PROBE_TAG_UP'], 'probe-up'),
-    tagDegraded: parseSlugEnv(env['PROBE_TAG_DEGRADED'], 'probe-degraded'),
-    tagDown: parseSlugEnv(env['PROBE_TAG_DOWN'], 'probe-down'),
+    tagUp: parseSlugEnv(env['PROBE_TAG_UP'], 'probe.status.up'),
+    tagDegraded: parseSlugEnv(env['PROBE_TAG_DEGRADED'], 'probe.status.degraded'),
+    tagDown: parseSlugEnv(env['PROBE_TAG_DOWN'], 'probe.status.down'),
     updateMetrics: env['PROBE_UPDATE_METRICS'] !== 'false',
     healthHost: env['PROBE_HEALTH_HOST']?.trim() || '0.0.0.0',
     healthPort: parseIntEnv(env['PROBE_HEALTH_PORT'], 3001, 0, 65_535),

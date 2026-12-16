@@ -9,10 +9,11 @@ export const Route = createFileRoute('/api/graph/export')({
       GET: async ({ request }) => {
         const url = new URL(request.url)
         const includeEvents = url.searchParams.get('includeEvents') !== 'false'
+        const graphSlug = url.searchParams.get('graph') ?? undefined
         const payload = await appRuntime.runPromise(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            return yield* svc.exportGraph({ includeEvents })
+            return yield* svc.exportGraph({ includeEvents, graphSlug })
           }),
         )
         const body = `${JSON.stringify(payload, null, 2)}\n`

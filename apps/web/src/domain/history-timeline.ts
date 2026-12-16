@@ -1,27 +1,48 @@
+import { parseFieldKey } from './field-groups'
 import type {
   ComponentHistoryEntry,
   CustomFieldDef,
   CustomFieldsMap,
   CustomFieldValue,
+  TagItem,
 } from './schema'
 
-export type ProbeBeatStatus = 'up' | 'degraded' | 'down' | 'unknown'
+export interface BeatTagItem {
+  readonly slug: string
+  readonly name: string
+  readonly leaf: string
+  readonly color: string
+}
 
 export interface UptimeBeat {
   readonly id: string
   readonly startMs: number
   readonly endMs: number
-  readonly status: ProbeBeatStatus
   readonly active: boolean
+  readonly activeTags: ReadonlyArray<BeatTagItem>
+  readonly hasSimultaneous: boolean
   readonly label: string
+}
+
+export interface TagGroupMemberSummary {
+  readonly slug: string
+  readonly name: string
+  readonly leaf: string
+  readonly color: string
+  readonly activePct: number
+  readonly durationMs: number
 }
 
 export interface TagHistoryTrack {
   readonly id: string
   readonly title: string
-  readonly kind: 'probe-status' | 'tag'
+  readonly kind: 'group' | 'tag'
+  readonly group: string | null
   readonly tagSlug: string | null
-  readonly uptimePct: number
+  readonly activePct: number
+  readonly nonePct: number
+  readonly hasOverlap: boolean
+  readonly members: ReadonlyArray<TagGroupMemberSummary>
   readonly beats: ReadonlyArray<UptimeBeat>
 }
 
@@ -55,6 +76,108 @@ export interface TextPropertyTrack {
   readonly latest: string
 }
 
+export type HistoryRangePreset =
+  | '15m'
+  | '1h'
+  | '6h'
+  | '24h'
+  | 'today'
+  | 'yesterday'
+  | '7d'
+  | '30d'
+  | 'last_month'
+  | 'all'
+  | 'custom'
+
+export interface HistoryRangePresetDef {
+  readonly id: Exclude<HistoryRangePreset, 'custom'>
+  readonly label: string
+  readonly title: string
+}
+
+export const HISTORY_RANGE_PRESETS: ReadonlyArray<HistoryRangePresetDef> = [
+  { id: '15m', label: '15m', title: 'Last 15 minutes' },
+  { id: '1h', label: '1h', title: 'Last 1 hour' },
+  { id: '6h', label: '6h', title: 'Last 6 hours' },
+  { id: '24h', label: '24h', title: 'Last 24 hours' },
+  { id: 'today', label: 'Today', title: 'Since start of today' },
+  { id: 'yesterday', label: 'Yesterday', title: 'Full day yesterday' },
+  { id: '7d', label: '7d', title: 'Last 7 days' },
+  { id: '30d', label: '30d', title: 'Last 30 days' },
+  { id: 'last_month', label: 'Last month', title: 'Previous calendar month' },
+  { id: 'all', label: 'All', title: 'All recorded history' },
+]
+
+export function resolveHistoryRange(
+  preset: HistoryRangePreset,
+  nowMs: number,
+  customStartMs?: number | null,
+  customEndMs?: number | null,
+): { readonly startMs: number | null; readonly endMs: number | null } {
+  const MIN = 60_000
+  const HOUR = 60 * MIN
+  const DAY = 24 * HOUR
+
+  switch (preset) {
+    case '15m':
+      return { startMs: nowMs - 15 * MIN, endMs: nowMs }
+    case '1h':
+      return { startMs: nowMs - HOUR, endMs: nowMs }
+    case '6h':
+      return { startMs: nowMs - 6 * HOUR, endMs: nowMs }
+    case '24h':
+      return { startMs: nowMs - DAY, endMs: nowMs }
+    case 'today': {
+      const start = new Date(nowMs)
+      start.setHours(0, 0, 0, 0)
+      return { startMs: start.getTime(), endMs: nowMs }
+    }
+    case 'yesterday': {
+      const end = new Date(nowMs)
+      end.setHours(0, 0, 0, 0)
+      const start = new Date(end.getTime())
+      start.setDate(start.getDate() - 1)
+      return { startMs: start.getTime(), endMs: end.getTime() }
+    }
+    case '7d':
+      return { startMs: nowMs - 7 * DAY, endMs: nowMs }
+    case '30d':
+      return { startMs: nowMs - 30 * DAY, endMs: nowMs }
+    case 'last_month': {
+      const end = new Date(nowMs)
+      end.setDate(1)
+      end.setHours(0, 0, 0, 0)
+      const start = new Date(
+        end.getFullYear(),
+        end.getMonth() - 1,
+        1,
+        0,
+        0,
+        0,
+        0,
+      )
+      return { startMs: start.getTime(), endMs: end.getTime() }
+    }
+    case 'custom': {
+      const start =
+        typeof customStartMs === 'number' && Number.isFinite(customStartMs)
+          ? customStartMs
+          : null
+      const end =
+        typeof customEndMs === 'number' && Number.isFinite(customEndMs)
+          ? customEndMs
+          : null
+      if (start !== null && end !== null && end < start) {
+        return { startMs: end, endMs: start }
+      }
+      return { startMs: start, endMs: end }
+    }
+    case 'all':
+    default:
+      return { startMs: null, endMs: null }
+  }
+}
+
 export interface NodeHistoryVisuals {
   readonly rangeStartMs: number
   readonly rangeEndMs: number
@@ -63,21 +186,35 @@ export interface NodeHistoryVisuals {
   readonly textTracks: ReadonlyArray<TextPropertyTrack>
 }
 
-const PROBE_STATUS_SLUGS = new Set([
-  'probe-up',
-  'probe-degraded',
-  'probe-down',
-])
+const FALLBACK_TAG_PALETTE = [
+  '#2563eb',
+  '#16a34a',
+  '#7c3aed',
+  '#0891b2',
+  '#d97706',
+  '#db2777',
+  '#0d9488',
+  '#ea580c',
+] as const
+
+function fallbackTagColor(slug: string, leaf: string): string {
+  const lower = leaf.toLowerCase()
+  if (lower === 'up' || lower === 'ok' || lower === 'healthy') return '#16a34a'
+  if (lower === 'degraded' || lower === 'warn' || lower === 'warning') {
+    return '#d97706'
+  }
+  if (lower === 'down' || lower === 'error' || lower === 'fail') {
+    return '#ef4444'
+  }
+  let hash = 0
+  for (let i = 0; i < slug.length; i++) {
+    hash = (hash * 31 + slug.charCodeAt(i)) >>> 0
+  }
+  return FALLBACK_TAG_PALETTE[hash % FALLBACK_TAG_PALETTE.length]!
+}
 
 function isCheckedAtKey(key: string): boolean {
   return key === 'probe_checked_at' || key.endsWith('.checked_at')
-}
-
-function classifyProbeStatus(tags: ReadonlySet<string>): ProbeBeatStatus {
-  if (tags.has('probe-down')) return 'down'
-  if (tags.has('probe-degraded')) return 'degraded'
-  if (tags.has('probe-up')) return 'up'
-  return 'unknown'
 }
 
 function formatStateValue(v: CustomFieldValue | null): string {
@@ -104,19 +241,39 @@ export function buildNodeHistoryVisuals(params: {
   readonly currentTagSlugs: ReadonlyArray<string>
   readonly currentCustomFields: CustomFieldsMap
   readonly fieldDefs: ReadonlyArray<CustomFieldDef>
+  readonly tags?: ReadonlyArray<TagItem>
   readonly nowMs?: number
   readonly maxBeats?: number
+  readonly windowStartMs?: number | null
+  readonly windowEndMs?: number | null
 }): NodeHistoryVisuals {
   const nowMs = params.nowMs ?? Date.now()
   const maxBeats = params.maxBeats ?? 36
   const defByKey = new Map(params.fieldDefs.map((f) => [f.key, f]))
+  const tagMetaBySlug = new Map(
+    (params.tags ?? [])
+      .filter((t) => t.scope === 'node')
+      .map((t) => [t.slug, t]),
+  )
+
+  function resolveBeatTag(slug: string): BeatTagItem {
+    const parsed = parseFieldKey(slug)
+    const def = tagMetaBySlug.get(slug)
+    return {
+      slug,
+      name: def?.name ?? parsed.leaf,
+      leaf: parsed.leaf,
+      color: def?.color ?? fallbackTagColor(slug, parsed.leaf),
+    }
+  }
 
   // Sort entries oldest -> newest
   const asc = [...params.entries].sort(
     (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
   )
 
-  // Walk backwards from current state to reconstruct the exact state before each entry
+  // Walk backwards from current state to reconstruct the exact state after each entry
+  // and the state immediately prior to the earliest recorded entry.
   const pointsReversed: Array<StatePoint> = []
   let cursorTags = new Set<string>(params.currentTagSlugs)
   let cursorFields: Record<string, CustomFieldValue> = {
@@ -147,6 +304,15 @@ export function buildNodeHistoryVisuals(params: {
     }
   }
 
+  const startsWithCreation = asc.length > 0 && asc[0]!.kind === 'created'
+  const preTimelineState: StatePoint = startsWithCreation
+    ? { ts: -Infinity, tags: new Set(), fields: {} }
+    : {
+        ts: -Infinity,
+        tags: new Set(cursorTags),
+        fields: { ...cursorFields },
+      }
+
   const timeline: Array<StatePoint> = pointsReversed.reverse()
 
   if (timeline.length === 0) {
@@ -158,12 +324,26 @@ export function buildNodeHistoryVisuals(params: {
     })
   }
 
-  const rangeStartMs = timeline[0]!.ts
-  const rangeEndMs = Math.max(nowMs, timeline[timeline.length - 1]!.ts + 1_000)
+  const autoStartMs = timeline[0]!.ts
+  const autoEndMs = Math.max(nowMs, timeline[timeline.length - 1]!.ts + 1_000)
+  const hasExplicitStart =
+    typeof params.windowStartMs === 'number' &&
+    Number.isFinite(params.windowStartMs)
+  const hasExplicitEnd =
+    typeof params.windowEndMs === 'number' &&
+    Number.isFinite(params.windowEndMs)
+
+  const rangeStartMs = hasExplicitStart ? params.windowStartMs! : autoStartMs
+  const rawEndMs = hasExplicitEnd ? params.windowEndMs! : autoEndMs
+  const rangeEndMs = Math.max(rangeStartMs + 1_000, rawEndMs)
+  const effectiveNowEndMs = Math.min(rangeEndMs, Math.max(nowMs, autoEndMs))
   const totalDurationMs = Math.max(1, rangeEndMs - rangeStartMs)
 
-  // Helper: state at any timestamp t (latest point with ts <= t)
+  // Helper: state at any timestamp t (latest point with ts <= t, or preTimelineState if before earliest point)
   function stateAt(t: number): StatePoint {
+    if (t < timeline[0]!.ts) {
+      return preTimelineState
+    }
     let chosen = timeline[0]!
     for (const pt of timeline) {
       if (pt.ts <= t) chosen = pt
@@ -172,110 +352,261 @@ export function buildNodeHistoryVisuals(params: {
     return chosen
   }
 
-  // --- 1. Uptime Kuma Tag Tracks ---
+  const entriesInWindow = asc.filter((e) => {
+    const ts = Date.parse(e.createdAt)
+    return !Number.isNaN(ts) && ts >= rangeStartMs && ts <= rangeEndMs
+  })
+
+  // --- 1. Uptime Kuma Tag Tracks (grouped by dot-prefix `<group>.<tag>.<status>` + standalone tags) ---
   const allSeenTags = new Set<string>(params.currentTagSlugs)
-  for (const e of asc) {
+  for (const t of stateAt(rangeStartMs).tags) allSeenTags.add(t)
+  for (const t of stateAt(effectiveNowEndMs).tags) allSeenTags.add(t)
+  for (const e of entriesInWindow) {
     for (const t of e.tagsAdded) allSeenTags.add(t)
     for (const t of e.tagsRemoved) allSeenTags.add(t)
   }
 
-  const hasProbeTags = Array.from(allSeenTags).some((s) =>
-    PROBE_STATUS_SLUGS.has(s),
+  const timelineInWindow = timeline.filter(
+    (pt) => pt.ts >= rangeStartMs && pt.ts <= rangeEndMs,
   )
 
-  // Decide beat slots: if we have <= maxBeats discrete points and > 1, show time-bucketed
-  // beats across [rangeStartMs, rangeEndMs] so duration proportions match Uptime Kuma!
   const beatCount = Math.min(
     maxBeats,
-    Math.max(12, Math.min(maxBeats, timeline.length * 2)),
+    Math.max(
+      hasExplicitStart || hasExplicitEnd ? 24 : 12,
+      Math.min(maxBeats, Math.max(timelineInWindow.length, timeline.length) * 2),
+    ),
   )
   const slotMs = totalDurationMs / beatCount
 
+  const groupedSlugs = new Map<string, Array<string>>()
+  const standaloneSlugs: Array<string> = []
+
+  for (const slug of Array.from(allSeenTags).sort()) {
+    const parsed = parseFieldKey(slug)
+    if (parsed.group !== null) {
+      const list = groupedSlugs.get(parsed.group) ?? []
+      list.push(slug)
+      groupedSlugs.set(parsed.group, list)
+    } else {
+      standaloneSlugs.push(slug)
+    }
+  }
+
   const tagTracks: Array<TagHistoryTrack> = []
 
-  if (hasProbeTags) {
+  // Grouped tracks first (sorted by dot-prefix group, e.g. `probe.http`, `probe.status`)
+  const sortedGroupNames = Array.from(groupedSlugs.keys()).sort((a, b) =>
+    a.localeCompare(b),
+  )
+
+  // Build windowed state intervals spanning [rangeStartMs, effectiveNowEndMs]
+  // used both for exact tag duration percentages and for property timelines
+  const windowedStates: Array<StatePoint> = []
+  const startState = stateAt(rangeStartMs)
+  if (rangeStartMs <= effectiveNowEndMs) {
+    windowedStates.push({
+      ts: rangeStartMs,
+      tags: startState.tags,
+      fields: startState.fields,
+    })
+    for (const pt of timelineInWindow) {
+      if (pt.ts > rangeStartMs && pt.ts <= effectiveNowEndMs) {
+        windowedStates.push(pt)
+      }
+    }
+  }
+  const knownSpanMs = Math.max(0, effectiveNowEndMs - rangeStartMs)
+
+  for (const groupName of sortedGroupNames) {
+    const memberSlugs = groupedSlugs.get(groupName)!
+    const memberMeta = new Map(
+      memberSlugs.map((slug) => [slug, resolveBeatTag(slug)]),
+    )
+    const memberDurationMs = new Map<string, number>(
+      memberSlugs.map((slug) => [slug, 0]),
+    )
+    let anyActiveDurationMs = 0
+    let noneDurationMs = 0
+    for (let i = 0; i < windowedStates.length; i++) {
+      const pt = windowedStates[i]!
+      const nextTs =
+        i + 1 < windowedStates.length
+          ? windowedStates[i + 1]!.ts
+          : effectiveNowEndMs
+      const segMs = Math.max(0, nextTs - pt.ts)
+      if (segMs === 0) continue
+      let matchedAny = false
+      for (const slug of memberSlugs) {
+        if (pt.tags.has(slug)) {
+          memberDurationMs.set(slug, (memberDurationMs.get(slug) ?? 0) + segMs)
+          matchedAny = true
+        }
+      }
+      if (matchedAny) anyActiveDurationMs += segMs
+      else noneDurationMs += segMs
+    }
+
     const beats: Array<UptimeBeat> = []
-    let upCount = 0
+    let trackHasOverlap = false
+
     for (let i = 0; i < beatCount; i++) {
       const startMs = Math.round(rangeStartMs + i * slotMs)
       const endMs = Math.round(rangeStartMs + (i + 1) * slotMs)
-      const sampleMs = Math.min(rangeEndMs, startMs + slotMs * 0.5)
-      // Check worst status inside this bucket (so brief outages aren't hidden by sampling!)
-      let status = classifyProbeStatus(stateAt(sampleMs).tags)
-      for (const pt of timeline) {
-        if (pt.ts >= startMs && pt.ts <= endMs) {
-          const s = classifyProbeStatus(pt.tags)
-          if (s === 'down') {
-            status = 'down'
-          } else if (s === 'degraded' && status !== 'down') {
-            status = 'degraded'
-          } else if (s === 'up' && status === 'unknown') {
-            status = 'up'
+      const activeSet = new Set<string>()
+      let hasSimultaneous = false
+
+      if (startMs <= effectiveNowEndMs) {
+        const checkTags = (tagSet: ReadonlySet<string>) => {
+          let countHere = 0
+          for (const slug of memberSlugs) {
+            if (tagSet.has(slug)) {
+              activeSet.add(slug)
+              countHere += 1
+            }
+          }
+          if (countHere >= 2) hasSimultaneous = true
+        }
+
+        const sampleMs = Math.min(effectiveNowEndMs, startMs + slotMs * 0.5)
+        checkTags(stateAt(startMs).tags)
+        checkTags(stateAt(sampleMs).tags)
+        for (const pt of timelineInWindow) {
+          if (pt.ts >= startMs && pt.ts <= Math.min(endMs, effectiveNowEndMs)) {
+            checkTags(pt.tags)
           }
         }
       }
-      if (status === 'up') upCount += 1
+
+      if (hasSimultaneous) trackHasOverlap = true
+      const activeTags = memberSlugs
+        .filter((s) => activeSet.has(s))
+        .map((s) => memberMeta.get(s)!)
+
+      const label =
+        activeTags.length === 0
+          ? 'No status'
+          : activeTags.length === 1
+            ? activeTags[0]!.name
+            : hasSimultaneous
+              ? activeTags.map((t) => t.name).join(' + ')
+              : activeTags.map((t) => t.name).join(' → ')
+
       beats.push({
-        id: `probe-${i}`,
+        id: `grp-${groupName}-${i}`,
         startMs,
         endMs,
-        status,
-        active: status === 'up',
-        label:
-          status === 'up'
-            ? 'Probe Up'
-            : status === 'degraded'
-              ? 'Probe Degraded'
-              : status === 'down'
-                ? 'Probe Down'
-                : 'No status',
+        active: activeTags.length > 0,
+        activeTags,
+        hasSimultaneous,
+        label,
       })
     }
+
+    const denomMs = Math.max(1, knownSpanMs)
+    const members: Array<TagGroupMemberSummary> = memberSlugs.map((slug) => {
+      const meta = memberMeta.get(slug)!
+      const durationMs = memberDurationMs.get(slug) ?? 0
+      return {
+        ...meta,
+        durationMs,
+        activePct:
+          knownSpanMs > 0
+            ? Math.round((durationMs / denomMs) * 1000) / 10
+            : 0,
+      }
+    })
+
     tagTracks.push({
-      id: '__probe_status__',
-      title: 'Probe Status',
-      kind: 'probe-status',
+      id: `group-${groupName}`,
+      title: groupName,
+      kind: 'group',
+      group: groupName,
       tagSlug: null,
-      uptimePct: Math.round((upCount / beatCount) * 1000) / 10,
+      activePct:
+        knownSpanMs > 0
+          ? Math.round((anyActiveDurationMs / denomMs) * 1000) / 10
+          : 0,
+      nonePct:
+        knownSpanMs > 0
+          ? Math.round((noneDurationMs / denomMs) * 1000) / 10
+          : 0,
+      hasOverlap: trackHasOverlap,
+      members,
       beats,
     })
   }
 
-  // Individual non-probe tags that changed or exist on the node
-  const otherTags = Array.from(allSeenTags)
-    .filter((s) => !PROBE_STATUS_SLUGS.has(s))
-    .sort()
+  // Standalone tags (no dot prefix)
+  for (const slug of standaloneSlugs) {
+    const meta = resolveBeatTag(slug)
+    let activeDurationMs = 0
+    for (let i = 0; i < windowedStates.length; i++) {
+      const pt = windowedStates[i]!
+      const nextTs =
+        i + 1 < windowedStates.length
+          ? windowedStates[i + 1]!.ts
+          : effectiveNowEndMs
+      if (pt.tags.has(slug)) {
+        activeDurationMs += Math.max(0, nextTs - pt.ts)
+      }
+    }
 
-  for (const slug of otherTags) {
     const beats: Array<UptimeBeat> = []
-    let activeCount = 0
     for (let i = 0; i < beatCount; i++) {
       const startMs = Math.round(rangeStartMs + i * slotMs)
       const endMs = Math.round(rangeStartMs + (i + 1) * slotMs)
-      const sampleMs = Math.min(rangeEndMs, startMs + slotMs * 0.5)
-      const active = stateAt(sampleMs).tags.has(slug)
-      if (active) activeCount += 1
+      let active = false
+      if (startMs <= effectiveNowEndMs) {
+        const sampleMs = Math.min(effectiveNowEndMs, startMs + slotMs * 0.5)
+        active = stateAt(sampleMs).tags.has(slug)
+        if (!active) {
+          for (const pt of timelineInWindow) {
+            if (
+              pt.ts >= startMs &&
+              pt.ts <= Math.min(endMs, effectiveNowEndMs) &&
+              pt.tags.has(slug)
+            ) {
+              active = true
+              break
+            }
+          }
+        }
+      }
       beats.push({
-        id: `${slug}-${i}`,
+        id: `tag-${slug}-${i}`,
         startMs,
         endMs,
-        status: active ? 'up' : 'unknown',
         active,
-        label: active ? `${slug} (active)` : `${slug} (absent)`,
+        activeTags: active ? [meta] : [],
+        hasSimultaneous: false,
+        label: active ? `${meta.name} (active)` : `${meta.name} (absent)`,
       })
     }
+
+    const denomMs = Math.max(1, knownSpanMs)
+    const activePct =
+      knownSpanMs > 0
+        ? Math.round((activeDurationMs / denomMs) * 1000) / 10
+        : 0
+
     tagTracks.push({
       id: `tag-${slug}`,
-      title: slug,
+      title: meta.name,
       kind: 'tag',
+      group: null,
       tagSlug: slug,
-      uptimePct: Math.round((activeCount / beatCount) * 1000) / 10,
+      activePct,
+      nonePct: Math.max(0, Math.round((100 - activePct) * 10) / 10),
+      hasOverlap: false,
+      members: [{ ...meta, durationMs: activeDurationMs, activePct }],
       beats,
     })
   }
 
   // --- 2. Numeric & Text Property Tracks ---
   const allKeys = new Set<string>(Object.keys(params.currentCustomFields))
+  for (const k of Object.keys(stateAt(rangeStartMs).fields)) allKeys.add(k)
   for (const e of asc) {
     for (const ch of e.fieldChanges) {
       allKeys.add(ch.key)
@@ -290,22 +621,24 @@ export function buildNodeHistoryVisuals(params: {
     const def = defByKey.get(key)
     const label = def?.label ?? key
 
-    // Collect numeric samples from history changes + current value
-    const numericPoints: Array<NumericPoint> = []
+    // Classify numeric vs text across full history so type doesn't flip across windows
     let sawNonNumeric = false
     let sawNumeric = false
-
     for (const pt of timeline) {
       const val = pt.fields[key]
       if (val === undefined) continue
+      if (typeof val === 'number' && Number.isFinite(val)) sawNumeric = true
+      else sawNonNumeric = true
+    }
+
+    const numericPoints: Array<NumericPoint> = []
+    for (const pt of windowedStates) {
+      const val = pt.fields[key]
       if (typeof val === 'number' && Number.isFinite(val)) {
-        sawNumeric = true
         const last = numericPoints[numericPoints.length - 1]
         if (!last || last.ts !== pt.ts) {
           numericPoints.push({ ts: pt.ts, value: val })
         }
-      } else {
-        sawNonNumeric = true
       }
     }
 
@@ -314,14 +647,14 @@ export function buildNodeHistoryVisuals(params: {
       numericPoints.length > 0
 
     if (isNumericTrack) {
-      // Append current live value at rangeEndMs if different timestamp so chart reaches "now"
-      const curVal = params.currentCustomFields[key]
+      // Carry the active value to the right edge of the window (up to now)
+      const endStateVal = stateAt(effectiveNowEndMs).fields[key]
       if (
-        typeof curVal === 'number' &&
-        Number.isFinite(curVal) &&
-        numericPoints[numericPoints.length - 1]!.ts < rangeEndMs
+        typeof endStateVal === 'number' &&
+        Number.isFinite(endStateVal) &&
+        numericPoints[numericPoints.length - 1]!.ts < effectiveNowEndMs
       ) {
-        numericPoints.push({ ts: rangeEndMs, value: curVal })
+        numericPoints.push({ ts: effectiveNowEndMs, value: endStateVal })
       }
       const values = numericPoints.map((p) => p.value)
       const min = Math.min(...values)
@@ -341,16 +674,19 @@ export function buildNodeHistoryVisuals(params: {
       continue
     }
 
-    // Build contiguous Home Assistant-style horizontal state segments
+    // Build contiguous Home Assistant-style horizontal state segments clipped to [rangeStartMs, rangeEndMs]
     const rawSegments: Array<{
       value: string
       startMs: number
       endMs: number
     }> = []
 
-    for (let i = 0; i < timeline.length; i++) {
-      const pt = timeline[i]!
-      const nextTs = i + 1 < timeline.length ? timeline[i + 1]!.ts : rangeEndMs
+    for (let i = 0; i < windowedStates.length; i++) {
+      const pt = windowedStates[i]!
+      const nextTs =
+        i + 1 < windowedStates.length
+          ? windowedStates[i + 1]!.ts
+          : effectiveNowEndMs
       const endMs = Math.max(pt.ts, nextTs)
       const rawVal = pt.fields[key] ?? null
       const formatted = formatStateValue(rawVal)
@@ -363,8 +699,13 @@ export function buildNodeHistoryVisuals(params: {
       }
     }
 
-    // Skip keys that were always "(unset)"
-    if (rawSegments.every((s) => s.value === '(unset)')) continue
+    // Skip keys that were always "(unset)" in this window
+    if (
+      rawSegments.length === 0 ||
+      rawSegments.every((s) => s.value === '(unset)')
+    ) {
+      continue
+    }
 
     const segments: Array<StateSegment> = rawSegments.map((s) => {
       const durationMs = Math.max(0, s.endMs - s.startMs)

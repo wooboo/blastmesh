@@ -1,4 +1,4 @@
-import { Sparkles } from 'lucide-react'
+import { Search, Sparkles } from 'lucide-react'
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -25,8 +25,10 @@ export interface ImpactEdgeData extends Record<string, unknown> {
   readonly isReverse: boolean
   readonly isHovered: boolean
   readonly isSelected: boolean
+  readonly isPathHighlighted?: boolean
   readonly dimmed: boolean
   readonly eventFilter: 'all' | 'active' | 'planned'
+  readonly onInspect?: (edgeSlugKey: string) => void
 }
 
 export type BlastMeshEdge = Edge<ImpactEdgeData, 'impact'>
@@ -107,8 +109,10 @@ export function ImpactEdge({
     reachesMonitored,
     isHovered,
     isSelected,
+    isPathHighlighted = false,
     dimmed,
     eventFilter,
+    onInspect,
   } = data
 
   const emphasized = isHovered || isSelected
@@ -175,11 +179,13 @@ export function ImpactEdge({
     ? 1
     : dimmed
       ? 0.1
-      : hasDowntime
-        ? 1
-        : tagMixedColor || isDouble || tagAnim
-          ? 0.72
-          : 0.45
+      : isPathHighlighted
+        ? 0.95
+        : hasDowntime
+          ? 1
+          : tagMixedColor || isDouble || tagAnim
+            ? 0.72
+            : 0.45
 
   const dirArrow = isReverse ? '←' : '→'
   const uniqueImpactTypes = Array.from(new Set(dependencies.map((d) => d.type)))
@@ -329,12 +335,16 @@ export function ImpactEdge({
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
-              pointerEvents: 'none',
+              pointerEvents: isSelected ? 'auto' : 'none',
               zIndex: isSelected ? 45 : 40,
             }}
             className="nodrag nopan"
           >
             <div
+              onDoubleClick={(e) => {
+                e.stopPropagation()
+                onInspect?.(data.edgeSlugKey)
+              }}
               className="flex flex-col items-center gap-1 rounded-lg border bg-card/95 px-2.5 py-1.5 text-[10px] font-medium shadow-md backdrop-blur-xs"
               style={{
                 borderColor: hasDowntime
@@ -344,10 +354,10 @@ export function ImpactEdge({
                     : tagMixedColor
                       ? `color-mix(in oklch, ${tagMixedColor} 60%, var(--border))`
                       : 'var(--border)',
-                maxWidth: '260px',
+                maxWidth: '280px',
               }}
             >
-              <div className="flex max-w-full items-center gap-1 text-[10px] font-semibold text-foreground">
+              <div className="flex max-w-full items-center gap-1.5 text-[10px] font-semibold text-foreground">
                 <span className="truncate">{sourceName}</span>
                 <span
                   className="shrink-0 font-bold leading-none"
@@ -357,6 +367,20 @@ export function ImpactEdge({
                   {dirArrow}
                 </span>
                 <span className="truncate">{targetName}</span>
+                {isSelected && onInspect && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onInspect(data.edgeSlugKey)
+                    }}
+                    title="Inspect & edit edge details"
+                    aria-label="Inspect & edit edge details"
+                    className="nodrag nopan ml-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded bg-primary/15 text-primary hover:bg-primary/25"
+                  >
+                    <Search className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-1">
@@ -402,7 +426,7 @@ export function ImpactEdge({
 
               {!isSelected && (
                 <span className="text-[9px] font-normal text-muted-foreground">
-                  Click edge to inspect &amp; edit
+                  Click to pin · Double-click for details
                 </span>
               )}
             </div>

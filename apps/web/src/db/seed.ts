@@ -3,6 +3,20 @@ import { count } from 'drizzle-orm'
 import * as schema from './schema'
 
 export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
+  const isoBootstrap = new Date().toISOString()
+  db.insert(schema.graphs)
+    .values({
+      id: schema.DEFAULT_GRAPH_ID,
+      slug: schema.DEFAULT_GRAPH_SLUG,
+      name: 'Default Graph',
+      description: 'Primary dependency and downtime impact map.',
+      layoutMode: 'dagre-lr',
+      createdAt: isoBootstrap,
+      updatedAt: isoBootstrap,
+    })
+    .onConflictDoNothing()
+    .run()
+
   if (process.env.BLASTMESH_SEED === 'false') return
 
   const existing = db.select({ value: count() }).from(schema.components).get()
@@ -117,7 +131,7 @@ export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
     {
       id: 'tag-n-probe-up',
       scope: 'node',
-      slug: 'probe-up',
+      slug: 'probe.status.up',
       name: 'Probe Up',
       description: 'Managed by @blastmesh/probe when the node health endpoint returns 2xx.',
       color: '#16a34a',
@@ -131,7 +145,7 @@ export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
     {
       id: 'tag-n-probe-degraded',
       scope: 'node',
-      slug: 'probe-degraded',
+      slug: 'probe.status.degraded',
       name: 'Probe Degraded',
       description: 'Managed by @blastmesh/probe when the health endpoint responds slowly.',
       color: '#d97706',
@@ -145,7 +159,7 @@ export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
     {
       id: 'tag-n-probe-down',
       scope: 'node',
-      slug: 'probe-down',
+      slug: 'probe.status.down',
       name: 'Probe Down',
       description: 'Managed by @blastmesh/probe when the health endpoint fails or times out.',
       color: '#ef4444',
@@ -167,7 +181,7 @@ export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
       lineStyle: 'dashed',
       animationType: null,
       computedRuleJson: JSON.stringify({
-        source: { kind: 'node_tag', key: 'probe-down', equals: null },
+        source: { kind: 'node_tag', key: 'probe.status.down', equals: null },
         direction: 'downstream',
         allowedDepTagSlugs: [],
         depTagWeights: {},

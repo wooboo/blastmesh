@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { createFileRoute, useRouter } from '@tanstack/react-router'
+import {
+  createFileRoute,
+  stripSearchParams,
+  useRouter,
+} from '@tanstack/react-router'
 import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { Badge } from '@/components/ui/badge'
@@ -18,9 +22,12 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { groupFieldsByPrefix } from '@/domain/field-groups'
+import { formatMinutesCompact } from '@/domain/tag-schedules'
 import {
+  GRAPH_SEARCH_DEFAULTS,
   TAG_ANIMATION_META,
   TAG_LINE_STYLE_META,
+  graphSearchValidator,
   type ComputedFieldRule,
   type ComputedRuleSourceKind,
   type CustomFieldDef,
@@ -38,6 +45,7 @@ import {
   deleteTagFn,
   getMeshSnapshotFn,
   getSessionInfoFn,
+  updateCustomFieldFn,
   updateTagFn,
 } from '@/server/functions'
 import { canManageTags } from '@/server/rbac'
@@ -54,9 +62,14 @@ const COLOR_SWATCHES = [
 ] as const
 
 export const Route = createFileRoute('/settings')({
-  loader: async () => {
+  validateSearch: graphSearchValidator,
+  search: {
+    middlewares: [stripSearchParams(GRAPH_SEARCH_DEFAULTS)],
+  },
+  loaderDeps: ({ search }) => ({ graph: search.graph }),
+  loader: async ({ deps }) => {
     const [snapshot, session] = await Promise.all([
-      getMeshSnapshotFn(),
+      getMeshSnapshotFn({ data: { graph: deps.graph } }),
       getSessionInfoFn(),
     ])
     return { snapshot, session }
@@ -191,6 +204,7 @@ interface TagFormState {
   readonly sourceKind: ComputedRuleSourceKind
   readonly sourceKey: string
   readonly sourceEquals: string
+  readonly leadTimeMinutes: number
   readonly direction: 'downstream' | 'upstream'
   readonly allowedDepTags: string
   readonly tagWeightsText: string
@@ -218,6 +232,7 @@ function emptyForm(scope: TagScope): TagFormState {
     sourceKind: 'active_outage',
     sourceKey: '',
     sourceEquals: '',
+    leadTimeMinutes: 60,
     direction: 'downstream',
     allowedDepTags: '',
     tagWeightsText: 'async-queue=2',
@@ -252,6 +267,7 @@ function formFromTag(tag: TagItem): TagFormState {
     sourceKind: rule?.source.kind ?? 'active_outage',
     sourceKey: rule?.source.key ?? '',
     sourceEquals: rule?.source.equals ?? '',
+    leadTimeMinutes: rule?.source.leadTimeMinutes ?? 60,
     direction: rule?.direction ?? 'downstream',
     allowedDepTags: rule?.allowedDepTagSlugs.join(', ') ?? '',
     tagWeightsText: weightsStr,
@@ -285,6 +301,7 @@ function SettingsPage() {
     useState<ComputedRuleSourceKind>('active_outage')
   const [cfSourceKey, setCfSourceKey] = useState('')
   const [cfSourceEquals, setCfSourceEquals] = useState('')
+  const [cfLeadTimeMinutes, setCfLeadTimeMinutes] = useState(60)
   const [cfDirection, setCfDirection] = useState<'downstream' | 'upstream'>(
     'downstream',
   )
@@ -364,13 +381,18 @@ function SettingsPage() {
           source: {
             kind: cfSourceKind,
             key:
-              cfSourceKind === 'node_tag' || cfSourceKind === 'custom_field'
+              cfSourceKind === 'node_tag' ||
+              cfSourceKind === 'custom_field' ||
+              cfSourceKind === 'scheduled_tag'
                 ? cfSourceKey.trim() || null
                 : null,
             equals:
               cfSourceKind === 'custom_field'
                 ? cfSourceEquals.trim() || null
                 : null,
+            ...(cfSourceKind === 'scheduled_tag'
+              ? { leadTimeMinutes: Math.max(0, Math.round(cfLeadTimeMinutes)) }
+              : {}),
           },
           direction: cfDirection,
           allowedDepTagSlugs: cfAllowedDepTags
@@ -388,6 +410,7 @@ function SettingsPage() {
 
       await createCustomFieldFn({
         data: {
+          graphId: snapshot.graph.id,
           scope: cfScope,
           key,
           label: cfLabel,
@@ -411,6 +434,26 @@ function SettingsPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to create custom field.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleFieldOnGraph(
+    field: CustomFieldDef,
+    nextShowOnGraph: boolean,
+  ) {
+    setBusy(true)
+    setError(null)
+    try {
+      await updateCustomFieldFn({
+        data: { id: field.id, showOnGraph: nextShowOnGraph },
+      })
+      await router.invalidate()
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to update custom field.',
       )
     } finally {
       setBusy(false)
@@ -464,13 +507,22 @@ function SettingsPage() {
             kind: form.sourceKind,
             key:
               form.sourceKind === 'node_tag' ||
-              form.sourceKind === 'custom_field'
+              form.sourceKind === 'custom_field' ||
+              form.sourceKind === 'scheduled_tag'
                 ? form.sourceKey.trim() || null
                 : null,
             equals:
               form.sourceKind === 'custom_field'
                 ? form.sourceEquals.trim() || null
                 : null,
+            ...(form.sourceKind === 'scheduled_tag'
+              ? {
+                  leadTimeMinutes: Math.max(
+                    0,
+                    Math.round(form.leadTimeMinutes),
+                  ),
+                }
+              : {}),
           },
           direction: form.direction,
           allowedDepTagSlugs: form.allowedDepTags
@@ -507,10 +559,12 @@ function SettingsPage() {
           form.name
             .trim()
             .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/(^-|-$)/g, '')
+            .replace(/[^a-z0-9.]+/g, '-')
+            .replace(/\.{2,}/g, '.')
+            .replace(/(^[.-]+|[.-]+$)/g, '')
         await createTagFn({
           data: {
+            graphId: snapshot.graph.id,
             scope: form.scope,
             slug,
             ...stylePayload,
@@ -598,6 +652,9 @@ function SettingsPage() {
                     </span>
 
                     <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant="outline" className="font-mono text-[10px] text-muted-foreground">
+                        {tag.slug}
+                      </Badge>
                       {tag.color && (
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {tag.color}
@@ -632,6 +689,10 @@ function SettingsPage() {
                       Auto-applied from {tag.computedRule.source.kind}
                       {tag.computedRule.source.key
                         ? ` (${tag.computedRule.source.key})`
+                        : ''}
+                      {tag.computedRule.source.kind === 'scheduled_tag' &&
+                      tag.computedRule.source.leadTimeMinutes
+                        ? ` · ${formatMinutesCompact(tag.computedRule.source.leadTimeMinutes)} before`
                         : ''}{' '}
                       · {tag.computedRule.direction} · dist{' '}
                       {tag.computedRule.minDistance}..
@@ -797,20 +858,27 @@ function SettingsPage() {
                                     Computed
                                   </Badge>
                                 )}
-                                {field.showOnGraph && (
-                                  <Badge
-                                    variant="outline"
-                                    className="text-[10px]"
-                                  >
-                                    On graph
-                                  </Badge>
-                                )}
+                                  {field.showOnGraph && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px]"
+                                    >
+                                      {scope === 'node'
+                                        ? 'On node'
+                                        : 'On edge'}
+                                    </Badge>
+                                  )}
                               </div>
                               {field.computedRule && (
                                 <p className="text-xs text-muted-foreground">
                                   From {field.computedRule.source.kind}
                                   {field.computedRule.source.key
                                     ? ` (${field.computedRule.source.key})`
+                                    : ''}
+                                  {field.computedRule.source.kind ===
+                                    'scheduled_tag' &&
+                                  field.computedRule.source.leadTimeMinutes
+                                    ? ` · ${formatMinutesCompact(field.computedRule.source.leadTimeMinutes)} before`
                                     : ''}{' '}
                                   · {field.computedRule.direction} · max dist{' '}
                                   {field.computedRule.maxDistance}
@@ -827,16 +895,33 @@ function SettingsPage() {
                                 )}
                             </div>
                             {editable && (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
-                                aria-label={`Delete ${field.label}`}
-                                disabled={busy}
-                                onClick={() => handleDeleteField(field)}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                                  <span className="hidden sm:inline">
+                                    {scope === 'node'
+                                      ? 'On node'
+                                      : 'On edge'}
+                                  </span>
+                                  <Switch
+                                    checked={field.showOnGraph}
+                                    disabled={busy}
+                                    onCheckedChange={(checked) =>
+                                      handleToggleFieldOnGraph(field, checked)
+                                    }
+                                    aria-label={`Show ${field.label} on ${scope === 'node' ? 'node' : 'edge'}`}
+                                  />
+                                </label>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
+                                  aria-label={`Delete ${field.label}`}
+                                  disabled={busy}
+                                  onClick={() => handleDeleteField(field)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
                             )}
                           </div>
                         ))}
@@ -933,23 +1018,36 @@ function SettingsPage() {
                     >
                       Custom Field
                     </ToggleGroupItem>
+                    <ToggleGroupItem
+                      value="scheduled_tag"
+                      className={segItemClass}
+                    >
+                      Scheduled Tag
+                    </ToggleGroupItem>
                   </ToggleGroup>
                 </div>
 
                 {(cfSourceKind === 'node_tag' ||
-                  cfSourceKind === 'custom_field') && (
+                  cfSourceKind === 'custom_field' ||
+                  cfSourceKind === 'scheduled_tag') && (
                   <div className="grid gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label className="text-xs">
                         {cfSourceKind === 'node_tag'
                           ? 'Node tag slug'
-                          : 'Field key'}
+                          : cfSourceKind === 'scheduled_tag'
+                            ? 'Scheduled tag slug (empty = any)'
+                            : 'Field key'}
                       </Label>
                       <Input
-                        required
+                        required={cfSourceKind !== 'scheduled_tag'}
                         className="h-8 text-xs"
                         placeholder={
-                          cfSourceKind === 'node_tag' ? 'pci-dss' : 'sla_tier'
+                          cfSourceKind === 'node_tag'
+                            ? 'pci-dss'
+                            : cfSourceKind === 'scheduled_tag'
+                              ? 'maintenance (or empty)'
+                              : 'sla_tier'
                         }
                         value={cfSourceKey}
                         onChange={(e) => setCfSourceKey(e.target.value)}
@@ -964,6 +1062,35 @@ function SettingsPage() {
                           value={cfSourceEquals}
                           onChange={(e) => setCfSourceEquals(e.target.value)}
                         />
+                      </div>
+                    )}
+                    {cfSourceKind === 'scheduled_tag' && (
+                      <div className="space-y-1">
+                        <Label className="text-xs">
+                          Lead time before start (min, 0 = active)
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={43200}
+                          className="h-8 text-xs"
+                          value={cfLeadTimeMinutes}
+                          onChange={(e) =>
+                            setCfLeadTimeMinutes(Number(e.target.value))
+                          }
+                        />
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {[0, 15, 60, 360, 1440].map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setCfLeadTimeMinutes(m)}
+                              className="rounded border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                            >
+                              {m === 0 ? 'Active' : formatMinutesCompact(m)}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1127,9 +1254,18 @@ function SettingsPage() {
             )}
 
             <div className="flex items-center justify-between rounded-lg border p-3">
-              <Label htmlFor="cf-show-graph" className="text-sm font-medium">
-                Show value on graph cards
-              </Label>
+              <div>
+                <Label htmlFor="cf-show-graph" className="text-sm font-medium">
+                  {cfScope === 'node'
+                    ? 'Show on node card'
+                    : 'Show on edge hover box'}
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  {cfScope === 'node'
+                    ? 'Pin this property on graph nodes; uncheck to show only inside node detail tabs.'
+                    : 'Include this property in the edge hover preview box.'}
+                </p>
+              </div>
               <Switch
                 id="cf-show-graph"
                 checked={cfShowOnGraph}
@@ -1201,10 +1337,15 @@ function SettingsPage() {
                   <Label htmlFor="tag-slug">Slug (optional)</Label>
                   <Input
                     id="tag-slug"
-                    placeholder="regulatory"
+                    placeholder="e.g. probe.status.up"
                     value={form.slug}
                     onChange={(e) => setForm({ ...form, slug: e.target.value })}
                   />
+                  <p className="text-[10px] text-muted-foreground">
+                    Use dots to group tags on one timeline bar (e.g.{' '}
+                    <span className="font-mono">probe.status.up</span>,{' '}
+                    <span className="font-mono">probe.status.down</span>).
+                  </p>
                 </div>
               )}
             </div>
@@ -1464,25 +1605,36 @@ function SettingsPage() {
                       >
                         Custom Field
                       </ToggleGroupItem>
+                      <ToggleGroupItem
+                        value="scheduled_tag"
+                        className={segItemClass}
+                      >
+                        Scheduled Tag
+                      </ToggleGroupItem>
                     </ToggleGroup>
                   </div>
 
                   {(form.sourceKind === 'node_tag' ||
-                    form.sourceKind === 'custom_field') && (
+                    form.sourceKind === 'custom_field' ||
+                    form.sourceKind === 'scheduled_tag') && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">
                         <Label className="text-xs">
                           {form.sourceKind === 'node_tag'
                             ? 'Node tag slug'
-                            : 'Field key'}
+                            : form.sourceKind === 'scheduled_tag'
+                              ? 'Scheduled tag slug (empty = any)'
+                              : 'Field key'}
                         </Label>
                         <Input
-                          required
+                          required={form.sourceKind !== 'scheduled_tag'}
                           className="h-8 text-xs"
                           placeholder={
                             form.sourceKind === 'node_tag'
                               ? 'pci-dss'
-                              : 'sla_tier'
+                              : form.sourceKind === 'scheduled_tag'
+                                ? 'maintenance (or empty)'
+                                : 'sla_tier'
                           }
                           value={form.sourceKey}
                           onChange={(e) =>
@@ -1501,6 +1653,40 @@ function SettingsPage() {
                               setForm({ ...form, sourceEquals: e.target.value })
                             }
                           />
+                        </div>
+                      )}
+                      {form.sourceKind === 'scheduled_tag' && (
+                        <div className="space-y-1">
+                          <Label className="text-xs">
+                            Lead time before start (min, 0 = active)
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={43200}
+                            className="h-8 text-xs"
+                            value={form.leadTimeMinutes}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                leadTimeMinutes: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {[0, 15, 60, 360, 1440].map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() =>
+                                  setForm({ ...form, leadTimeMinutes: m })
+                                }
+                                className="rounded border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                              >
+                                {m === 0 ? 'Active' : formatMinutesCompact(m)}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>

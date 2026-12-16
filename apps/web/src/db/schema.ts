@@ -1,15 +1,37 @@
 import {
   index,
   integer,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
 
+export const DEFAULT_GRAPH_ID = 'graph-default'
+export const DEFAULT_GRAPH_SLUG = 'default'
+
+export const graphs = sqliteTable('graphs', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  layoutMode: text('layout_mode', {
+    enum: ['dagre-lr', 'dagre-tb', 'radial', 'grid', 'focus'],
+  })
+    .notNull()
+    .default('dagre-lr'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+})
+
 export const tags = sqliteTable(
   'tags',
   {
     id: text('id').primaryKey(),
+    graphId: text('graph_id')
+      .notNull()
+      .default(DEFAULT_GRAPH_ID)
+      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: text('scope', { enum: ['node', 'dependency'] }).notNull(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
@@ -27,7 +49,11 @@ export const tags = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('tags_scope_slug_idx').on(table.scope, table.slug),
+    uniqueIndex('tags_graph_scope_slug_idx').on(
+      table.graphId,
+      table.scope,
+      table.slug,
+    ),
   ],
 )
 
@@ -35,6 +61,10 @@ export const customFields = sqliteTable(
   'custom_fields',
   {
     id: text('id').primaryKey(),
+    graphId: text('graph_id')
+      .notNull()
+      .default(DEFAULT_GRAPH_ID)
+      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: text('scope', { enum: ['node', 'dependency'] }).notNull(),
     key: text('key').notNull(),
     label: text('label').notNull(),
@@ -52,22 +82,38 @@ export const customFields = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('custom_fields_scope_key_idx').on(table.scope, table.key),
+    uniqueIndex('custom_fields_graph_scope_key_idx').on(
+      table.graphId,
+      table.scope,
+      table.key,
+    ),
   ],
 )
 
-export const components = sqliteTable('components', {
-  id: text('id').primaryKey(),
-  slug: text('slug').notNull().unique(),
-  name: text('name').notNull(),
-  team: text('team').notNull(),
-  ownerGroup: text('owner_group'),
-  description: text('description').notNull(),
-  tier: integer('tier').notNull().default(1),
-  customFieldsJson: text('custom_fields_json').notNull().default('{}'),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull(),
-})
+export const components = sqliteTable(
+  'components',
+  {
+    id: text('id').primaryKey(),
+    graphId: text('graph_id')
+      .notNull()
+      .default(DEFAULT_GRAPH_ID)
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    team: text('team').notNull(),
+    ownerGroup: text('owner_group'),
+    description: text('description').notNull(),
+    tier: integer('tier').notNull().default(1),
+    customFieldsJson: text('custom_fields_json').notNull().default('{}'),
+    posX: real('pos_x'),
+    posY: real('pos_y'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('components_graph_slug_idx').on(table.graphId, table.slug),
+  ],
+)
 
 export const componentTags = sqliteTable(
   'component_tags',
@@ -88,21 +134,29 @@ export const componentTags = sqliteTable(
   ],
 )
 
-export const dependencies = sqliteTable('dependencies', {
-  id: text('id').primaryKey(),
-  sourceId: text('source_id')
-    .notNull()
-    .references(() => components.id, { onDelete: 'cascade' }),
-  targetId: text('target_id')
-    .notNull()
-    .references(() => components.id, { onDelete: 'cascade' }),
-  type: text('type', {
-    enum: ['hard', 'degraded', 'async', 'deployment'],
-  }).notNull(),
-  impactDescription: text('impact_description').notNull(),
-  customFieldsJson: text('custom_fields_json').notNull().default('{}'),
-  createdAt: text('created_at').notNull(),
-})
+export const dependencies = sqliteTable(
+  'dependencies',
+  {
+    id: text('id').primaryKey(),
+    graphId: text('graph_id')
+      .notNull()
+      .default(DEFAULT_GRAPH_ID)
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    targetId: text('target_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    type: text('type', {
+      enum: ['hard', 'degraded', 'async', 'deployment'],
+    }).notNull(),
+    impactDescription: text('impact_description').notNull(),
+    customFieldsJson: text('custom_fields_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('dependencies_graph_idx').on(table.graphId)],
+)
 
 export const dependencyTags = sqliteTable(
   'dependency_tags',
@@ -189,5 +243,34 @@ export const componentHistory = sqliteTable(
       table.componentId,
       table.createdAt,
     ),
+  ],
+)
+
+export const tagSchedules = sqliteTable(
+  'tag_schedules',
+  {
+    id: text('id').primaryKey(),
+    componentId: text('component_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    tagId: text('tag_id')
+      .notNull()
+      .references(() => tags.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    startsAt: text('starts_at').notNull(),
+    endsAt: text('ends_at').notNull(),
+    externalRef: text('external_ref'),
+    cancelledAt: text('cancelled_at'),
+    createdBy: text('created_by').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('tag_schedules_comp_starts_idx').on(
+      table.componentId,
+      table.startsAt,
+    ),
+    index('tag_schedules_window_idx').on(table.startsAt, table.endsAt),
   ],
 )

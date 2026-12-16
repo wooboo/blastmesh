@@ -21,6 +21,7 @@ import { Route as ApiAuthLogoutRouteImport } from './routes/api.auth.logout'
 import { Route as ApiGraphExportRouteImport } from './routes/api.graph.export'
 import { Route as ApiV1EdgesRouteImport } from './routes/api.v1.edges'
 import { Route as ApiV1NodesRouteImport } from './routes/api.v1.nodes'
+import { Route as ApiV1StreamRouteImport } from './routes/api.v1.stream'
 import { Route as ApiV1EdgesIdRouteImport } from './routes/api.v1.edges.$id'
 import { Route as ApiV1GraphImportRouteImport } from './routes/api.v1.graph.import'
 import { Route as ApiV1NodesSlugRouteImport } from './routes/api.v1.nodes.$slug'
@@ -87,6 +88,11 @@ const ApiV1NodesRoute = ApiV1NodesRouteImport.update({
   path: '/api/v1/nodes',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
+  id: '/api/v1/stream',
+  path: '/api/v1/stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1EdgesIdRoute = ApiV1EdgesIdRouteImport.update({
   id: '/$id',
   path: '/$id',
@@ -127,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/api/graph/export': typeof ApiGraphExportRoute
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
+  '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
@@ -146,6 +153,7 @@ export interface FileRoutesByTo {
   '/api/graph/export': typeof ApiGraphExportRoute
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
+  '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
@@ -166,6 +174,7 @@ export interface FileRoutesById {
   '/api/graph/export': typeof ApiGraphExportRoute
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
+  '/api/v1/stream': typeof ApiV1StreamRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
@@ -187,6 +196,7 @@ export interface FileRouteTypes {
     | '/api/graph/export'
     | '/api/v1/edges'
     | '/api/v1/nodes'
+    | '/api/v1/stream'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
@@ -206,6 +216,7 @@ export interface FileRouteTypes {
     | '/api/graph/export'
     | '/api/v1/edges'
     | '/api/v1/nodes'
+    | '/api/v1/stream'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
@@ -225,6 +236,7 @@ export interface FileRouteTypes {
     | '/api/graph/export'
     | '/api/v1/edges'
     | '/api/v1/nodes'
+    | '/api/v1/stream'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
@@ -245,6 +257,7 @@ export interface RootRouteChildren {
   ApiGraphExportRoute: typeof ApiGraphExportRoute
   ApiV1EdgesRoute: typeof ApiV1EdgesRouteWithChildren
   ApiV1NodesRoute: typeof ApiV1NodesRouteWithChildren
+  ApiV1StreamRoute: typeof ApiV1StreamRoute
   ApiV1GraphImportRoute: typeof ApiV1GraphImportRoute
 }
 
@@ -332,6 +345,13 @@ declare module '@tanstack/react-router' {
       path: '/api/v1/nodes'
       fullPath: '/api/v1/nodes'
       preLoaderRoute: typeof ApiV1NodesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/stream': {
+      id: '/api/v1/stream'
+      path: '/api/v1/stream'
+      fullPath: '/api/v1/stream'
+      preLoaderRoute: typeof ApiV1StreamRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/edges/$id': {
@@ -423,6 +443,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiGraphExportRoute: ApiGraphExportRoute,
   ApiV1EdgesRoute: ApiV1EdgesRouteWithChildren,
   ApiV1NodesRoute: ApiV1NodesRouteWithChildren,
+  ApiV1StreamRoute: ApiV1StreamRoute,
   ApiV1GraphImportRoute: ApiV1GraphImportRoute,
 }
 export const routeTree = rootRouteImport

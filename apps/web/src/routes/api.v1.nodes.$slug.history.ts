@@ -12,10 +12,15 @@ export const Route = createFileRoute('/api/v1/nodes/$slug/history')({
         const limit = Number.isFinite(rawLimit)
           ? Math.max(1, Math.min(500, Math.round(rawLimit)))
           : 100
+        const graphSlug = url.searchParams.get('graph') ?? undefined
         return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            const history = yield* svc.listNodeHistoryBySlug(params.slug, limit)
+            const history = yield* svc.listNodeHistoryBySlug(
+              params.slug,
+              limit,
+              graphSlug,
+            )
             return { slug: params.slug, history }
           }),
         )

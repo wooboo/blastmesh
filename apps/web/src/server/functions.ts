@@ -7,20 +7,28 @@ import {
   CreateCustomFieldInputSchema,
   CreateDependencyInputSchema,
   CreateEventInputSchema,
+  CreateGraphInputSchema,
   CreateTagInputSchema,
+  CreateTagScheduleInputSchema,
   DeleteCustomFieldInputSchema,
   DeleteDependencyInputSchema,
+  DeleteGraphInputSchema,
   DeleteTagInputSchema,
+  DeleteTagScheduleInputSchema,
   GetComponentHistoryInputSchema,
   ImportGraphInputSchema,
+  SaveComponentPositionsInputSchema,
   SetComponentCustomFieldsInputSchema,
   SetComponentTagsInputSchema,
   SetDependencyCustomFieldsInputSchema,
   SetDependencyTagsInputSchema,
   ToggleSubscriptionInputSchema,
+  UpdateCustomFieldInputSchema,
   UpdateDependencyInputSchema,
   UpdateEventStatusInputSchema,
+  UpdateGraphInputSchema,
   UpdateTagInputSchema,
+  UpdateTagScheduleInputSchema,
   type SessionUser,
 } from '@/domain/schema'
 import { getAuthConfig, resolveSessionFromHeaders } from './auth'
@@ -76,17 +84,82 @@ export const getSessionInfoFn = createServerFn({ method: 'GET' }).handler(
   },
 )
 
-export const getMeshSnapshotFn = createServerFn({ method: 'GET' }).handler(
-  async (): Promise<MeshSnapshot> => {
-    const user = getCurrentUser()
+export const listGraphsFn = createServerFn({ method: 'GET' }).handler(
+  async () => {
     return runService(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
-        return yield* svc.getMeshSnapshot(user)
+        return yield* svc.listGraphs()
       }),
     )
   },
 )
+
+export const createGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateGraphInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createGraph(user, data)
+      }),
+    )
+  })
+
+export const updateGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateGraphInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateGraph(user, data)
+      }),
+    )
+  })
+
+export const deleteGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteGraphInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteGraph(user, data.id)
+      }),
+    )
+  })
+
+export const saveComponentPositionsFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SaveComponentPositionsInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.saveComponentPositions(user, data)
+      }),
+    )
+  })
+
+const GraphSlugQuerySchema = Schema.optional(
+  Schema.Struct({
+    graph: Schema.optional(Schema.String),
+  }),
+)
+
+export const getMeshSnapshotFn = createServerFn({ method: 'GET' })
+  .validator(Schema.toStandardSchemaV1(GraphSlugQuerySchema))
+  .handler(async ({ data }): Promise<MeshSnapshot> => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.getMeshSnapshot(user, data?.graph)
+      }),
+    )
+  })
 
 export const createTagFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(CreateTagInputSchema))
@@ -132,6 +205,18 @@ export const createCustomFieldFn = createServerFn({ method: 'POST' })
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         return yield* svc.createCustomField(user, data)
+      }),
+    )
+  })
+
+export const updateCustomFieldFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateCustomFieldInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateCustomField(user, data)
       }),
     )
   })
@@ -268,6 +353,42 @@ export const updateEventStatusFn = createServerFn({ method: 'POST' })
     )
   })
 
+export const createTagScheduleFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(CreateTagScheduleInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createTagSchedule(user, data)
+      }),
+    )
+  })
+
+export const updateTagScheduleFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(UpdateTagScheduleInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.updateTagSchedule(user, data)
+      }),
+    )
+  })
+
+export const deleteTagScheduleFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteTagScheduleInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteTagSchedule(user, data.id)
+      }),
+    )
+  })
+
 export const toggleSubscriptionFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(ToggleSubscriptionInputSchema))
   .handler(async ({ data }) => {
@@ -280,16 +401,19 @@ export const toggleSubscriptionFn = createServerFn({ method: 'POST' })
     )
   })
 
-export const exportGraphFn = createServerFn({ method: 'GET' }).handler(
-  async () => {
+export const exportGraphFn = createServerFn({ method: 'GET' })
+  .validator(Schema.toStandardSchemaV1(GraphSlugQuerySchema))
+  .handler(async ({ data }) => {
     return runService(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
-        return yield* svc.exportGraph({ includeEvents: true })
+        return yield* svc.exportGraph({
+          includeEvents: true,
+          graphSlug: data?.graph,
+        })
       }),
     )
-  },
-)
+  })
 
 export const importGraphFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(ImportGraphInputSchema))

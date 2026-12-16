@@ -8,13 +8,16 @@ import { BlastMeshService } from '@/server/service'
 export const Route = createFileRoute('/api/v1/nodes/$slug')({
   server: {
     handlers: {
-      GET: async ({ params }) =>
-        runApiEffect(
+      GET: async ({ request, params }) => {
+        const graphSlug =
+          new URL(request.url).searchParams.get('graph') ?? undefined
+        return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            return yield* svc.getNodeForApi(params.slug)
+            return yield* svc.getNodeForApi(params.slug, graphSlug)
           }),
-        ),
+        )
+      },
 
       PATCH: async ({ request, params }) => {
         const user = resolveSessionFromHeaders(request.headers)
@@ -57,12 +60,15 @@ export const Route = createFileRoute('/api/v1/nodes/$slug')({
           )
         }
 
+        const graphSlug =
+          new URL(request.url).searchParams.get('graph') ?? undefined
         return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
             return yield* svc.patchNodeMeta(user, {
               ...body,
               slug: params.slug,
+              graphSlug,
             })
           }),
         )

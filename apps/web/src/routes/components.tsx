@@ -1,6 +1,12 @@
-import { useState } from 'react'
-import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
-import { ArrowRight, Link2, Plus, Star } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Link,
+  createFileRoute,
+  stripSearchParams,
+  useRouter,
+} from '@tanstack/react-router'
+import { ArrowRight, Link2, Plus, RotateCcw, Search, Star } from 'lucide-react'
+import { MultiSelectFilter } from '@/components/MultiSelectFilter'
 import { SEVERITY_STYLES } from '@/components/mesh/status-styles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,8 +28,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
+  COMPONENTS_SEARCH_DEFAULTS,
   DEPENDENCY_TYPE_META,
+  componentsSearchValidator,
+  parseMultiFilter,
+  type ComponentsSearch,
+  type ComponentsStatusFilter,
   type DependencyType,
   type TagItem,
 } from '@/domain/schema'
@@ -37,9 +49,14 @@ import {
 import { canCreateComponent } from '@/server/rbac'
 
 export const Route = createFileRoute('/components')({
-  loader: async () => {
+  validateSearch: componentsSearchValidator,
+  search: {
+    middlewares: [stripSearchParams(COMPONENTS_SEARCH_DEFAULTS)],
+  },
+  loaderDeps: ({ search }) => ({ graph: search.graph }),
+  loader: async ({ deps }) => {
     const [snapshot, session] = await Promise.all([
-      getMeshSnapshotFn(),
+      getMeshSnapshotFn({ data: { graph: deps.graph } }),
       getSessionInfoFn(),
     ])
     return { snapshot, session }
@@ -109,16 +126,165 @@ function TagMultiSelect({
 
 function ComponentsPage() {
   const { snapshot, session } = Route.useLoaderData()
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
   const router = useRouter()
   const canCreate = canCreateComponent(session.user)
 
-  const nodeTags = snapshot.tags.filter(
-    (t) => t.scope === 'node' && t.computedRule === null,
+  const [queryDraft, setQueryDraft] = useState(search.q)
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    setQueryDraft(search.q)
+  }, [search.q])
+
+  function updateSearch(patch: Partial<ComponentsSearch>, replace = false) {
+    void navigate({
+      search: (prev) => ({ ...prev, ...patch }),
+      replace,
+    })
+  }
+
+  function handleQueryChange(next: string) {
+    setQueryDraft(next)
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    debounceRef.current = setTimeout(() => {
+      updateSearch({ q: next }, true)
+    }, 200)
+  }
+
+  function resetFilters() {
+    updateSearch({
+      q: '',
+      team: 'all',
+      nodeTag: 'all',
+      status: 'all',
+    })
+  }
+
+  const allNodeTags = useMemo(
+    () => snapshot.tags.filter((t) => t.scope === 'node'),
+    [snapshot.tags],
   )
-  const depTags = snapshot.tags.filter(
-    (t) => t.scope === 'dependency' && t.computedRule === null,
+  const nodeTags = useMemo(
+    () => allNodeTags.filter((t) => t.computedRule === null),
+    [allNodeTags],
   )
-  const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
+  const depTags = useMemo(
+    () =>
+      snapshot.tags.filter(
+        (t) => t.scope === 'dependency' && t.computedRule === null,
+      ),
+    [snapshot.tags],
+  )
+  const tagById = useMemo(
+    () => new Map(snapshot.tags.map((t) => [t.id, t])),
+    [snapshot.tags],
+  )
+  const teams = useMemo(
+    () =>
+      Array.from(new Set(snapshot.components.map((c) => c.team))).sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [snapshot.components],
+  )
+
+  const selectedTeamSet = useMemo(
+    () => new Set(parseMultiFilter(search.team)),
+    [search.team],
+  )
+
+  const selectedNodeTagIdSet = useMemo(() => {
+    const slugs = new Set(parseMultiFilter(search.nodeTag))
+    if (slugs.size === 0) return new Set<string>()
+    return new Set(
+      allNodeTags.filter((t) => slugs.has(t.slug)).map((t) => t.id),
+    )
+  }, [allNodeTags, search.nodeTag])
+
+  const teamOptions = useMemo(
+    () => teams.map((t) => ({ value: t, label: t })),
+    [teams],
+  )
+
+  const nodeTagOptions = useMemo(
+    () =>
+      allNodeTags.map((tag) => ({
+        value: tag.slug,
+        label: tag.name,
+        color: tag.color,
+      })),
+    [allNodeTags],
+  )
+
+  const filteredComponents = useMemo(() => {
+    const q = search.q.trim().toLowerCase()
+    return snapshot.components
+      .filter((comp) => {
+        if (selectedTeamSet.size > 0 && !selectedTeamSet.has(comp.team)) {
+          return false
+        }
+
+        const activeSchedTagIds =
+          snapshot.tagScheduleEval.activeTagIdsByComponent[comp.id] ?? []
+        const computedTagIds =
+          snapshot.computedTags.nodeTagIdsByComponent[comp.id] ?? []
+        const effectiveTagIds = [
+          ...comp.tagIds,
+          ...activeSchedTagIds,
+          ...computedTagIds,
+        ]
+
+        if (
+          selectedNodeTagIdSet.size > 0 &&
+          !effectiveTagIds.some((id) => selectedNodeTagIdSet.has(id))
+        ) {
+          return false
+        }
+
+        const impact = snapshot.propagation.components[comp.id]
+        const hasAlertComputedField = Object.values(
+          snapshot.computedFields[comp.id] ?? {},
+        ).some((t) => t.isAlert)
+        const hasAlertComputedTag = (
+          snapshot.computedTags.nodeTracesByComponent[comp.id] ?? []
+        ).some((t) => t.isAlert)
+        const isImpacted =
+          Boolean(impact?.hasActiveOutageImpact) ||
+          Boolean(impact?.hasPlannedDowntimeImpact) ||
+          activeSchedTagIds.length > 0 ||
+          hasAlertComputedField ||
+          hasAlertComputedTag
+
+        if (search.status === 'impacted' && !isImpacted) return false
+        if (search.status === 'watched' && !impact?.isMonitored) return false
+
+        if (q) {
+          const fieldText = Object.entries(comp.customFields)
+            .map(([k, v]) => `${k} ${String(v)}`)
+            .join(' ')
+            .toLowerCase()
+          const matchesText =
+            comp.name.toLowerCase().includes(q) ||
+            comp.slug.toLowerCase().includes(q) ||
+            comp.team.toLowerCase().includes(q) ||
+            comp.description.toLowerCase().includes(q) ||
+            fieldText.includes(q)
+          if (!matchesText) return false
+        }
+        return true
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [snapshot, search, selectedTeamSet, selectedNodeTagIdSet])
+
+  const hasActiveFilters =
+    search.q.trim() !== '' ||
+    selectedTeamSet.size > 0 ||
+    selectedNodeTagIdSet.size > 0 ||
+    search.status !== 'all'
+
+  const segmentedItemClass =
+    'px-2.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground'
 
   const [compDialogOpen, setCompDialogOpen] = useState(false)
   const [depDialogOpen, setDepDialogOpen] = useState(false)
@@ -160,6 +326,7 @@ function ComponentsPage() {
           .replace(/(^-|-$)/g, '')
       await createComponentFn({
         data: {
+          graphId: snapshot.graph.id,
           name,
           slug: normalizedSlug,
           team,
@@ -222,8 +389,10 @@ function ComponentsPage() {
             System Components
           </h1>
           <p className="text-sm text-muted-foreground">
-            {snapshot.components.length} components ·{' '}
-            {snapshot.dependencies.length} dependencies
+            {hasActiveFilters
+              ? `Showing ${filteredComponents.length} of ${snapshot.components.length} components`
+              : `${snapshot.components.length} components`}{' '}
+            · {snapshot.dependencies.length} dependencies
           </p>
         </div>
 
@@ -430,8 +599,88 @@ function ComponentsPage() {
         </div>
       )}
 
+      {/* Filter bar */}
+      <div className="flex flex-col gap-2.5 rounded-lg border bg-card/60 p-3 md:flex-row md:flex-wrap md:items-center">
+        <div className="relative flex-1 md:max-w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={queryDraft}
+            onChange={(e) => handleQueryChange(e.target.value)}
+            placeholder="Search name, team, fields..."
+            className="h-9 pl-8"
+            aria-label="Search components"
+          />
+        </div>
+
+        <MultiSelectFilter
+          options={teamOptions}
+          value={search.team}
+          onChange={(value) => updateSearch({ team: value })}
+          allLabel="All teams"
+          pluralNoun="teams"
+          ariaLabel="Filter by teams"
+          className="h-9 w-full md:w-44"
+        />
+
+        <MultiSelectFilter
+          options={nodeTagOptions}
+          value={search.nodeTag}
+          onChange={(value) => updateSearch({ nodeTag: value })}
+          allLabel="All node tags"
+          pluralNoun="tags"
+          ariaLabel="Filter by node tags"
+          className="h-9 w-full md:w-44"
+        />
+
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          value={search.status}
+          onValueChange={(v) => {
+            if (v) updateSearch({ status: v as ComponentsStatusFilter })
+          }}
+          className="justify-start"
+          aria-label="Status filter"
+        >
+          <ToggleGroupItem value="all" className={segmentedItemClass}>
+            All
+          </ToggleGroupItem>
+          <ToggleGroupItem value="impacted" className={segmentedItemClass}>
+            Impacted
+          </ToggleGroupItem>
+          <ToggleGroupItem value="watched" className={segmentedItemClass}>
+            Watched
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        {hasActiveFilters && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-9 gap-1.5 text-xs"
+            onClick={resetFilters}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </Button>
+        )}
+      </div>
+
+      {filteredComponents.length === 0 ? (
+        <Card>
+          <CardContent className="space-y-2 py-10 text-center text-sm text-muted-foreground">
+            <p>No components match the current filters.</p>
+            {hasActiveFilters && (
+              <Button size="sm" variant="outline" onClick={resetFilters}>
+                Reset filters
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-        {snapshot.components.map((comp) => {
+        {filteredComponents.map((comp) => {
           const impact = snapshot.propagation.components[comp.id]
           const sevStyle =
             SEVERITY_STYLES[impact?.effectiveSeverity ?? 'operational']
@@ -441,10 +690,12 @@ function ComponentsPage() {
           const downCount = snapshot.dependencies.filter(
             (d) => d.sourceId === comp.id,
           ).length
+          const activeSchedTagIds =
+            snapshot.tagScheduleEval.activeTagIdsByComponent[comp.id] ?? []
           const computedTagIds =
             snapshot.computedTags.nodeTagIdsByComponent[comp.id] ?? []
           const effectiveTagIds = Array.from(
-            new Set([...comp.tagIds, ...computedTagIds]),
+            new Set([...comp.tagIds, ...activeSchedTagIds, ...computedTagIds]),
           )
           const appliedNodeTags = effectiveTagIds
             .map((id) => tagById.get(id))
@@ -511,7 +762,12 @@ function ComponentsPage() {
                   </span>
                   <Link
                     to="/"
-                    search={{ selected: comp.slug }}
+                    search={{
+                      ...(snapshot.graph.slug !== 'default'
+                        ? { graph: snapshot.graph.slug }
+                        : {}),
+                      selected: comp.slug,
+                    }}
                     className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"
                   >
                     Inspect
@@ -523,6 +779,7 @@ function ComponentsPage() {
           )
         })}
       </div>
+      )}
     </div>
   )
 }

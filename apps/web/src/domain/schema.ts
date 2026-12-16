@@ -3,6 +3,62 @@ import { Schema } from 'effect'
 export const RoleSchema = Schema.Literals(['admin', 'component_owner', 'user'])
 export type Role = typeof RoleSchema.Type
 
+export const GraphLayoutModeSchema = Schema.Literals([
+  'dagre-lr',
+  'dagre-tb',
+  'radial',
+  'grid',
+  'focus',
+])
+export type GraphLayoutMode = typeof GraphLayoutModeSchema.Type
+
+export const GraphSchema = Schema.Struct({
+  id: Schema.String,
+  slug: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  layoutMode: GraphLayoutModeSchema,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+})
+export type GraphItem = typeof GraphSchema.Type
+
+export const CreateGraphInputSchema = Schema.Struct({
+  name: Schema.String,
+  slug: Schema.String,
+  description: Schema.String,
+})
+export type CreateGraphInput = typeof CreateGraphInputSchema.Type
+
+export const UpdateGraphInputSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  layoutMode: Schema.optional(GraphLayoutModeSchema),
+})
+export type UpdateGraphInput = typeof UpdateGraphInputSchema.Type
+
+export const DeleteGraphInputSchema = Schema.Struct({
+  id: Schema.String,
+})
+export type DeleteGraphInput = typeof DeleteGraphInputSchema.Type
+
+export const ComponentPositionEntrySchema = Schema.Struct({
+  componentId: Schema.String,
+  x: Schema.Number,
+  y: Schema.Number,
+})
+export type ComponentPositionEntry = typeof ComponentPositionEntrySchema.Type
+
+export const SaveComponentPositionsInputSchema = Schema.Struct({
+  graphId: Schema.optional(Schema.String),
+  layoutMode: Schema.optional(GraphLayoutModeSchema),
+  clearAll: Schema.optional(Schema.Boolean),
+  positions: Schema.Array(ComponentPositionEntrySchema),
+})
+export type SaveComponentPositionsInput =
+  typeof SaveComponentPositionsInputSchema.Type
+
 export const TagScopeSchema = Schema.Literals(['node', 'dependency'])
 export type TagScope = typeof TagScopeSchema.Type
 
@@ -39,6 +95,7 @@ export const ComputedRuleSourceKindSchema = Schema.Literals([
   'planned_downtime',
   'node_tag',
   'custom_field',
+  'scheduled_tag',
 ])
 export type ComputedRuleSourceKind = typeof ComputedRuleSourceKindSchema.Type
 
@@ -46,6 +103,11 @@ export const ComputedRuleSourceSchema = Schema.Struct({
   kind: ComputedRuleSourceKindSchema,
   key: Schema.NullOr(Schema.String),
   equals: Schema.NullOr(Schema.String),
+  /**
+   * For `scheduled_tag`: trigger when the scheduled tag starts within this many
+   * minutes before `startsAt` (0 or null = while the schedule is currently active).
+   */
+  leadTimeMinutes: Schema.optional(Schema.NullOr(Schema.Number)),
 })
 export type ComputedRuleSource = typeof ComputedRuleSourceSchema.Type
 
@@ -154,6 +216,7 @@ export type ImpactSeverity = typeof ImpactSeveritySchema.Type
 
 export const ComponentSchema = Schema.Struct({
   id: Schema.String,
+  graphId: Schema.optional(Schema.String),
   slug: Schema.String,
   name: Schema.String,
   team: Schema.String,
@@ -162,6 +225,8 @@ export const ComponentSchema = Schema.Struct({
   tier: Schema.Number,
   tagIds: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,
+  posX: Schema.optional(Schema.NullOr(Schema.Number)),
+  posY: Schema.optional(Schema.NullOr(Schema.Number)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 })
@@ -195,6 +260,30 @@ export const DowntimeEventSchema = Schema.Struct({
 })
 export type DowntimeEventItem = typeof DowntimeEventSchema.Type
 
+export const TagSchedulePhaseSchema = Schema.Literals([
+  'upcoming',
+  'active',
+  'completed',
+  'cancelled',
+])
+export type TagSchedulePhase = typeof TagSchedulePhaseSchema.Type
+
+export const TagScheduleSchema = Schema.Struct({
+  id: Schema.String,
+  componentId: Schema.String,
+  tagId: Schema.String,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.String,
+  externalRef: Schema.NullOr(Schema.String),
+  cancelledAt: Schema.NullOr(Schema.String),
+  createdBy: Schema.String,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+})
+export type TagScheduleItem = typeof TagScheduleSchema.Type
+
 export const SubscriptionSchema = Schema.Struct({
   id: Schema.String,
   userSub: Schema.String,
@@ -218,6 +307,7 @@ export type SessionUser = typeof SessionUserSchema.Type
 // --- Mutation input schemas ---
 
 export const CreateTagInputSchema = Schema.Struct({
+  graphId: Schema.optional(Schema.String),
   scope: TagScopeSchema,
   name: Schema.String,
   slug: Schema.String,
@@ -260,6 +350,7 @@ export const SetDependencyTagsInputSchema = Schema.Struct({
 export type SetDependencyTagsInput = typeof SetDependencyTagsInputSchema.Type
 
 export const CreateCustomFieldInputSchema = Schema.Struct({
+  graphId: Schema.optional(Schema.String),
   scope: TagScopeSchema,
   key: Schema.String,
   label: Schema.String,
@@ -269,6 +360,14 @@ export const CreateCustomFieldInputSchema = Schema.Struct({
   computedRule: Schema.NullOr(ComputedFieldRuleSchema),
 })
 export type CreateCustomFieldInput = typeof CreateCustomFieldInputSchema.Type
+
+export const UpdateCustomFieldInputSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.optional(Schema.String),
+  showOnGraph: Schema.optional(Schema.Boolean),
+  computedRule: Schema.optional(Schema.NullOr(ComputedFieldRuleSchema)),
+})
+export type UpdateCustomFieldInput = typeof UpdateCustomFieldInputSchema.Type
 
 export const DeleteCustomFieldInputSchema = Schema.Struct({
   id: Schema.String,
@@ -290,6 +389,7 @@ export type SetDependencyCustomFieldsInput =
   typeof SetDependencyCustomFieldsInputSchema.Type
 
 export const CreateComponentInputSchema = Schema.Struct({
+  graphId: Schema.optional(Schema.String),
   name: Schema.String,
   slug: Schema.String,
   team: Schema.String,
@@ -341,6 +441,34 @@ export const UpdateEventStatusInputSchema = Schema.Struct({
   status: EventStatusSchema,
 })
 export type UpdateEventStatusInput = typeof UpdateEventStatusInputSchema.Type
+
+export const CreateTagScheduleInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  tagId: Schema.String,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.String,
+  externalRef: Schema.NullOr(Schema.String),
+})
+export type CreateTagScheduleInput = typeof CreateTagScheduleInputSchema.Type
+
+export const UpdateTagScheduleInputSchema = Schema.Struct({
+  id: Schema.String,
+  tagId: Schema.String,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.String,
+  externalRef: Schema.NullOr(Schema.String),
+  cancelledAt: Schema.optional(Schema.NullOr(Schema.String)),
+})
+export type UpdateTagScheduleInput = typeof UpdateTagScheduleInputSchema.Type
+
+export const DeleteTagScheduleInputSchema = Schema.Struct({
+  id: Schema.String,
+})
+export type DeleteTagScheduleInput = typeof DeleteTagScheduleInputSchema.Type
 
 export const ToggleSubscriptionInputSchema = Schema.Struct({
   componentId: Schema.String,
@@ -411,6 +539,18 @@ export const GraphExportEventSchema = Schema.Struct({
 })
 export type GraphExportEvent = typeof GraphExportEventSchema.Type
 
+export const GraphExportTagScheduleSchema = Schema.Struct({
+  component: Schema.String,
+  tag: Schema.String,
+  title: Schema.String,
+  description: Schema.String,
+  startsAt: Schema.String,
+  endsAt: Schema.String,
+  externalRef: Schema.NullOr(Schema.String),
+  cancelledAt: Schema.optional(Schema.NullOr(Schema.String)),
+})
+export type GraphExportTagSchedule = typeof GraphExportTagScheduleSchema.Type
+
 export const GraphExportV1Schema = Schema.Struct({
   version: Schema.Literal(1),
   exportedAt: Schema.String,
@@ -419,10 +559,12 @@ export const GraphExportV1Schema = Schema.Struct({
   components: Schema.Array(GraphExportComponentSchema),
   dependencies: Schema.Array(GraphExportDependencySchema),
   events: Schema.NullOr(Schema.Array(GraphExportEventSchema)),
+  tagSchedules: Schema.optional(Schema.Array(GraphExportTagScheduleSchema)),
 })
 export type GraphExportV1 = typeof GraphExportV1Schema.Type
 
 export const ImportGraphInputSchema = Schema.Struct({
+  graphId: Schema.optional(Schema.String),
   json: Schema.String,
 })
 export type ImportGraphInput = typeof ImportGraphInputSchema.Type
@@ -572,6 +714,7 @@ export const MeshEventFilterSchema = Schema.Literals([
 export type MeshEventFilter = typeof MeshEventFilterSchema.Type
 
 export const MESH_SEARCH_DEFAULTS = {
+  graph: 'default',
   q: '',
   team: 'all',
   mode: 'all' as MeshMode,
@@ -584,6 +727,7 @@ export const MESH_SEARCH_DEFAULTS = {
 } as const
 
 export const MeshSearchSchema = Schema.Struct({
+  graph: Schema.String,
   q: Schema.String,
   team: Schema.String,
   mode: MeshModeSchema,
@@ -598,6 +742,10 @@ export type MeshSearch = typeof MeshSearchSchema.Type
 
 export const parseMeshSearch = (raw: Record<string, unknown>): MeshSearch => {
   const candidate = {
+    graph:
+      typeof raw.graph === 'string' && raw.graph.trim()
+        ? raw.graph.trim().toLowerCase()
+        : MESH_SEARCH_DEFAULTS.graph,
     q: typeof raw.q === 'string' ? raw.q : MESH_SEARCH_DEFAULTS.q,
     team: typeof raw.team === 'string' ? raw.team : MESH_SEARCH_DEFAULTS.team,
     mode:
@@ -651,6 +799,7 @@ export const meshSearchValidator = {
 export const stripDefaultMeshSearch = (
   search: Partial<MeshSearch>,
 ): {
+  graph?: string
   q?: string
   team?: string
   mode?: MeshMode
@@ -662,6 +811,7 @@ export const stripDefaultMeshSearch = (
   edge?: string
 } => {
   const out: {
+    graph?: string
     q?: string
     team?: string
     mode?: MeshMode
@@ -672,6 +822,9 @@ export const stripDefaultMeshSearch = (
     selected?: string
     edge?: string
   } = {}
+  if (search.graph && search.graph !== MESH_SEARCH_DEFAULTS.graph) {
+    out.graph = search.graph
+  }
   if (search.q && search.q !== MESH_SEARCH_DEFAULTS.q) out.q = search.q
   if (search.team && search.team !== MESH_SEARCH_DEFAULTS.team) {
     out.team = search.team
@@ -700,8 +853,101 @@ export const stripDefaultMeshSearch = (
   return out
 }
 
+export const GRAPH_SEARCH_DEFAULTS = {
+  graph: 'default',
+} as const
+
+export const GraphSearchSchema = Schema.Struct({
+  graph: Schema.String,
+})
+export type GraphSearch = typeof GraphSearchSchema.Type
+
+export const graphSearchValidator = {
+  types: {
+    input: {} as Partial<GraphSearch>,
+    output: {} as GraphSearch,
+  },
+  parse: (raw: unknown): GraphSearch => {
+    const rec =
+      typeof raw === 'object' && raw !== null
+        ? (raw as Record<string, unknown>)
+        : {}
+    return {
+      graph:
+        typeof rec.graph === 'string' && rec.graph.trim()
+          ? rec.graph.trim().toLowerCase()
+          : GRAPH_SEARCH_DEFAULTS.graph,
+    }
+  },
+}
+
+export const ComponentsStatusFilterSchema = Schema.Literals([
+  'all',
+  'impacted',
+  'watched',
+])
+export type ComponentsStatusFilter = typeof ComponentsStatusFilterSchema.Type
+
+export const COMPONENTS_SEARCH_DEFAULTS = {
+  graph: 'default',
+  q: '',
+  team: 'all',
+  nodeTag: 'all',
+  status: 'all' as ComponentsStatusFilter,
+} as const
+
+export const ComponentsSearchSchema = Schema.Struct({
+  graph: Schema.String,
+  q: Schema.String,
+  team: Schema.String,
+  nodeTag: Schema.String,
+  status: ComponentsStatusFilterSchema,
+})
+export type ComponentsSearch = typeof ComponentsSearchSchema.Type
+
+export const parseComponentsSearch = (
+  raw: Record<string, unknown>,
+): ComponentsSearch => {
+  const candidate = {
+    graph:
+      typeof raw.graph === 'string' && raw.graph.trim()
+        ? raw.graph.trim().toLowerCase()
+        : COMPONENTS_SEARCH_DEFAULTS.graph,
+    q: typeof raw.q === 'string' ? raw.q : COMPONENTS_SEARCH_DEFAULTS.q,
+    team:
+      typeof raw.team === 'string' && raw.team.trim()
+        ? raw.team
+        : COMPONENTS_SEARCH_DEFAULTS.team,
+    nodeTag:
+      typeof raw.nodeTag === 'string' && raw.nodeTag.trim()
+        ? raw.nodeTag
+        : COMPONENTS_SEARCH_DEFAULTS.nodeTag,
+    status:
+      raw.status === 'all' ||
+      raw.status === 'impacted' ||
+      raw.status === 'watched'
+        ? raw.status
+        : COMPONENTS_SEARCH_DEFAULTS.status,
+  }
+  return Schema.decodeUnknownSync(ComponentsSearchSchema)(candidate)
+}
+
+export const componentsSearchValidator = {
+  types: {
+    input: {} as Partial<ComponentsSearch>,
+    output: {} as ComponentsSearch,
+  },
+  parse: (raw: unknown): ComponentsSearch =>
+    parseComponentsSearch(
+      typeof raw === 'object' && raw !== null
+        ? (raw as Record<string, unknown>)
+        : {},
+    ),
+}
+
 export const CalendarKindFilterSchema = Schema.Literals([
   'all',
+  'scheduled_tag',
   'outage',
   'planned_downtime',
   'release',
@@ -709,11 +955,13 @@ export const CalendarKindFilterSchema = Schema.Literals([
 export type CalendarKindFilter = typeof CalendarKindFilterSchema.Type
 
 export const CALENDAR_SEARCH_DEFAULTS = {
+  graph: 'default',
   kind: 'all' as CalendarKindFilter,
   monitoredOnly: false,
 } as const
 
 export const CalendarSearchSchema = Schema.Struct({
+  graph: Schema.String,
   kind: CalendarKindFilterSchema,
   monitoredOnly: Schema.Boolean,
 })
@@ -723,8 +971,13 @@ export const parseCalendarSearch = (
   raw: Record<string, unknown>,
 ): CalendarSearch => {
   const candidate = {
+    graph:
+      typeof raw.graph === 'string' && raw.graph.trim()
+        ? raw.graph.trim().toLowerCase()
+        : CALENDAR_SEARCH_DEFAULTS.graph,
     kind:
       raw.kind === 'all' ||
+      raw.kind === 'scheduled_tag' ||
       raw.kind === 'outage' ||
       raw.kind === 'planned_downtime' ||
       raw.kind === 'release'
@@ -753,8 +1006,15 @@ export const calendarSearchValidator = {
 
 export const stripDefaultCalendarSearch = (
   search: Partial<CalendarSearch>,
-): { kind?: CalendarKindFilter; monitoredOnly?: boolean } => {
-  const out: { kind?: CalendarKindFilter; monitoredOnly?: boolean } = {}
+): { graph?: string; kind?: CalendarKindFilter; monitoredOnly?: boolean } => {
+  const out: {
+    graph?: string
+    kind?: CalendarKindFilter
+    monitoredOnly?: boolean
+  } = {}
+  if (search.graph && search.graph !== CALENDAR_SEARCH_DEFAULTS.graph) {
+    out.graph = search.graph
+  }
   if (search.kind && search.kind !== CALENDAR_SEARCH_DEFAULTS.kind) {
     out.kind = search.kind
   }
@@ -762,6 +1022,27 @@ export const stripDefaultCalendarSearch = (
     out.monitoredOnly = true
   }
   return out
+}
+
+export function parseMultiFilter(raw: string): ReadonlyArray<string> {
+  if (!raw || raw === 'all') return []
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== 'all'),
+    ),
+  )
+}
+
+export function formatMultiFilter(values: ReadonlyArray<string>): string {
+  const clean = Array.from(
+    new Set(
+      values.map((s) => s.trim()).filter((s) => s.length > 0 && s !== 'all'),
+    ),
+  )
+  return clean.length === 0 ? 'all' : clean.join(',')
 }
 
 export const DEPENDENCY_TYPE_META: Record<

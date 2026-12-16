@@ -40,10 +40,12 @@ export const Route = createFileRoute('/api/v1/graph/import')({
           return jsonResponse({ error: 'Invalid JSON request body.' }, 400)
         }
 
+        const url = new URL(request.url)
+        const graphId = url.searchParams.get('graph') ?? undefined
         return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            return yield* svc.importGraph(user, { json: jsonString })
+            return yield* svc.importGraph(user, { graphId, json: jsonString })
           }),
         )
       },
