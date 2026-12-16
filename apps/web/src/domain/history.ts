@@ -71,7 +71,7 @@ export function shouldRecordProbeHistory(params: {
       }
       const delta = Math.abs(ch.after - ch.before)
       const base = Math.max(1, ch.before)
-      if (delta >= 25 && delta / base >= 0.2) {
+      if (delta >= 10 && delta / base >= 0.15) {
         return true
       }
       continue
@@ -80,10 +80,11 @@ export function shouldRecordProbeHistory(params: {
     return true
   }
 
-  // Only checked_at / minor latency jitter changed — record at most once every 15m
+  // Only checked_at / minor latency jitter changed — record a heartbeat every 2m
+  // so Uptime Kuma bars and numeric charts stay smooth without spamming every 30s tick
   if (!params.lastRecordedAtIso) return true
   const prevMs = Date.parse(params.lastRecordedAtIso)
   const nowMs = params.nowIso ? Date.parse(params.nowIso) : Date.now()
   if (Number.isNaN(prevMs)) return true
-  return nowMs - prevMs >= 15 * 60 * 1000
+  return nowMs - prevMs >= 2 * 60 * 1000
 }

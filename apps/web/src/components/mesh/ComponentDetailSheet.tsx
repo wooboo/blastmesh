@@ -674,8 +674,9 @@ export function ComponentDetailSheet({
 
           {activeTab === 'history' ? (
             <NodeHistoryPanel
-              componentId={component.id}
+              component={component}
               tags={snapshot.tags}
+              fieldDefs={nodeFieldDefs}
               refreshToken={historyRefreshToken}
             />
           ) : (
