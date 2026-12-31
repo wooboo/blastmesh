@@ -4,31 +4,24 @@ import {
   AlertTriangle,
   ArrowLeft,
   CalendarClock,
-  RotateCcw,
   Search,
-  SlidersHorizontal,
   X,
 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
-import { MultiSelectFilter } from '@/components/MultiSelectFilter'
 import { ComponentDetailSheet } from '@/components/mesh/ComponentDetailSheet'
 import { EdgeDetailSheet } from '@/components/mesh/EdgeDetailSheet'
 import { FacetChip, FilterChip } from '@/components/mesh/FilterChip'
 import { MeshCanvas } from '@/components/mesh/MeshCanvas'
 import { MeshSearchPanel } from '@/components/mesh/MeshSearchPanel'
-import { NeighbourhoodView } from '@/components/mesh/NeighbourhoodView'
+import {
+  NeighbourhoodControls,
+  NeighbourhoodView,
+  type NeighbourhoodRange,
+} from '@/components/mesh/NeighbourhoodView'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   buildMeshIndex,
   FACET_KEYS,
@@ -42,9 +35,6 @@ import {
   MESH_SEARCH_DEFAULTS,
   meshSearchValidator,
   parseMultiFilter,
-  type MeshDisplay,
-  type MeshEventFilter,
-  type MeshMode,
   type MeshSearch,
 } from '@/domain/schema'
 import { cn } from '@/lib/utils'
@@ -90,7 +80,7 @@ function MeshPage() {
   const [panelOpen, setPanelOpen] = useState(false)
   // What is being typed. It narrows the map only after "Show on the map".
   const [query, setQuery] = useState('')
-  const [viewOpen, setViewOpen] = useState(false)
+  const [range, setRange] = useState<NeighbourhoodRange>('1')
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -181,21 +171,6 @@ function MeshPage() {
     updateSearch({ focus: slug, selected: '', edge: '' })
   }
 
-  const depTags = useMemo(
-    () => snapshot.tags.filter((t) => t.scope === 'dependency'),
-    [snapshot.tags],
-  )
-
-  const depTagOptions = useMemo(
-    () =>
-      depTags.map((tag) => ({
-        value: tag.slug,
-        label: tag.name,
-        color: tag.color,
-      })),
-    [depTags],
-  )
-
   const selectedComponent = useMemo(
     () =>
       search.selected
@@ -218,22 +193,11 @@ function MeshPage() {
     updateSearch({ q: '', health: 'all', nodeTag: 'all', host: 'all', team: 'all' })
   }
 
-  function resetView() {
-    const { mode, display, events, depTag } = MESH_SEARCH_DEFAULTS
-    updateSearch({ mode, display, events, depTag })
-  }
-
   function resetFilters() {
     const { graph: _graph, focus: _focus, selected: _selected, edge: _edge, ...filters } =
       MESH_SEARCH_DEFAULTS
     updateSearch(filters)
   }
-
-  const viewFilterCount =
-    (search.mode !== MESH_SEARCH_DEFAULTS.mode ? 1 : 0) +
-    (search.display !== MESH_SEARCH_DEFAULTS.display ? 1 : 0) +
-    (search.events !== MESH_SEARCH_DEFAULTS.events ? 1 : 0) +
-    (parseMultiFilter(search.depTag).length > 0 ? 1 : 0)
 
   const activeOutageCount = snapshot.events.filter(
     (e) => e.status === 'active' && e.kind === 'outage',
@@ -247,98 +211,16 @@ function MeshPage() {
     ).length
   const impactedMonitoredCount = snapshot.propagation.impactedMonitoredIds.length
 
-  const segmentedItemClass =
-    'px-2.5 text-xs font-medium data-[state=on]:bg-primary data-[state=on]:text-primary-foreground'
-
-  const viewControls = (
-    <div className="flex flex-col gap-3">
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        value={search.mode}
-        onValueChange={(val) => {
-          if (val) updateSearch({ mode: val as MeshMode })
-        }}
-        className="w-full justify-start"
-        aria-label="Focus mode"
-      >
-        <ToggleGroupItem value="all" className={segmentedItemClass}>
-          All
-        </ToggleGroupItem>
-        <ToggleGroupItem value="monitored" className={segmentedItemClass}>
-          My slice
-        </ToggleGroupItem>
-        <ToggleGroupItem value="only_mine" className={segmentedItemClass}>
-          Only mine
-        </ToggleGroupItem>
-        <ToggleGroupItem value="impacted" className={segmentedItemClass}>
-          Impacted
-        </ToggleGroupItem>
-      </ToggleGroup>
-
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        value={search.display}
-        onValueChange={(val) => {
-          if (val) updateSearch({ display: val as MeshDisplay })
-        }}
-        className="w-full justify-start"
-        aria-label="Non-matching nodes behavior"
-      >
-        <ToggleGroupItem value="dim" className={segmentedItemClass}>
-          Dim
-        </ToggleGroupItem>
-        <ToggleGroupItem value="hide" className={segmentedItemClass}>
-          Hide
-        </ToggleGroupItem>
-      </ToggleGroup>
-
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        value={search.events}
-        onValueChange={(val) => {
-          if (val) updateSearch({ events: val as MeshEventFilter })
-        }}
-        className="w-full justify-start"
-        aria-label="Event visibility"
-      >
-        <ToggleGroupItem value="all" className={segmentedItemClass}>
-          All events
-        </ToggleGroupItem>
-        <ToggleGroupItem value="active" className={segmentedItemClass}>
-          Outages
-        </ToggleGroupItem>
-        <ToggleGroupItem value="planned" className={segmentedItemClass}>
-          Planned
-        </ToggleGroupItem>
-      </ToggleGroup>
-
-      <MultiSelectFilter
-        options={depTagOptions}
-        value={search.depTag}
-        onChange={(value) => updateSearch({ depTag: value })}
-        allLabel="All dep tags"
-        pluralNoun="dep tags"
-        ariaLabel="Filter by dependency tags"
-        className="w-full"
-      />
-
-      {viewFilterCount > 0 && (
-        <Button variant="outline" onClick={resetView}>
-          <RotateCcw className="h-4 w-4" />
-          Reset view
-        </Button>
-      )}
-    </div>
-  )
-
   return (
-    <div className="flex h-[calc(100dvh-6.5rem)] flex-col overflow-hidden md:h-[calc(100dvh-3.5rem)] md:min-h-[480px]">
+    <div className="flex h-[calc(100dvh-6.5rem)] flex-col overflow-hidden md:h-[calc(100dvh-3.5rem-1px)] md:min-h-[480px]">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b bg-card/60 px-3 py-2.5 md:px-5">
-        <div className="flex min-w-0 flex-1 basis-60 items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 border-b bg-card/60 px-3 py-2 md:flex-nowrap md:px-5">
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 basis-40 items-center gap-2',
+            !panelOpen && 'md:w-56 md:flex-none',
+          )}
+        >
           {panelOpen && (
             <Button
               variant="ghost"
@@ -391,34 +273,42 @@ function MeshPage() {
               </button>
             )}
           </form>
-          <Sheet open={viewOpen} onOpenChange={setViewOpen}>
-            <SheetTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon"
-                className={cn(
-                  'relative h-11 w-11 shrink-0 md:inline-flex md:h-9 md:w-9',
-                  panelOpen && 'hidden',
-                )}
-                aria-label="View options"
-                title="View options"
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-                {viewFilterCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
-                    {viewFilterCount}
-                  </span>
-                )}
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="bottom" className="max-h-[85dvh] overflow-y-auto">
-              <SheetHeader>
-                <SheetTitle>View options</SheetTitle>
-              </SheetHeader>
-              <div className="mx-auto w-full max-w-xl p-4">{viewControls}</div>
-            </SheetContent>
-          </Sheet>
         </div>
+
+        {!panelOpen && (
+          <div
+            role="group"
+            aria-label={focused ? 'Neighbourhood' : 'Filters'}
+            className="order-last flex min-w-0 basis-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] md:order-none md:flex-1 md:basis-0"
+          >
+            {focused ? (
+              <NeighbourhoodControls
+                range={range}
+                onRangeChange={setRange}
+                onShowMap={() => updateSearch({ focus: '' })}
+              />
+            ) : (
+              <>
+                <FilterChip active={matchIds === null} onClick={resetFacets}>
+                  All
+                </FilterChip>
+                {search.q.trim() !== '' && (
+                  <FilterChip
+                    active
+                    label={`Remove search ${search.q}`}
+                    onClick={() => updateSearch({ q: '' }, true)}
+                  >
+                    “{search.q}”
+                    <X className="h-3 w-3" />
+                  </FilterChip>
+                )}
+                {quickFilters.map((o) => (
+                  <FacetChip key={`${o.key}:${o.value}`} option={o} onToggle={toggleFacet} />
+                ))}
+              </>
+            )}
+          </div>
+        )}
 
         {/* Live impact summary pills */}
         <div
@@ -486,31 +376,6 @@ function MeshPage() {
         </div>
       </div>
 
-      {!panelOpen && !focused && (
-        <div
-          role="group"
-          aria-label="Filters"
-          className="flex items-center gap-1.5 overflow-x-auto border-b bg-card/60 px-3 py-2 [scrollbar-width:none] md:flex-wrap md:px-5"
-        >
-          <FilterChip active={matchIds === null} onClick={resetFacets}>
-            All
-          </FilterChip>
-          {search.q.trim() !== '' && (
-            <FilterChip
-              active
-              label={`Remove search ${search.q}`}
-              onClick={() => updateSearch({ q: '' }, true)}
-            >
-              “{search.q}”
-              <X className="h-3 w-3" />
-            </FilterChip>
-          )}
-          {quickFilters.map((o) => (
-            <FacetChip key={`${o.key}:${o.value}`} option={o} onToggle={toggleFacet} />
-          ))}
-        </div>
-      )}
-
       {/* Interactive Dependency Mesh */}
       {panelOpen ? (
         <MeshSearchPanel
@@ -534,7 +399,7 @@ function MeshPage() {
                 index={index}
                 item={focused}
                 onOpen={openComponent}
-                onShowMap={() => updateSearch({ focus: '' })}
+                range={range}
                 onDetails={(slug) => updateSearch({ selected: slug, edge: '' })}
               />
             ) : (
@@ -544,6 +409,7 @@ function MeshPage() {
                 matchIds={matchIds}
                 canEditLayout={canManageTags(session.user)}
                 onFocusSlug={openComponent}
+                onViewChange={(patch) => updateSearch(patch, true)}
                 onSelectEdge={(edgeSlugKey) =>
                   updateSearch({ edge: edgeSlugKey, selected: '' })
                 }

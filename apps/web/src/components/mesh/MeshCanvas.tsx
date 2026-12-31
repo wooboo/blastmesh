@@ -49,6 +49,7 @@ import {
   type QuickAddNodeRequest,
   type QuickConnectRequest,
 } from './GraphQuickCreateDialogs'
+import { ViewOptions, type MeshView } from './ViewOptions'
 import { ImpactEdge, type BlastMeshEdge } from './ImpactEdge'
 import {
   computeNeighborNodePosition,
@@ -130,6 +131,7 @@ interface MeshCanvasProps {
   readonly matchIds?: ReadonlySet<string> | null
   /** Opens a component with its neighbours. */
   readonly onFocusSlug: (slug: string) => void
+  readonly onViewChange: (patch: Partial<MeshView>) => void
   readonly onSelectEdge: (edgeSlugKey: string) => void
   readonly onResetFilters: () => void
   readonly onMutated?: () => Promise<void>
@@ -141,6 +143,7 @@ export function MeshCanvas({
   matchIds = null,
   canEditLayout = false,
   onFocusSlug,
+  onViewChange,
   onSelectEdge,
   onResetFilters,
   onMutated,
@@ -1419,7 +1422,7 @@ export function MeshCanvas({
         {(pinnedComp || pinnedEdgePair) && (
           <Panel
             position="top-left"
-            className="pointer-events-auto !top-12 flex max-w-[calc(100%-1.875rem)] items-center sm:!top-0 gap-1.5 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
+            className="pointer-events-auto !top-12 flex max-w-[calc(100%-1.875rem)] items-center xl:!top-0 gap-1.5 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
           >
             <span className="text-muted-foreground">Path:</span>
             <span className="min-w-0 max-w-56 truncate font-semibold text-foreground">
@@ -1495,10 +1498,10 @@ export function MeshCanvas({
           </Panel>
         )}
 
-        {/* Relayout & Focus toolbar */}
+        {/* View, layout and focus toolbar */}
         <Panel
           position="top-right"
-          className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-lg border bg-card/95 p-1 text-xs shadow-sm backdrop-blur-xs"
+          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-lg border bg-card/95 p-1 text-xs shadow-sm backdrop-blur-xs"
         >
           {canEditLayout && (
             <>
@@ -1514,6 +1517,13 @@ export function MeshCanvas({
               <div className="mx-0.5 h-4 w-px bg-border" />
             </>
           )}
+
+          <ViewOptions
+            view={search}
+            depTags={snapshot.tags.filter((t) => t.scope === 'dependency')}
+            onChange={onViewChange}
+          />
+          <div className="mx-0.5 h-4 w-px bg-border" />
 
           {(
             [

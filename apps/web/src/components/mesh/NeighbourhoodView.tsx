@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Info, Map as MapIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -11,109 +10,117 @@ import {
 } from '@/domain/mesh-navigation'
 import { ColorDot } from './FilterChip'
 
-const STEPS = [
+const RANGES = [
   { value: '1', label: '1', steps: 1 },
   { value: '2', label: '2', steps: 2 },
   { value: 'all', label: 'All', steps: Infinity },
 ] as const
+export type NeighbourhoodRange = (typeof RANGES)[number]['value']
+
+export function NeighbourhoodControls({
+  range,
+  onRangeChange,
+  onShowMap,
+}: {
+  readonly range: NeighbourhoodRange
+  readonly onRangeChange: (range: NeighbourhoodRange) => void
+  readonly onShowMap: () => void
+}) {
+  return (
+    <>
+      <Button variant="outline" size="sm" className="h-9" onClick={onShowMap}>
+        <MapIcon className="h-4 w-4" />
+        Map
+      </Button>
+      <span id="mesh-steps" className="ml-auto text-xs text-muted-foreground md:ml-4">
+        Steps away
+      </span>
+      <ToggleGroup
+        type="single"
+        variant="outline"
+        aria-labelledby="mesh-steps"
+        value={range}
+        onValueChange={(v) => {
+          const next = RANGES.find((r) => r.value === v)
+          if (next) onRangeChange(next.value)
+        }}
+      >
+        {RANGES.map((r) => (
+          <ToggleGroupItem
+            key={r.value}
+            value={r.value}
+            className="min-w-10 text-xs data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+          >
+            {r.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </>
+  )
+}
 
 /** One component with what it needs above and what needs it below. */
 export function NeighbourhoodView({
   index,
   item,
+  range,
   onOpen,
-  onShowMap,
   onDetails,
 }: {
   readonly index: MeshIndex
   readonly item: MeshItem
+  readonly range: NeighbourhoodRange
   readonly onOpen: (slug: string) => void
-  readonly onShowMap: () => void
   readonly onDetails: (slug: string) => void
 }) {
-  const [range, setRange] = useState<(typeof STEPS)[number]['value']>('1')
-  const steps = STEPS.find((s) => s.value === range)!.steps
+  const { steps } = RANGES.find((r) => r.value === range)!
   const upstream = neighbourLevels(index, item, 'upstream', steps)
   const downstream = neighbourLevels(index, item, 'downstream', steps)
   const { component, dependents } = item
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between gap-2 border-b bg-card/60 px-3 py-2 md:px-5">
-        <Button variant="outline" size="sm" className="h-9" onClick={onShowMap}>
-          <MapIcon className="h-4 w-4" />
-          Map
-        </Button>
-        <div className="flex items-center gap-2">
-          <span id="mesh-steps" className="text-xs text-muted-foreground">
-            Steps away
-          </span>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            aria-labelledby="mesh-steps"
-            value={range}
-            onValueChange={(v) => {
-              const next = STEPS.find((s) => s.value === v)
-              if (next) setRange(next.value)
-            }}
-          >
-            {STEPS.map((s) => (
-              <ToggleGroupItem
-                key={s.value}
-                value={s.value}
-                className="min-w-10 text-xs data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
-              >
-                {s.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="relative mx-auto max-w-5xl p-3 md:p-5">
-          <div aria-hidden className="absolute inset-y-6 left-1/2 w-px bg-border" />
-          {upstream
-            .map((items, i) => (
-              <Level key={i} title="Needs" distance={i + 1} items={items} onOpen={onOpen} />
-            ))
-            .reverse()}
-          <div className="relative mx-auto my-2 w-full max-w-sm rounded-xl border-2 border-primary bg-card p-4">
-            <div className="flex items-center gap-2">
-              <ColorDot color={HEALTH_COLORS[item.health]} />
-              <h1 className="min-w-0 flex-1 text-base font-semibold break-words">
-                {component.name}
-              </h1>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-9"
-                onClick={() => onDetails(component.slug)}
-              >
-                <Info className="h-4 w-4" />
-                Details
-              </Button>
-            </div>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {[
-                HEALTH_LABELS[item.health],
-                component.team,
-                ...(item.hosts.length > 0
-                  ? [`on ${item.hosts.map((h) => h.name).join(', ')}`]
-                  : []),
-              ].join(' · ')}
-            </p>
-            <p className="mt-2 text-sm">
-              {dependents === 0
-                ? 'Nothing depends on it.'
-                : `If it goes down, it can affect ${dependents} component${dependents === 1 ? '' : 's'}.`}
-            </p>
+    <div className="h-full overflow-y-auto">
+      <div className="relative mx-auto max-w-5xl p-3 md:p-5">
+        <div aria-hidden className="absolute inset-y-6 left-1/2 w-px bg-border" />
+        {upstream
+          .map((items, i) => (
+            <Level key={i} title="Needs" distance={i + 1} items={items} onOpen={onOpen} />
+          ))
+          .reverse()}
+        <div className="relative mx-auto my-2 w-full max-w-sm rounded-xl border-2 border-primary bg-card p-4">
+          <div className="flex items-center gap-2">
+            <ColorDot color={HEALTH_COLORS[item.health]} />
+            <h1 className="min-w-0 flex-1 text-base font-semibold break-words">
+              {component.name}
+            </h1>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9"
+              onClick={() => onDetails(component.slug)}
+            >
+              <Info className="h-4 w-4" />
+              Details
+            </Button>
           </div>
-          {downstream.map((items, i) => (
-            <Level key={i} title="Needed by" distance={i + 1} items={items} onOpen={onOpen} />
-          ))}
+          <p className="mt-1 text-xs text-muted-foreground">
+            {[
+              HEALTH_LABELS[item.health],
+              component.team,
+              ...(item.hosts.length > 0
+                ? [`on ${item.hosts.map((h) => h.name).join(', ')}`]
+                : []),
+            ].join(' · ')}
+          </p>
+          <p className="mt-2 text-sm">
+            {dependents === 0
+              ? 'Nothing depends on it.'
+              : `If it goes down, it can affect ${dependents} component${dependents === 1 ? '' : 's'}.`}
+          </p>
         </div>
+        {downstream.map((items, i) => (
+          <Level key={i} title="Needed by" distance={i + 1} items={items} onOpen={onOpen} />
+        ))}
       </div>
     </div>
   )
