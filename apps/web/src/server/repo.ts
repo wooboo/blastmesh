@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray } from 'drizzle-orm'
 import { Context, Effect, Layer } from 'effect'
 import { getDb, type AppDatabase } from '@/db/client'
 import * as schema from '@/db/schema'
+import { defaultAlertLevel } from '@/domain/alert-tags'
 import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
 import { diffCustomFields, diffTagSlugs } from '@/domain/history'
 import type {
@@ -227,6 +228,7 @@ function mapTagRow(row: typeof schema.tags.$inferSelect): TagItem {
     lineStyle: row.lineStyle,
     animationType: row.animationType,
     computedRule: parseTagComputedRuleJson(row.computedRuleJson),
+    alertLevel: row.alertLevel,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -611,6 +613,10 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
             computedRuleJson: input.computedRule
               ? JSON.stringify(input.computedRule)
               : null,
+            alertLevel:
+              input.alertLevel === undefined && input.scope === 'node'
+                ? defaultAlertLevel(input.slug)
+                : (input.alertLevel ?? null),
             createdAt: now,
             updatedAt: now,
           }
@@ -640,6 +646,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               computedRuleJson: input.computedRule
                 ? JSON.stringify(input.computedRule)
                 : null,
+              alertLevel: input.alertLevel,
               updatedAt: now,
             })
             .where(eq(schema.tags.id, input.id))
@@ -1584,6 +1591,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                   computedRuleJson: tag.computedRule
                     ? JSON.stringify(tag.computedRule)
                     : null,
+                  alertLevel: tag.alertLevel,
                   createdAt: now,
                   updatedAt: now,
                 })

@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { defaultAlertLevel } from './alert-tags'
 import { isValidCustomFieldKey } from './field-groups'
 import {
   GraphExportV1Schema,
@@ -42,6 +43,7 @@ export function buildGraphExport(input: BuildGraphExportInput): GraphExportV1 {
       lineStyle: t.lineStyle,
       animationType: t.animationType,
       computedRule: t.computedRule,
+      alertLevel: t.alertLevel,
     }))
 
   const customFields = [...input.customFields]
@@ -192,6 +194,11 @@ function normalizeRawGraphPayload(raw: unknown): unknown {
       lineStyle: r.lineStyle ?? null,
       animationType: r.animationType ?? null,
       computedRule: r.computedRule ?? null,
+      // Exports from before tags had levels must not silence outages.
+      alertLevel:
+        r.alertLevel === undefined && r.scope === 'node' && typeof r.slug === 'string'
+          ? defaultAlertLevel(r.slug.trim().toLowerCase())
+          : (r.alertLevel ?? null),
     }
   }
 

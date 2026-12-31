@@ -25,6 +25,7 @@ const baseTags: Array<TagItem> = [
     lineWidth: 2,
     lineStyle: 'dashed',
     animationType: null,
+    alertLevel: null,
     computedRule: null,
     createdAt: isoOffset(-1000),
     updatedAt: isoOffset(-1000),
@@ -39,6 +40,7 @@ const baseTags: Array<TagItem> = [
     lineWidth: 2,
     lineStyle: 'dotted',
     animationType: null,
+    alertLevel: null,
     computedRule: {
       source: {
         kind: 'scheduled_tag',
@@ -66,6 +68,7 @@ const baseTags: Array<TagItem> = [
     lineWidth: 2,
     lineStyle: 'solid',
     animationType: null,
+    alertLevel: null,
     computedRule: {
       source: {
         kind: 'node_tag',

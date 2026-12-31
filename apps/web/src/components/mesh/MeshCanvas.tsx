@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { listProblems } from '@/domain/alert-tags'
 import { evaluateComputedFields } from '@/domain/computed-fields'
 import { evaluateComputedTags } from '@/domain/computed-tags'
 import { computeImpactPropagation, maxSeverity } from '@/domain/propagation'
@@ -1043,6 +1044,7 @@ export function MeshCanvas({
           component: comp,
           impact,
           nodeTags,
+          problems: listProblems(comp, nodeTags),
           scheduledTagIds: activeScheduledTagIds,
           mixedStyle,
           graphFields,

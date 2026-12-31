@@ -178,6 +178,8 @@ export const TagSchema = Schema.Struct({
   lineStyle: Schema.NullOr(TagLineStyleSchema),
   animationType: Schema.NullOr(TagAnimationTypeSchema),
   computedRule: Schema.NullOr(TagComputedRuleSchema),
+  /** Node tags only: a component that has the tag alerts at this level. */
+  alertLevel: Schema.NullOr(Schema.Literals(ALERT_SEVERITIES)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 })
@@ -318,6 +320,8 @@ export const CreateTagInputSchema = Schema.Struct({
   lineStyle: Schema.NullOr(TagLineStyleSchema),
   animationType: Schema.NullOr(TagAnimationTypeSchema),
   computedRule: Schema.NullOr(TagComputedRuleSchema),
+  /** Left out: what the slug stands for. */
+  alertLevel: Schema.optional(Schema.NullOr(Schema.Literals(ALERT_SEVERITIES))),
 })
 export type CreateTagInput = typeof CreateTagInputSchema.Type
 
@@ -330,6 +334,7 @@ export const UpdateTagInputSchema = Schema.Struct({
   lineStyle: Schema.NullOr(TagLineStyleSchema),
   animationType: Schema.NullOr(TagAnimationTypeSchema),
   computedRule: Schema.NullOr(TagComputedRuleSchema),
+  alertLevel: Schema.NullOr(Schema.Literals(ALERT_SEVERITIES)),
 })
 export type UpdateTagInput = typeof UpdateTagInputSchema.Type
 
@@ -491,6 +496,7 @@ export const GraphExportTagSchema = Schema.Struct({
   lineStyle: Schema.NullOr(TagLineStyleSchema),
   animationType: Schema.NullOr(TagAnimationTypeSchema),
   computedRule: Schema.NullOr(TagComputedRuleSchema),
+  alertLevel: Schema.NullOr(Schema.Literals(ALERT_SEVERITIES)),
 })
 export type GraphExportTag = typeof GraphExportTagSchema.Type
 
@@ -612,8 +618,8 @@ export const CheckinBodySchema = Schema.Struct({
   status: Schema.Literals(['ok', 'fail']),
   message: Schema.optional(Schema.NullOr(Schema.String)),
   durationSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
-  /** Level of the alert about a failed job; the job's own level when left out. */
-  severity: Schema.optional(Schema.NullOr(Schema.Literals(ALERT_SEVERITIES))),
+  /** Slug of the node tag for a failed job; the job's own tag when left out. */
+  tag: Schema.optional(Schema.NullOr(Schema.String)),
 })
 export type CheckinBody = typeof CheckinBodySchema.Type
 

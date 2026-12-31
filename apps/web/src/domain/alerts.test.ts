@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { routeAlerts, type AlertRecipient } from './alert-routing'
+import { ALERTS_MUTED_TAG, defaultAlertLevel, JOB_TAGS } from './alert-tags'
 import {
-  ALERTS_MUTED_TAG,
   DEFAULT_ALERT_TIMING,
   PROBE_SILENT_KEY,
   evaluateAlerts,
@@ -11,6 +11,7 @@ import {
   type IncidentState,
 } from './alerts'
 import type { ComponentItem, DependencyType } from './schema'
+import type { AlertSeverity } from './severity'
 
 const T0 = Date.parse('2030-01-01T00:00:00.000Z')
 const MIN = 60_000
@@ -29,6 +30,10 @@ class Mesh {
   critical = new Set<string>()
   /** Failing jobs: component id to job id. */
   failingJobs = new Map<string, string>()
+  /** Levels of tags that differ from their default. */
+  levels: Record<string, AlertSeverity | null> = {}
+  /** Tags of components by a schedule or a rule. */
+  activeTags: Record<string, Array<string>> = {}
   /** Extra custom fields by component id. */
   fields: Record<string, Record<string, string | number>> = {}
   owners: Record<string, string> = {}
@@ -56,6 +61,7 @@ class Mesh {
       lineStyle: null,
       animationType: null,
       computedRule: null,
+      alertLevel: slug in this.levels ? this.levels[slug]! : defaultAlertLevel(slug),
       createdAt: iso,
       updatedAt: iso,
     })
@@ -102,7 +108,13 @@ class Mesh {
         createdAt: iso,
         updatedAt: iso,
       })),
-      tags: [tag('probe.status.down'), tag(ALERTS_MUTED_TAG), tag('critical')],
+      tags: [
+        'probe.status.down',
+        ALERTS_MUTED_TAG,
+        'critical',
+        ...Object.keys(JOB_TAGS),
+        'legacy',
+      ].map(tag),
       events: [...this.maintenance].map((componentId) => ({
         id: `evt-${componentId}`,
         componentId,
@@ -118,6 +130,8 @@ class Mesh {
         updatedAt: iso,
       })),
       tagSchedules: [],
+      tagScheduleEval: { activeTagIdsByComponent: this.activeTags },
+      computedTags: { nodeTagIdsByComponent: {} },
     } as unknown as AlertGraph
   }
 
@@ -481,24 +495,61 @@ describe('levels', () => {
     expect(message!.body).toMatch(/^🔴 b:[^]*🟠 a:/)
   })
 
-  it('takes the level of a job from its report, then from the job', () => {
-    const level = (fields: Record<string, string | number>) => {
+  it('takes the level of a job from the tag its report names, then from its own tag', () => {
+    const level = (
+      fields: Record<string, string | number>,
+      levels: Record<string, AlertSeverity | null> = {},
+    ) => {
       const m = new Mesh(['a'])
       m.critical.add('a')
+      m.levels = levels
       m.fields = { a: fields }
       return m.run(4 * MIN)[0]?.severity
     }
     expect(level(backup('fail'))).toBe('warning')
-    expect(level(backup('fail', { 'checkin.backup.severity': 'info' }))).toBe('info')
-    const reported = { 'checkin.backup.last_severity': 'critical' }
+    const own = { 'checkin.backup.tag': 'backup.failing' }
+    expect(level(backup('fail', own), { 'backup.failing': 'info' })).toBe('info')
+    expect(level(backup('fail', own), { 'backup.failing': null })).toBeUndefined()
+    const reported = { ...own, 'checkin.backup.last_tag': 'vulnerability.exploited' }
     expect(level(backup('fail', reported))).toBe('critical')
     // A missing report says nothing about how serious the last one was.
     expect(level(backup('overdue', reported))).toBe('warning')
+    // An unknown or reserved tag must not lose the alert.
+    expect(level(backup('fail', { 'checkin.backup.tag': 'typo' }))).toBe('warning')
+    expect(level(backup('fail', { 'checkin.backup.tag': 'critical' }))).toBe('warning')
+  })
+
+  it('alerts about any tag with a level, until the tag is gone', () => {
+    const m = new Mesh(['a', 'b'], [['b', 'a']])
+    m.activeTags = { a: ['legacy'] }
+    expect(m.run(4 * MIN)).toEqual([])
+    m.levels = { legacy: 'info' }
+    expect(m.run(4 * MIN).map((s) => s.title)).toEqual(['🔵 Info: legacy (a)'])
+    m.activeTags = {}
+    expect(m.run(4 * MIN).map((s) => s.title)).toEqual(['✅ Recovered: legacy (a)'])
+    // An outage above explains it.
+    m.activeTags = { a: ['legacy'] }
+    m.down = new Set(['b'])
+    expect(m.run(4 * MIN).map((s) => s.title)).toEqual(['🟠 Warning: b'])
+  })
+
+  it('takes the level of an outage from the tag that means down', () => {
+    const m = new Mesh(['a'])
+    m.levels = { 'probe.status.down': 'info' }
+    m.down.add('a')
+    expect(m.run(4 * MIN)[0]?.severity).toBe('info')
+    m.critical.add('a')
+    expect(m.run(4 * MIN)[0]?.severity).toBe('critical')
+    const silent = new Mesh(['a'])
+    silent.levels = { 'probe.status.down': null }
+    silent.down.add('a')
+    expect(silent.run(4 * MIN)).toEqual([])
   })
 
   it('does not remind about information', () => {
     const m = new Mesh(['a'])
-    m.fields = { a: backup('fail', { 'checkin.backup.severity': 'info' }) }
+    m.fields = { a: backup('fail', { 'checkin.backup.tag': 'backup.failing' }) }
+    m.levels = { 'backup.failing': 'info' }
     expect(m.run(50 * HOUR)).toHaveLength(1)
     m.fields = { a: backup('fail') }
     expect(m.run(HOUR).map((s) => s.title)).toEqual(['🟠 Also warning: Backup (a)'])

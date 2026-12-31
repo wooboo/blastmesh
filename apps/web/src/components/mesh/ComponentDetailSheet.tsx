@@ -19,7 +19,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
-import { ALERTS_MUTED_TAG } from '@/domain/alerts'
+import { ALERTS_MUTED_TAG, STATUS_TAG_DOWN } from '@/domain/alert-tags'
 import { CRITICAL_TAG, SEVERITY_LABELS } from '@/domain/severity'
 import { TagScheduleDialog } from '@/components/TagScheduleDialog'
 import { Badge } from '@/components/ui/badge'
@@ -326,6 +326,9 @@ export function ComponentDetailSheet({
   )
   const alertsMuted = Boolean(mutedTag && component.tagIds.includes(mutedTag.id))
 
+  const outageLevel =
+    snapshot.tags.find((t) => t.scope === 'node' && t.slug === STATUS_TAG_DOWN)?.alertLevel ??
+    'warning'
   const isCritical = snapshot.tags.some(
     (t) =>
       t.scope === 'node' &&
@@ -1829,16 +1832,16 @@ export function ComponentDetailSheet({
               <div>
                 <div className="text-sm font-medium">
                   Alert when down:{' '}
-                  {SEVERITY_LABELS[isCritical ? 'critical' : 'warning'].toLowerCase()}
+                  {SEVERITY_LABELS[isCritical ? 'critical' : outageLevel].toLowerCase()}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {isCritical ? 'Remove' : 'Add'} the tag{' '}
-                  <code>{CRITICAL_TAG}</code> to change the level. Failing jobs alert
-                  either way. See the{' '}
-                  <Link to="/alerts" className="underline underline-offset-2">
-                    Alerts
-                  </Link>{' '}
-                  page.
+                  <code>{CRITICAL_TAG}</code> to change the level. Other alerts come from
+                  the tags of the component, whose levels are in{' '}
+                  <Link to="/settings" className="underline underline-offset-2">
+                    Settings
+                  </Link>
+                  .
                 </p>
               </div>
               <Switch

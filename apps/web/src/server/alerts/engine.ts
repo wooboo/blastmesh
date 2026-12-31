@@ -1,8 +1,8 @@
 import { Effect } from 'effect'
 import { getDb, type AppDatabase } from '@/db/client'
+import { DEFAULT_DOWN_TAGS } from '@/domain/alert-tags'
 import {
   DEFAULT_ALERT_TIMING,
-  DEFAULT_DOWN_TAGS,
   evaluateAlerts,
   type AlertState,
   type AlertTiming,

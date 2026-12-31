@@ -1,6 +1,11 @@
 import type { MeshSnapshot } from '@/server/service'
-import { STATUS_TAG_DOWN, STATUS_TAG_UP } from './alerts'
-import { JOB_FAILING_TAG } from './jobs'
+import {
+  listProblems,
+  STATUS_TAG_DEGRADED,
+  STATUS_TAG_DOWN,
+  STATUS_TAG_UP,
+  type ComponentProblem,
+} from './alert-tags'
 import {
   parseMultiFilter,
   type ComponentItem,
@@ -11,13 +16,11 @@ import {
 
 /** Dependency tag of the edge from a host to what runs on it. */
 export const HOSTS_TAG = 'hosts'
-const STATUS_TAG_DEGRADED = 'probe.status.degraded'
 /** Shown as health, so they are not offered a second time as tags. */
 const HEALTH_TAGS: ReadonlyArray<string> = [
   STATUS_TAG_UP,
   STATUS_TAG_DEGRADED,
   STATUS_TAG_DOWN,
-  JOB_FAILING_TAG,
 ]
 
 /** The most urgent first. */
@@ -46,6 +49,8 @@ export interface MeshItem {
   readonly component: ComponentItem
   readonly tags: ReadonlyArray<TagItem>
   readonly health: MeshHealth
+  /** Its tags with an alert level, the most serious first. */
+  readonly problems: ReadonlyArray<ComponentProblem>
   readonly hosts: ReadonlyArray<ComponentItem>
   /** IDs of direct neighbours: what it needs, and what needs it. */
   readonly upstream: ReadonlyArray<string>
@@ -117,7 +122,7 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
     return seen.size - 1
   }
 
-  function healthOf(id: string, tags: ReadonlyArray<TagItem>): MeshHealth {
+  function healthOf(id: string, tags: ReadonlyArray<TagItem>, hasProblems: boolean): MeshHealth {
     const has = (slug: string) => tags.some((t) => t.slug === slug)
     const impact = source.propagation.components[id]
     if (
@@ -126,7 +131,7 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
     ) {
       return 'down'
     }
-    if (has(STATUS_TAG_DEGRADED) || has(JOB_FAILING_TAG) || impact?.hasActiveOutageImpact) {
+    if (has(STATUS_TAG_DEGRADED) || hasProblems || impact?.hasActiveOutageImpact) {
       return 'attention'
     }
     return has(STATUS_TAG_UP) ? 'ok' : 'unknown'
@@ -141,10 +146,12 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
         ...(source.tagScheduleEval.activeTagIdsByComponent[id] ?? []),
       ])
       const tags = [...tagIds].flatMap((t) => tagById.get(t) ?? [])
+      const problems = listProblems(component, tags)
       return {
         component,
         tags,
-        health: healthOf(id, tags),
+        health: healthOf(id, tags, problems.length > 0),
+        problems,
         hosts: [...hosts.get(id)!].map((h) => componentById.get(h)!),
         upstream: [...upstream.get(id)!],
         downstream: [...downstream.get(id)!],
@@ -289,8 +296,13 @@ export function listFacetOptions(
             isListed(t.slug) &&
             (!HEALTH_TAGS.includes(t.slug) || selected.includes(t.slug)),
         )
+        // Problems first, then the rest by name.
+        .sort(
+          (a, b) =>
+            Number(b.alertLevel !== null) - Number(a.alertLevel !== null) ||
+            a.name.localeCompare(b.name),
+        )
         .map((t) => option(t.slug, t.name, t.color))
-        .sort(byLabel)
     case 'host':
       return [...new Set([...used, ...selected])]
         .map((slug) => option(slug, index.bySlug.get(slug)?.component.name ?? slug, null))

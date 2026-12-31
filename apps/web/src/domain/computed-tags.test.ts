@@ -56,6 +56,7 @@ describe('computed node and dependency tags', () => {
         lineWidth: null,
         lineStyle: null,
         animationType: null,
+        alertLevel: null,
         computedRule: null,
         createdAt: now,
         updatedAt: now,
@@ -70,6 +71,7 @@ describe('computed node and dependency tags', () => {
         lineWidth: null,
         lineStyle: 'dotted',
         animationType: 'flow',
+        alertLevel: null,
         computedRule: null,
         createdAt: now,
         updatedAt: now,
@@ -84,6 +86,7 @@ describe('computed node and dependency tags', () => {
         lineWidth: 4,
         lineStyle: 'solid',
         animationType: null,
+        alertLevel: null,
         computedRule: {
           source: { kind: 'active_outage', key: null, equals: null },
           direction: 'downstream',
@@ -106,6 +109,7 @@ describe('computed node and dependency tags', () => {
         lineWidth: 3,
         lineStyle: null,
         animationType: 'marching',
+        alertLevel: null,
         computedRule: {
           source: { kind: 'active_outage', key: null, equals: null },
           direction: 'downstream',

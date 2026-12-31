@@ -135,6 +135,45 @@ describe('jobs of a component', () => {
     expect(await fails((s) => s.recordCheckin({ slug: 'cloud', status: 'ok' }))).toBe(true)
   })
 
+  it('gives every failing job its own tag, with its own alert level', async () => {
+    const { run } = setup()
+    await run((s) =>
+      s.createNodeForApi(admin, {
+        ...cloud,
+        customFields: { ...cloud.customFields, 'checkin.backup.tag': 'backup.failing' },
+      }),
+    )
+    const tags = async () => (await run((s) => s.getNodeForApi('cloud'))).tags
+    const report = (job: string, status: 'ok' | 'fail', tag?: string) =>
+      run((s) => s.recordCheckin({ slug: 'cloud', job, status, ...(tag && { tag }) }))
+    await report('backup', 'fail')
+    await report('updates', 'fail', 'vulnerability.exploited')
+    expect(await tags()).toEqual(['backup.failing', 'vulnerability.exploited'])
+    await report('updates', 'fail', 'vulnerability.likely')
+    expect(await tags()).toEqual(['backup.failing', 'vulnerability.likely'])
+    await report('backup', 'ok')
+    await report('updates', 'fail', 'probe.status.down')
+    expect(await tags()).toEqual(['job.failing'])
+
+    // The sweep creates the rest of the tags and follows a changed job.
+    const patch = (customFields: Record<string, string>) =>
+      run((s) =>
+        s.patchNodeMeta(admin, { slug: 'cloud', tags: null, addTags: null, removeTags: null, customFields }),
+      )
+    await patch({ 'checkin.updates.last_tag': 'vulnerability.exploited' })
+    await run((s) => s.markOverdueCheckins(Date.now()))
+    expect(await tags()).toEqual(['vulnerability.exploited'])
+    const defined = (await run((s) => s.getMeshSnapshot(null))).tags
+    expect(defined.map((t) => [t.slug, t.alertLevel]).sort()).toEqual([
+      ['backup.failing', 'warning'],
+      ['job.failing', 'warning'],
+      ['vulnerability.exploited', 'critical'],
+      ['vulnerability.likely', 'warning'],
+    ])
+    await report('updates', 'ok')
+    expect(await tags()).toEqual([])
+  })
+
   it('counts a new job from when it was first seen, not from the age of the node', async () => {
     const { run } = setup()
     await run((s) => s.createNodeForApi(admin, cloud))

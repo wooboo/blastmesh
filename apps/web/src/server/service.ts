@@ -17,14 +17,15 @@ import {
 } from '@/domain/computed-tags'
 import {
   ALERTS_MUTED_TAG,
+  JOB_FAILING_TAG,
+  JOB_TAGS,
   STATUS_TAG_DOWN,
   STATUS_TAG_UP,
-  getCheckinMaxAgeMinutes,
-  isCheckinOverdue,
-} from '@/domain/alerts'
+  jobTagSlug,
+} from '@/domain/alert-tags'
+import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
 import { isValidCustomFieldKey } from '@/domain/field-groups'
 import {
-  JOB_FAILING_TAG,
   isJobFailing,
   isJobOverdue,
   jobField,
@@ -325,17 +326,11 @@ const STATUS_TAG_DOWN_STYLE: ProbeAutoCreateTag = {
   lineStyle: 'solid',
 }
 
-const JOB_FAILING_TAG_STYLE: ProbeAutoCreateTag = {
-  name: 'Job failing',
-  description: 'A job of this component, such as its backup, failed or did not report in time.',
-  color: '#f59e0b',
-  lineWidth: null,
-  lineStyle: null,
-}
-
-/** What {@link applyStatus} sets; without a status tag it only takes the managed ones off. */
-type StatusChange = Omit<ApplyNodeProbeStatusInput, 'statusTag'> & {
-  readonly statusTag: string | null
+/** What {@link applyStatus} sets. Managed tags that are not among `statusTags` are taken off. */
+type StatusChange = Omit<ApplyNodeProbeStatusInput, 'statusTag' | 'autoCreateTag'> & {
+  readonly statusTags: ReadonlyArray<string>
+  /** Used for every status tag that does not exist yet. */
+  readonly autoCreateTag: ((slug: string) => ProbeAutoCreateTag) | null
   readonly graphSlug?: string | undefined
 }
 
@@ -468,8 +463,8 @@ export const BlastMeshServiceLive = Layer.effect(
         const { graph } = yield* resolveGraph(input.graphSlug)
         const graphId = graph.id
         const slug = input.slug.trim().toLowerCase()
-        const statusTagSlug = input.statusTag?.trim().toLowerCase() ?? null
-        if (statusTagSlug !== null && !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(statusTagSlug)) {
+        const statusSlugs = [...new Set(input.statusTags.map((t) => t.trim().toLowerCase()))]
+        if (statusSlugs.some((t) => !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(t))) {
           return yield* new ValidationError({
             message:
               'statusTag must use lowercase letters, digits, hyphens, and optional dot-separated prefixes (e.g. probe.status.up).',
@@ -492,44 +487,41 @@ export const BlastMeshServiceLive = Layer.effect(
         const nodeTagBySlug = new Map(
           allTags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]),
         )
-        let targetTag = statusTagSlug === null ? undefined : nodeTagBySlug.get(statusTagSlug)
-
-        if (statusTagSlug !== null && !targetTag) {
-          if (!input.autoCreateTag) {
-            return yield* new NotFoundError({
-              entity: 'NodeTag',
-              id: statusTagSlug,
+        const statusTagIds: Array<string> = []
+        for (const statusSlug of statusSlugs) {
+          let tag = nodeTagBySlug.get(statusSlug)
+          if (tag && tag.computedRule !== null) {
+            return yield* new ValidationError({
+              message: `Tag "${statusSlug}" is a computed tag and cannot be assigned by a probe.`,
             })
           }
-          yield* validateTagStyle(
-            input.autoCreateTag.color,
-            input.autoCreateTag.lineWidth,
-          )
-          targetTag = yield* repo.createTag({
-            graphId,
-            scope: 'node',
-            slug: statusTagSlug,
-            name: input.autoCreateTag.name.trim() || statusTagSlug,
-            description: input.autoCreateTag.description.trim(),
-            color: input.autoCreateTag.color
-              ? input.autoCreateTag.color.trim().toLowerCase()
-              : null,
-            lineWidth: input.autoCreateTag.lineWidth,
-            lineStyle: input.autoCreateTag.lineStyle,
-            animationType: null,
-            computedRule: null,
-          })
-          nodeTagBySlug.set(targetTag.slug, targetTag)
-        } else if (targetTag && targetTag.computedRule !== null) {
-          return yield* new ValidationError({
-            message: `Tag "${statusTagSlug}" is a computed tag and cannot be assigned by a probe.`,
-          })
+          if (!tag) {
+            const style = input.autoCreateTag?.(statusSlug)
+            if (!style) {
+              return yield* new NotFoundError({ entity: 'NodeTag', id: statusSlug })
+            }
+            yield* validateTagStyle(style.color, style.lineWidth)
+            tag = yield* repo.createTag({
+              graphId,
+              scope: 'node',
+              slug: statusSlug,
+              name: style.name.trim() || statusSlug,
+              description: style.description.trim(),
+              color: style.color ? style.color.trim().toLowerCase() : null,
+              lineWidth: style.lineWidth,
+              lineStyle: style.lineStyle,
+              animationType: null,
+              computedRule: null,
+            })
+            nodeTagBySlug.set(tag.slug, tag)
+          }
+          statusTagIds.push(tag.id)
         }
 
-        const managedSlugs = new Set(
-          input.managedTags.map((s) => s.trim().toLowerCase()),
-        )
-        if (statusTagSlug !== null) managedSlugs.add(statusTagSlug)
+        const managedSlugs = new Set([
+          ...input.managedTags.map((s) => s.trim().toLowerCase()),
+          ...statusSlugs,
+        ])
 
         const managedTagIds = new Set<string>()
         for (const managedSlug of managedSlugs) {
@@ -541,7 +533,7 @@ export const BlastMeshServiceLive = Layer.effect(
           (id) => !managedTagIds.has(id),
         )
         const nextTagIds = Array.from(
-          new Set([...preservedTagIds, ...(targetTag ? [targetTag.id] : [])]),
+          new Set([...preservedTagIds, ...statusTagIds]),
         )
         const prevSorted = [...new Set(component.tagIds)].sort().join(',')
         const nextSorted = [...nextTagIds].sort().join(',')
@@ -607,42 +599,61 @@ export const BlastMeshServiceLive = Layer.effect(
 
         publishMeshEvent({
           type: 'probe.updated',
-          reason: `probe:${component.slug}:${statusTagSlug ?? 'cleared'}`,
+          reason: `probe:${component.slug}:${statusSlugs.join('+') || 'cleared'}`,
           componentSlugs: [component.slug],
-          ...(statusTagSlug === null ? {} : { tagSlug: statusTagSlug }),
+          ...(statusSlugs[0] === undefined ? {} : { tagSlug: statusSlugs[0] }),
         })
 
         return {
           componentId: component.id,
           slug: component.slug,
-          statusTag: statusTagSlug,
+          statusTag: statusSlugs[0] ?? null,
           tagChanged,
           tags: afterSlugs,
           customFields: nextCustomFields,
         }
       })
 
-    /** Stores the state of one job; the tag tells whether any job of the component fails. */
-    const applyJobStatus = (
+    /** Stores what changed about the jobs of a component and gives it the tags of those that fail. */
+    const applyJobs = (
       component: ComponentItem,
       graphSlug: string,
-      jobId: string,
-      failing: boolean,
+      tags: ReadonlyArray<TagItem>,
       fields: Record<string, string | number | null>,
     ) => {
-      const othersFail = listJobs(component).some(
-        (j) => j.id !== jobId && isJobFailing(j),
-      )
+      const merged = Object.entries({ ...component.customFields, ...fields })
+      const jobs = listJobs({
+        customFields: Object.fromEntries(merged.flatMap(([k, v]) => (v === null ? [] : [[k, v]]))),
+      })
       return applyStatus(CHECKIN_ACTOR, {
         slug: component.slug,
         graphSlug,
-        statusTag: failing || othersFail ? JOB_FAILING_TAG : null,
-        managedTags: [JOB_FAILING_TAG],
-        autoCreateTag: JOB_FAILING_TAG_STYLE,
-        customFields: Object.fromEntries(
-          Object.entries(fields).map(([leaf, v]) => [jobField(jobId, leaf), v]),
-        ),
+        statusTags: jobs.filter(isJobFailing).map((job) => jobTagSlug(job, tags)),
+        // Whatever a job of this component may have set earlier.
+        managedTags: [
+          ...Object.keys(JOB_TAGS),
+          ...[...listJobs(component), ...jobs].flatMap((job) => [
+            jobTagSlug({ ...job, status: 'overdue' }, tags),
+            jobTagSlug({ ...job, status: 'fail' }, tags),
+          ]),
+        ],
+        autoCreateTag: (slug) => JOB_TAGS[slug] ?? JOB_TAGS[JOB_FAILING_TAG]!,
+        customFields: fields,
       })
+    }
+
+    /** Whether the component has the tags of its failing jobs, and no other tag of a job. */
+    const hasJobTags = (component: ComponentItem, tags: ReadonlyArray<TagItem>) => {
+      const jobs = listJobs(component)
+      const wanted = new Set(jobs.filter(isJobFailing).map((job) => jobTagSlug(job, tags)))
+      const possible = new Set([
+        ...Object.keys(JOB_TAGS),
+        ...jobs.map((job) => jobTagSlug(job, tags)),
+        ...jobs.map((job) => jobTagSlug({ ...job, status: 'fail' }, tags)),
+      ])
+      return tags
+        .filter((t) => t.scope === 'node' && possible.has(t.slug))
+        .every((t) => component.tagIds.includes(t.id) === wanted.has(t.slug))
     }
 
     const service: BlastMeshServiceShape = {
@@ -1997,7 +2008,12 @@ export const BlastMeshServiceLive = Layer.effect(
               message: `"${slug}" reports through check-ins, so probe results are ignored.`,
             })
           }
-          return yield* applyStatus(user, input)
+          const { statusTag, autoCreateTag, ...rest } = input
+          return yield* applyStatus(user, {
+            ...rest,
+            statusTags: [statusTag],
+            autoCreateTag: autoCreateTag && (() => autoCreateTag),
+          })
         }),
 
       recordCheckin: (input) =>
@@ -2024,17 +2040,15 @@ export const BlastMeshServiceLive = Layer.effect(
                 id: `${slug}#${jobId}`,
               })
             }
-            return yield* applyJobStatus(
-              component,
-              graph.slug,
-              jobId,
-              input.status !== 'ok',
-              {
-                ...result,
-                last_severity: input.severity ?? null,
-                expected_since: null,
-              },
+            const changed = {
+              ...result,
+              last_tag: input.tag?.trim().toLowerCase() || null,
+              expected_since: null,
+            }
+            const fields = Object.fromEntries(
+              Object.entries(changed).map(([leaf, v]) => [jobField(jobId, leaf), v]),
             )
+            return yield* applyJobs(component, graph.slug, yield* repo.listTags(graph.id), fields)
           }
           // Also keeps the narrow check-in token away from probed components.
           if (getCheckinMaxAgeMinutes(component) === null) {
@@ -2046,9 +2060,9 @@ export const BlastMeshServiceLive = Layer.effect(
           return yield* applyStatus(CHECKIN_ACTOR, {
             slug,
             graphSlug: graph.slug,
-            statusTag: up ? STATUS_TAG_UP : STATUS_TAG_DOWN,
+            statusTags: [up ? STATUS_TAG_UP : STATUS_TAG_DOWN],
             managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
-            autoCreateTag: up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE,
+            autoCreateTag: () => (up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE),
             customFields: Object.fromEntries(
               Object.entries(result).map(([leaf, v]) => [`checkin.${leaf}`, v]),
             ),
@@ -2059,7 +2073,26 @@ export const BlastMeshServiceLive = Layer.effect(
         Effect.gen(function* () {
           const marked: Array<string> = []
           for (const graph of yield* repo.listGraphs()) {
-            for (const component of yield* repo.listComponents(graph.id)) {
+            const components = yield* repo.listComponents(graph.id)
+            let tags = yield* repo.listTags(graph.id)
+            const missing = Object.entries(JOB_TAGS).filter(
+              ([slug]) => !tags.some((t) => t.scope === 'node' && t.slug === slug),
+            )
+            // There from the start, so that their levels can be set before the first failure.
+            if (missing.length > 0 && components.some((c) => listJobs(c).length > 0)) {
+              for (const [slug, template] of missing) {
+                yield* repo.createTag({
+                  graphId: graph.id,
+                  scope: 'node',
+                  slug,
+                  ...template,
+                  animationType: null,
+                  computedRule: null,
+                })
+              }
+              tags = yield* repo.listTags(graph.id)
+            }
+            for (const component of components) {
               for (const { id } of listJobs(component)) {
                 // An earlier job of this component may have changed it just now.
                 const current = yield* repo.getComponentById(component.id)
@@ -2074,14 +2107,19 @@ export const BlastMeshServiceLive = Layer.effect(
                 }
                 if (!isJobOverdue(job, nowMs)) continue
                 const limit = formatMinutesCompact(Math.round(job.maxAgeMinutes))
-                yield* applyJobStatus(current, graph.slug, id, true, {
-                  last_status: 'overdue',
-                  message:
+                yield* applyJobs(current, graph.slug, tags, {
+                  [jobField(id, 'last_status')]: 'overdue',
+                  [jobField(id, 'message')]:
                     job.lastAt === null
                       ? `never checked in (expected within ${limit})`
                       : `no check-in within ${limit}`,
                 })
                 marked.push(`${component.slug}#${id}`)
+              }
+              // The tag of a job, or the tags in use, may have changed since its last report.
+              if (listJobs(component).length > 0) {
+                const current = yield* repo.getComponentById(component.id)
+                if (!hasJobTags(current, tags)) yield* applyJobs(current, graph.slug, tags, {})
               }
               const status = component.customFields['checkin.last_status']
               // A failed job is down already; keep its own message.
@@ -2094,9 +2132,9 @@ export const BlastMeshServiceLive = Layer.effect(
               yield* applyStatus(CHECKIN_ACTOR, {
                 slug: component.slug,
                 graphSlug: graph.slug,
-                statusTag: STATUS_TAG_DOWN,
+                statusTags: [STATUS_TAG_DOWN],
                 managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
-                autoCreateTag: STATUS_TAG_DOWN_STYLE,
+                autoCreateTag: () => STATUS_TAG_DOWN_STYLE,
                 customFields: {
                   'checkin.last_status': 'overdue',
                   'checkin.message':

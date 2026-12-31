@@ -48,6 +48,7 @@ export const tags = sqliteTable(
       enum: ['none', 'flow', 'marching', 'pulse', 'beam'],
     }),
     computedRuleJson: text('computed_rule_json'),
+    alertLevel: text('alert_level', { enum: ALERT_SEVERITIES }),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },

@@ -12,6 +12,7 @@ import {
 } from '@/domain/mesh-navigation'
 import { ColorDot, FilterChip } from './FilterChip'
 import { cardKey, linkTags, linkTypes, NeighbourhoodLinks } from './NeighbourhoodLinks'
+import { ProblemBadges } from './ProblemBadges'
 
 const RANGES = [
   { value: '1', label: '1', steps: 1 },
@@ -163,7 +164,7 @@ function CentreCard({
   readonly onDetails: (slug: string) => void
   readonly children: ReactNode
 }) {
-  const { component, dependents, health, hosts } = card.item
+  const { component, dependents, health, hosts, problems } = card.item
   return (
     <div
       {...cardProps(card, onActive)}
@@ -189,6 +190,16 @@ function CentreCard({
           ...(hosts.length > 0 ? [`on ${hosts.map((h) => h.name).join(', ')}`] : []),
         ].join(' · ')}
       </p>
+      {problems.length > 0 && (
+        <ul className="mt-3 space-y-1.5">
+          {problems.map((problem) => (
+            <li key={problem.tag.id} className="text-xs text-muted-foreground">
+              <ProblemBadges problems={[problem]} />
+              <p className="mt-1 break-words whitespace-pre-line">{problem.reason}</p>
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="mt-2 text-sm">
         {dependents === 0
           ? 'Nothing depends on it.'
@@ -272,6 +283,11 @@ function NeighbourItem({
         <ColorDot color={HEALTH_COLORS[item.health]} />
         <span className="min-w-0 flex-1 text-sm leading-tight font-medium break-words">
           {item.component.name}
+          {item.problems.length > 0 && (
+            <span className="mt-1.5 block">
+              <ProblemBadges problems={item.problems} />
+            </span>
+          )}
         </span>
         <span className="sr-only">{HEALTH_LABELS[item.health]}</span>
         {item.downstream.length > 0 && (

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { defaultAlertLevel } from './alert-tags'
 import {
   buildMeshIndex,
   buildNeighbourhood,
@@ -11,7 +12,8 @@ import {
 } from './mesh-navigation'
 
 const tag = (slug: string, scope: 'node' | 'dependency' = 'node') => ({
-  id: slug, slug, name: slug, scope, color: null,
+  id: slug, slug, name: slug, scope, color: null, description: `About ${slug}`,
+  alertLevel: scope === 'node' ? defaultAlertLevel(slug) : null,
 })
 const comp = (id: string, name: string, team: string, tagIds: Array<string> = [], customFields = {}) => ({
   id, slug: id, name, team, description: '', tagIds, customFields,
@@ -30,7 +32,10 @@ const source = {
   components: [
     comp('box', 'Big box', 'Core', ['critical', 'probe.status.up'], { 'net.ip': '192.0.2.7' }),
     comp('db', 'Database', 'Core', ['critical', 'probe.status.down']),
-    comp('wiki', 'Team wiki', 'Apps', ['probe.status.up'], { 'checkin.backup.last_at': '2030' }),
+    comp('wiki', 'Team wiki', 'Apps', ['probe.status.up'], {
+      'checkin.backup.last_at': '2030', 'checkin.backup.max_age_minutes': 60,
+      'checkin.backup.last_status': 'fail', 'checkin.backup.message': 'exit 1',
+    }),
     comp('feed', 'Feed (wiki)', 'Apps'),
   ],
   dependencies: [
@@ -56,6 +61,11 @@ describe('mesh index', () => {
       ['feed', 'unknown', 1],
       ['box', 'ok', 3],
     ])
+    const { problems } = index.bySlug.get('wiki')!
+    expect(problems.map((p) => [p.tag.slug, p.level, p.reason])).toEqual([
+      ['job.failing', 'warning', 'Backup: exit 1'],
+    ])
+    expect(index.bySlug.get('db')!.problems).toEqual([])
     expect(index.bySlug.get('wiki')!.hosts.map((h) => h.slug)).toEqual(['box'])
   })
 })
@@ -80,9 +90,9 @@ describe('facets', () => {
     expect(slugs(filterMesh(index.items, { ...ALL, health: 'down,ok' }))).toEqual(['db', 'box'])
     expect(slugs(filterMesh(index.items, { ...ALL, host: 'box', team: 'Apps' }))).toEqual(['wiki'])
   })
-  it('counts within the other facets and leaves out unused and health tags', () => {
-    expect(options('nodeTag')).toEqual(['critical:2', 'night:1'])
-    expect(options('nodeTag', { health: 'down' })).toEqual(['critical:1', 'night:0'])
+  it('counts within the other facets, problems first, and leaves out unused and health tags', () => {
+    expect(options('nodeTag')).toEqual(['job.failing:1', 'critical:2', 'night:1'])
+    expect(options('nodeTag', { health: 'down' })).toEqual(['job.failing:0', 'critical:1', 'night:0'])
     expect(options('health', { health: 'down' })).toEqual(['down:1', 'attention:1', 'unknown:1', 'ok:1'])
   })
   it('keeps a selected value that matches nothing, so it can be switched off', () => {

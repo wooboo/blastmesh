@@ -1,3 +1,4 @@
+import type { ComputedTagsResult } from './computed-tags'
 import type {
   ComponentItem,
   DependencyItem,
@@ -5,6 +6,7 @@ import type {
   TagItem,
   TagScheduleItem,
 } from './schema'
+import { ALERTS_MUTED_TAG, DEFAULT_DOWN_TAGS, defaultAlertLevel, jobTagSlug } from './alert-tags'
 import {
   describeJobFailure,
   isJobFailing,
@@ -12,14 +14,8 @@ import {
   parsePositiveNumber,
   type ComponentJob,
 } from './jobs'
-import { CRITICAL_TAG, type AlertSeverity } from './severity'
-import { getTagSchedulePhase } from './tag-schedules'
-
-/** Silences the outage of a component, for machines that are off at times. Its jobs still alert. */
-export const ALERTS_MUTED_TAG = 'alerts-muted'
-export const STATUS_TAG_UP = 'probe.status.up'
-export const STATUS_TAG_DOWN = 'probe.status.down'
-export const DEFAULT_DOWN_TAGS = [STATUS_TAG_DOWN, 'probe-down'] as const
+import { CRITICAL_TAG, maxSeverity, type AlertSeverity } from './severity'
+import { getTagSchedulePhase, type TagScheduleEvaluation } from './tag-schedules'
 
 /** Alert key of the synthetic "the probe stopped reporting" alert. */
 export const PROBE_SILENT_KEY = 'system:probe'
@@ -27,7 +23,8 @@ export const PROBE_SILENT_KEY = 'system:probe'
 export type AlertPhase = 'pending' | 'firing' | 'suppressed'
 
 /**
- * Persisted per alert key: a component id, `<component id>#<job id>` or a `system:*` key.
+ * Persisted per alert key: a component id, `<component id>#<job id>`,
+ * `<component id>@<tag slug>` or a `system:*` key.
  * Healthy keys have no row.
  */
 export interface AlertState {
@@ -103,6 +100,8 @@ export interface AlertGraph {
   readonly tags: ReadonlyArray<TagItem>
   readonly events: ReadonlyArray<DowntimeEventItem>
   readonly tagSchedules: ReadonlyArray<TagScheduleItem>
+  readonly computedTags: Pick<ComputedTagsResult, 'nodeTagIdsByComponent'>
+  readonly tagScheduleEval: Pick<TagScheduleEvaluation, 'activeTagIdsByComponent'>
 }
 
 /** A component that is down on its own account, not because of a hard upstream. */
@@ -245,15 +244,23 @@ function observeGraph(
   nowMs: number,
 ): ReadonlyArray<Observation> {
   const tagSlugById = new Map(graph.tags.map((t) => [t.id, t.slug]))
+  const nodeTags = graph.tags.filter((t) => t.scope === 'node')
+  const nodeTagById = new Map(nodeTags.map((t) => [t.id, t]))
   const byId = new Map(graph.components.map((c) => [c.id, c]))
   const down = new Set<string>()
   const muted = new Set<string>()
   const critical = new Set<string>()
+  const outageLevels = new Map<string, AlertSeverity>()
   for (const c of graph.components) {
     for (const tagId of c.tagIds) {
-      const slug = tagSlugById.get(tagId)
-      if (!slug) continue
-      if (downTags.has(slug)) down.add(c.id)
+      const tag = nodeTagById.get(tagId)
+      if (!tag) continue
+      const { slug, alertLevel } = tag
+      if (downTags.has(slug)) {
+        down.add(c.id)
+        if (alertLevel === null) muted.add(c.id)
+        else outageLevels.set(c.id, maxSeverity([alertLevel, outageLevels.get(c.id) ?? 'info']))
+      }
       if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
       if (slug === CRITICAL_TAG) critical.add(c.id)
     }
@@ -331,6 +338,12 @@ function observeGraph(
     }
   }
 
+  const jobLevel = (job: ComponentJob): AlertSeverity | null => {
+    const slug = jobTagSlug(job, nodeTags)
+    const tag = nodeTags.find((t) => t.slug === slug)
+    return tag ? tag.alertLevel : defaultAlertLevel(slug)
+  }
+
   /**
    * The failing run that explains why a job is overdue. A reported failure is the
    * job's own news, so nothing explains it.
@@ -346,7 +359,8 @@ function observeGraph(
       seen.add(next)
       const run = jobsByRef.get(next)
       if (!run) break
-      if (isJobFailing(run.job)) {
+      // A run that nobody hears about explains nothing.
+      if (isJobFailing(run.job) && jobLevel(run.job) !== null) {
         found = {
           key: `${run.component.id}#${run.job.id}`,
           name: `${run.job.title} (${run.component.name})`,
@@ -369,7 +383,7 @@ function observeGraph(
       // An outage is as serious as the most serious component it takes down.
       severity: [c.id, ...below].some((id) => critical.has(id) && down.has(id))
         ? 'critical'
-        : 'warning',
+        : (outageLevels.get(c.id) ?? 'warning'),
       reason: isDown ? describeReason(c) : '',
       maintenance: findMaintenanceFor(c.id),
       suppressor: isDown ? findSuppressor(c.id) : null,
@@ -382,18 +396,20 @@ function observeGraph(
       affected: isDown ? listDownstream(c.id, false) : [],
     }
     // A job sits below its component: an outage of the component explains it.
-    const jobs = listJobs(c).map((job): Observation => {
+    const jobs = listJobs(c).flatMap((job): ReadonlyArray<Observation> => {
       const failing = isJobFailing(job)
+      const severity = jobLevel(job)
+      if (severity === null) return []
       // Nobody hears that a muted component is down, so its outage explains only
       // the jobs that could not run, not a failure one has reported.
       const explained = isDown && (!muted.has(c.id) || job.status === 'overdue')
-      return {
+      const observation: Observation = {
         key: `${c.id}#${job.id}`,
         name: `${job.title} (${c.name})`,
         ownerGroup: c.ownerGroup,
         order: `${c.slug}#${job.id}`,
         down: failing,
-        severity: job.severity,
+        severity,
         reason: describeJobFailure(job),
         maintenance: own.maintenance,
         suppressor: failing
@@ -406,8 +422,45 @@ function observeGraph(
         downWithIt: [],
         affected: [],
       }
+      return [observation]
     })
-    return muted.has(c.id) ? jobs : [own, ...jobs]
+    // Any other tag with a level: given by hand, by a schedule or by a rule. Those the
+    // component does not have are observed too, so that a removed tag counts as recovered.
+    const jobTags = new Set(
+      listJobs(c)
+        .filter(isJobFailing)
+        .map((job) => jobTagSlug(job, nodeTags)),
+    )
+    const activeTagIds = new Set([
+      ...c.tagIds,
+      ...(graph.tagScheduleEval.activeTagIdsByComponent[c.id] ?? []),
+      ...(graph.computedTags.nodeTagIdsByComponent[c.id] ?? []),
+    ])
+    const tagged = nodeTags.flatMap((tag): ReadonlyArray<Observation> => {
+      if (tag.alertLevel === null || downTags.has(tag.slug)) return []
+      const active = activeTagIds.has(tag.id) && !jobTags.has(tag.slug)
+      return [
+        {
+          key: `${c.id}@${tag.slug}`,
+          name: `${tag.name} (${c.name})`,
+          ownerGroup: c.ownerGroup,
+          order: `${c.slug}@${tag.slug}`,
+          down: active,
+          severity: tag.alertLevel,
+          reason: active ? tag.description || `has the tag ${tag.name}` : '',
+          maintenance: own.maintenance,
+          suppressor: active
+            ? (findSuppressor(c.id) ??
+              (isDown && !muted.has(c.id) ? { key: c.id, name: c.name } : null))
+            : null,
+          hardDownstream: new Set(),
+          softTargets: [],
+          downWithIt: [],
+          affected: [],
+        },
+      ]
+    })
+    return [...(muted.has(c.id) ? [] : [own]), ...jobs, ...tagged]
   })
 }
 

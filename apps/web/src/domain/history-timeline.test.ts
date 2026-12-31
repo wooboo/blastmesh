@@ -16,6 +16,7 @@ function makeTag(slug: string, name: string, color: string): TagItem {
     lineWidth: null,
     lineStyle: null,
     animationType: null,
+    alertLevel: null,
     computedRule: null,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',

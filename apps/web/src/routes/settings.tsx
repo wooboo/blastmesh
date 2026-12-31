@@ -4,7 +4,7 @@ import {
   stripSearchParams,
   useRouter,
 } from '@tanstack/react-router'
-import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { Bell, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -38,6 +38,12 @@ import {
   type TagLineStyle,
   type TagScope,
 } from '@/domain/schema'
+import {
+  ALERT_SEVERITIES,
+  parseSeverity,
+  SEVERITY_LABELS,
+  type AlertSeverity,
+} from '@/domain/severity'
 import {
   createCustomFieldFn,
   createTagFn,
@@ -200,6 +206,7 @@ interface TagFormState {
   readonly lineStyle: TagLineStyle
   readonly useAnimation: boolean
   readonly animationType: TagAnimationType
+  readonly alertLevel: AlertSeverity | null
   readonly isComputed: boolean
   readonly sourceKind: ComputedRuleSourceKind
   readonly sourceKey: string
@@ -228,6 +235,7 @@ function emptyForm(scope: TagScope): TagFormState {
     lineStyle: 'solid',
     useAnimation: false,
     animationType: 'flow',
+    alertLevel: null,
     isComputed: false,
     sourceKind: 'active_outage',
     sourceKey: '',
@@ -263,6 +271,7 @@ function formFromTag(tag: TagItem): TagFormState {
     lineStyle: tag.lineStyle ?? 'solid',
     useAnimation: tag.animationType !== null,
     animationType: tag.animationType ?? 'flow',
+    alertLevel: tag.alertLevel,
     isComputed: rule !== null,
     sourceKind: rule?.source.kind ?? 'active_outage',
     sourceKey: rule?.source.key ?? '',
@@ -547,6 +556,7 @@ function SettingsPage() {
             ? form.animationType
             : null,
         computedRule,
+        alertLevel: form.scope === 'node' ? form.alertLevel : null,
       }
 
       if (form.id) {
@@ -673,6 +683,12 @@ function SettingsPage() {
                       {tag.animationType !== null && (
                         <Badge variant="secondary" className="text-[10px]">
                           {TAG_ANIMATION_META[tag.animationType].label}
+                        </Badge>
+                      )}
+                      {tag.alertLevel !== null && (
+                        <Badge variant="secondary" className="gap-1 text-[10px]">
+                          <Bell className="h-2.5 w-2.5" />
+                          {SEVERITY_LABELS[tag.alertLevel]}
                         </Badge>
                       )}
                       {tag.computedRule && (
@@ -1361,6 +1377,38 @@ function SettingsPage() {
                 }
               />
             </div>
+
+            {form.scope === 'node' && (
+              <div className="space-y-2 rounded-lg border p-3">
+                <Label id="tag-alert" className="text-sm font-medium">
+                  Alert
+                </Label>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  aria-labelledby="tag-alert"
+                  value={form.alertLevel ?? 'off'}
+                  onValueChange={(v) => {
+                    if (v) setForm({ ...form, alertLevel: parseSeverity(v) })
+                  }}
+                  className="justify-start"
+                >
+                  <ToggleGroupItem value="off" className={segItemClass}>
+                    Off
+                  </ToggleGroupItem>
+                  {[...ALERT_SEVERITIES].reverse().map((level) => (
+                    <ToggleGroupItem key={level} value={level} className={segItemClass}>
+                      {SEVERITY_LABELS[level]}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+                <p className="text-xs text-muted-foreground">
+                  {form.alertLevel === null
+                    ? 'Components with this tag do not alert because of it.'
+                    : 'Every component that has this tag for 3 minutes sends an alert, and another message when the tag is gone.'}
+                </p>
+              </div>
+            )}
 
             {/* Color property (optional) */}
             <div className="space-y-2 rounded-lg border p-3">

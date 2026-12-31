@@ -10,6 +10,7 @@ import {
   type SearchHit,
 } from '@/domain/mesh-navigation'
 import { ColorDot, FacetChip } from './FilterChip'
+import { ProblemBadges } from './ProblemBadges'
 
 /** Arrow keys walk through the results. */
 function moveFocus(e: KeyboardEvent<HTMLUListElement>) {
@@ -91,6 +92,7 @@ export function MeshSearchPanel({
                       {reason ?? item.component.team}
                     </span>
                   </span>
+                  <ProblemBadges problems={item.problems} />
                   <span className="sr-only">{HEALTH_LABELS[item.health]}</span>
                   <span
                     className="shrink-0 text-xs text-muted-foreground tabular-nums"

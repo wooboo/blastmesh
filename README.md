@@ -84,9 +84,9 @@ A job that belongs to a component, such as the backup of a service, needs no nod
 curl -X POST "https://blastmesh.example.com/api/v1/nodes/cloud/checkin?job=offsite_backup" ...
 ```
 
-A component can have several jobs, listed at the top of its details. A failing or missing one tags the component `job.failing` and alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
+A component can have several jobs, listed at the top of its details. A failing or missing one gives the component a tag that alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
 
-A failing job is a warning. Set `checkin.<job>.severity` to `critical` or `info` to change that, or send `severity` with a failed report, for example when only some findings of a scan are urgent.
+Set `checkin.<job>.tag` to choose the tag of a failing job, or send `tag` with a failed report, for example when only some findings of a scan are urgent. The first job of a graph creates `job.failing` (the default), `backup.failing`, `vulnerability.exploited` and `vulnerability.likely`; any other node tag works too. The tag decides the [level](#alerts) of the alert.
 
 When one run reports for several components, such as a backup of many databases, give the run a job of its own and set `checkin.<job>.upstream` to it (`<slug>#<job>`) on every other component. If the run dies, only the run alerts: it explains the jobs that are overdue because of it. A job that reports `fail` always alerts itself. Report the run first.
 
@@ -97,7 +97,8 @@ When one run reports for several components, such as a backup of many databases,
 The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in SQLite, so a restart neither repeats nor loses an alert.
 
 - **Timing**: an alert goes out after 3 minutes down, a recovery after 1 minute of stable health, a reminder every 24 hours.
-- **Levels**: every alert is critical, a warning or information. The outage of a component with the tag `critical`, or one that takes such a component down, is critical, and so is a silent probe. Any other outage is a warning. Recoveries and "affected by somebody else's outage" are information. A message has the level of its most serious news.
+- **Tags**: alerts are defined on node tags. In Settings, give a tag the level critical, warning or information, and every component that has it alerts at that level, whether the tag was set by hand, by a job, by a schedule or by a computed rule. The map shows these tags on the components.
+- **Levels**: an outage has the level of its tag (`probe.status.down`, a warning by default). The outage of a component with the tag `critical`, or one that takes such a component down, is always critical, and so is a silent probe. Recoveries and "affected by somebody else's outage" are information. A message has the level of its most serious news.
 
   | Level | ntfy priority | Telegram | Reminder |
   |---|---|---|---|
@@ -128,7 +129,7 @@ Each channel is optional, and several can be active at once. Every channel retri
 | `BLASTMESH_PUBLIC_URL` | Link in messages; falls back to the origin of `OIDC_REDIRECT_URI` |
 | `TZ` | Time zone of the times in messages, e.g. `Europe/Paris` |
 | `ALERTS_ENABLED` | `false` switches alerting off |
-| `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down,probe-down`) |
+| `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down,probe-down`). A tag of your own also needs an alert level in Settings. |
 | `ALERT_INTERVAL_SECONDS`, `ALERT_GRACE_SECONDS`, `ALERT_RECOVERY_SECONDS`, `ALERT_UPDATE_SECONDS`, `ALERT_REMINDER_SECONDS`, `ALERT_PROBE_STALE_SECONDS` | Timing overrides |
 
 **Telegram**: admins find step-by-step instructions under "Set up Telegram" on `/alerts`: creating the bot with @BotFather, then connecting a person or a group. A one-time link (valid for 15 minutes) finds the chat ID, so nobody has to call the bot API by hand. BlastMesh reads the bot's messages with `getUpdates`, so give it a bot of its own, without a webhook.

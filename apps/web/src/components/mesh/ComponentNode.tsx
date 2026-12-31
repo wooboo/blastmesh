@@ -1,16 +1,19 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { CalendarClock, Flame, Plus, Search, Sparkles, Star } from 'lucide-react'
+import type { ComponentProblem } from '@/domain/alert-tags'
 import type { ComponentImpactState } from '@/domain/propagation'
 import type { ComponentItem, TagItem } from '@/domain/schema'
 import type { MixedTagStyle } from '@/domain/tag-style'
 import { cn } from '@/lib/utils'
 import type { NeighborSide } from './layout'
+import { ProblemBadges, problemColor } from './ProblemBadges'
 import { SEVERITY_STYLES } from './status-styles'
 
 export interface ComponentNodeData extends Record<string, unknown> {
   readonly component: ComponentItem
   readonly impact: ComponentImpactState
   readonly nodeTags: ReadonlyArray<TagItem>
+  readonly problems: ReadonlyArray<ComponentProblem>
   readonly scheduledTagIds?: ReadonlyArray<string>
   readonly mixedStyle: MixedTagStyle | null
   readonly graphFields: ReadonlyArray<{
@@ -38,6 +41,7 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
     component,
     impact,
     nodeTags,
+    problems,
     scheduledTagIds = [],
     mixedStyle,
     graphFields,
@@ -109,6 +113,7 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
   const scheduledSet = new Set(scheduledTagIds)
   const prioritizedTags = [...nodeTags].sort((a, b) => {
     const score = (t: TagItem) =>
+      (t.alertLevel ? 8 : 0) +
       (t.computedRule?.flagAsAlert ? 4 : 0) +
       (scheduledSet.has(t.id) ? 3 : 0) +
       (t.computedRule ? 2 : 0)
@@ -133,11 +138,13 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
       borderStyle === 'double'
         ? Math.max(3, tagBorderWidth ?? 3)
         : (tagBorderWidth ?? 1)
+    const worst = problems[0]
+    const borderColor = worst ? problemColor(worst) : mixedStyle?.color
     return (
       <div
         className={cn(
           'group relative flex w-[184px] cursor-pointer items-center justify-between gap-2 rounded-lg border bg-muted/50 px-2.5 py-2 text-muted-foreground opacity-60 transition-all hover:opacity-95',
-          isPathHighlighted && !dimmed && 'bg-card text-card-foreground opacity-100 shadow-xs',
+          (isPathHighlighted || worst) && !dimmed && 'bg-card text-card-foreground opacity-100 shadow-xs',
           isSelected &&
             'bg-card text-card-foreground opacity-100 ring-2 ring-primary ring-offset-2 ring-offset-background',
           isConnecting && 'hover:ring-2 hover:ring-primary/70 hover:ring-offset-1',
@@ -145,8 +152,8 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
         )}
         style={{
           borderColor:
-            !dimmed && mixedStyle?.color
-              ? `color-mix(in oklch, ${mixedStyle.color} 55%, var(--border))`
+            !dimmed && borderColor
+              ? `color-mix(in oklch, ${borderColor} ${worst ? 90 : 55}%, var(--border))`
               : undefined,
           borderWidth: `${compactWidth}px`,
           borderStyle,
@@ -232,7 +239,14 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
             </div>
           </div>
 
-          {visibleFields.length > 0 && (
+          {problems.length > 0 && (
+            <div className="mt-1.5">
+              <ProblemBadges problems={problems} />
+            </div>
+          )}
+
+          {/* The layout has room for two lines below the name. */}
+          {visibleFields.length > 0 && problems.length < 2 && (
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {visibleFields.map((gf) => (
                 <span
