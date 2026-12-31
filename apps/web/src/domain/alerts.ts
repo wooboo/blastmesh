@@ -5,7 +5,13 @@ import type {
   TagItem,
   TagScheduleItem,
 } from './schema'
-import { describeJobFailure, isJobFailing, listJobs, parsePositiveNumber } from './jobs'
+import {
+  describeJobFailure,
+  isJobFailing,
+  listJobs,
+  parsePositiveNumber,
+  type ComponentJob,
+} from './jobs'
 import { getTagSchedulePhase } from './tag-schedules'
 
 export const ALERTS_MUTED_TAG = 'alerts-muted'
@@ -292,12 +298,53 @@ function observeGraph(
         return c ? [{ key: c.id, name: c.name, ownerGroup: c.ownerGroup }] : []
       })
 
-  const jobKeys = new Map(
-    graph.components.map((c) => [
-      c.id,
-      muted.has(c.id) ? [] : listJobs(c).map((job) => `${c.id}#${job.id}`),
-    ]),
+  const jobsByRef = new Map<
+    string,
+    { readonly component: ComponentItem; readonly job: ComponentJob }
+  >(
+    graph.components
+      .filter((c) => !muted.has(c.id))
+      .flatMap((c) =>
+        listJobs(c).map((job) => [`${c.slug}#${job.id}`, { component: c, job }] as const),
+      ),
   )
+  const jobKeys = new Map<string, Array<string>>()
+  const jobsBelow = new Map<string, Array<string>>()
+  for (const { component, job } of jobsByRef.values()) {
+    const key = `${component.id}#${job.id}`
+    jobKeys.set(component.id, [...(jobKeys.get(component.id) ?? []), key])
+    const upstream = job.upstream && jobsByRef.get(job.upstream)
+    if (upstream) {
+      const upstreamKey = `${upstream.component.id}#${upstream.job.id}`
+      jobsBelow.set(upstreamKey, [...(jobsBelow.get(upstreamKey) ?? []), key])
+    }
+  }
+
+  /**
+   * The failing run that explains why a job is overdue. A reported failure is the
+   * job's own news, so nothing explains it.
+   */
+  const findFailingRun = (ref: string, job: ComponentJob) => {
+    if (job.status !== 'overdue') return null
+    const seen = new Set([ref])
+    let next = job.upstream
+    let found: { readonly key: string; readonly name: string } | null = null
+    while (next !== null) {
+      // Jobs that name each other must not silence each other.
+      if (seen.has(next)) return null
+      seen.add(next)
+      const run = jobsByRef.get(next)
+      if (!run) break
+      if (isJobFailing(run.job)) {
+        found = {
+          key: `${run.component.id}#${run.job.id}`,
+          name: `${run.job.title} (${run.component.name})`,
+        }
+      }
+      next = run.job.upstream
+    }
+    return found
+  }
 
   return graph.components
     .filter((c) => !muted.has(c.id))
@@ -333,9 +380,11 @@ function observeGraph(
           reason: describeJobFailure(job),
           maintenance: own.maintenance,
           suppressor: failing
-            ? (findSuppressor(c.id) ?? (isDown ? { key: c.id, name: c.name } : null))
+            ? (findSuppressor(c.id) ??
+              (isDown ? { key: c.id, name: c.name } : null) ??
+              findFailingRun(`${c.slug}#${job.id}`, job))
             : null,
-          hardDownstream: new Set(),
+          hardDownstream: reachable(`${c.id}#${job.id}`, jobsBelow),
           softTargets: [],
           downWithIt: [],
           affected: [],

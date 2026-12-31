@@ -28,6 +28,8 @@ class Mesh {
   maintenance = new Set<string>()
   /** Failing jobs: component id to job id. */
   failingJobs = new Map<string, string>()
+  /** Extra custom fields by component id. */
+  fields: Record<string, Record<string, string | number>> = {}
   owners: Record<string, string> = {}
   recipients: ReadonlyArray<AlertRecipient> = [ALL]
   states: ReadonlyArray<AlertState> = []
@@ -73,13 +75,14 @@ class Mesh {
             ...(this.down.has(id) ? ['probe.status.down'] : []),
             ...(this.muted.has(id) ? [ALERTS_MUTED_TAG] : []),
           ],
-          customFields: this.failingJobs.has(id)
-            ? {
-                [`checkin.${this.failingJobs.get(id)}.max_age_minutes`]: 60,
-                [`checkin.${this.failingJobs.get(id)}.last_status`]: 'fail',
-                [`checkin.${this.failingJobs.get(id)}.message`]: 'exit 1',
-              }
-            : {},
+          customFields: {
+            ...this.fields[id],
+            ...(this.failingJobs.has(id) && {
+              [`checkin.${this.failingJobs.get(id)}.max_age_minutes`]: 60,
+              [`checkin.${this.failingJobs.get(id)}.last_status`]: 'fail',
+              [`checkin.${this.failingJobs.get(id)}.message`]: 'exit 1',
+            }),
+          },
           createdAt: iso,
           updatedAt: iso,
         }),
@@ -514,6 +517,59 @@ describe('probe and check-ins', () => {
         suppressedBy: down,
       })
     }
+  })
+
+  describe('jobs reported by a shared run', () => {
+    const job = (status: string, upstream: string) => ({
+      'checkin.backup.max_age_minutes': 60,
+      'checkin.backup.last_status': status,
+      'checkin.backup.upstream': upstream,
+    })
+    const settle = (mesh: Mesh) => {
+      mesh.tick()
+      mesh.now += 3 * MIN
+      return mesh.tick()
+    }
+
+    it('blames only the run for the jobs that are overdue because of it', () => {
+      const mesh = new Mesh(['nas', 'a', 'b'])
+      mesh.failingJobs.set('nas', 'dumps')
+      mesh.fields = { a: job('overdue', 'nas#dumps'), b: job('overdue', 'a#backup') }
+      const messages = settle(mesh)
+      expect(messages.map((m) => m.title)).toEqual(['🔴 Down: Dumps (nas)'])
+      expect(new Set(mesh.states.map((s) => s.incidentId)).size).toBe(1)
+      expect(mesh.states.find((s) => s.key === 'b#backup')).toMatchObject({
+        phase: 'suppressed',
+        suppressedBy: 'Dumps (nas)',
+      })
+
+      // The run works again, but one component still gets no report.
+      mesh.failingJobs.clear()
+      mesh.fields = { a: job('overdue', 'nas#dumps') }
+      settle(mesh)
+      mesh.now += 3 * MIN
+      mesh.tick()
+      expect(mesh.states).toMatchObject([{ key: 'a#backup', phase: 'firing' }])
+    })
+
+    it('always reports a job that failed itself', () => {
+      const mesh = new Mesh(['nas', 'a'])
+      mesh.failingJobs.set('nas', 'dumps')
+      mesh.fields = { a: job('fail', 'nas#dumps') }
+      settle(mesh)
+      expect(mesh.states.map((s) => s.phase)).toEqual(['firing', 'firing'])
+    })
+
+    it('does not let jobs that name each other, or nothing, hide', () => {
+      const mesh = new Mesh(['a', 'b', 'c'])
+      mesh.fields = {
+        a: job('overdue', 'b#backup'),
+        b: job('overdue', 'a#backup'),
+        c: job('overdue', 'gone#backup'),
+      }
+      settle(mesh)
+      expect(mesh.states.map((s) => s.phase)).toEqual(['firing', 'firing', 'firing'])
+    })
   })
 
   it('keeps the jobs of a muted component quiet', () => {

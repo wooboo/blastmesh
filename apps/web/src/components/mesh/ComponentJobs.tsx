@@ -71,6 +71,11 @@ export function ComponentJobs({
                 <span className="min-w-0 flex-1 font-medium">{job.title}</span>
                 <LastReport job={job} />
               </div>
+              {job.upstream !== null && (
+                <p className="mt-1 break-words pl-5.5 text-muted-foreground">
+                  Reported by {job.upstream}
+                </p>
+              )}
               {failing && (
                 <p className="mt-1 break-words pl-5.5 text-muted-foreground">
                   {describeJobFailure(job)}

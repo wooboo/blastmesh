@@ -21,6 +21,11 @@ export interface ComponentJob {
   readonly expectedSince: string | null
   readonly message: string | null
   readonly durationSeconds: number | null
+  /**
+   * The run this job reports on, as `<component slug>#<job id>`, when one run reports
+   * for several components. A failure of that run explains why this job is overdue.
+   */
+  readonly upstream: string | null
 }
 
 type WithFields = Pick<ComponentItem, 'customFields'>
@@ -73,6 +78,7 @@ export function listJobs(component: WithFields): ReadonlyArray<ComponentJob> {
           expectedSince: text(jobField(id, 'expected_since')),
           message: text(jobField(id, 'message')),
           durationSeconds: typeof duration === 'number' ? duration : null,
+          upstream: text(jobField(id, 'upstream')),
         },
       ]
     })

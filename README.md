@@ -85,6 +85,8 @@ curl -X POST "https://blastmesh.example.com/api/v1/nodes/cloud/checkin?job=offsi
 
 A component can have several jobs, listed at the top of its details. A failing or missing one tags the component `job.failing` and alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
 
+When one run reports for several components, such as a backup of many databases, give the run a job of its own and set `checkin.<job>.upstream` to it (`<slug>#<job>`) on every other component. If the run dies, only the run alerts: it explains the jobs that are overdue because of it. A job that reports `fail` always alerts itself. Report the run first.
+
 `BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
 
 ## Alerts
