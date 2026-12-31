@@ -14,6 +14,7 @@ import {
 } from './jobs'
 import { getTagSchedulePhase } from './tag-schedules'
 
+/** Silences the outage of a component, for machines that are off at times. Its jobs still alert. */
 export const ALERTS_MUTED_TAG = 'alerts-muted'
 export const STATUS_TAG_UP = 'probe.status.up'
 export const STATUS_TAG_DOWN = 'probe.status.down'
@@ -118,7 +119,7 @@ export interface AlertEvaluation {
   readonly open: ReadonlyArray<OpenIncident>
   /** Incidents with no members left. */
   readonly closed: ReadonlyArray<IncidentState>
-  /** Every key that takes part in alerting now; muted and deleted ones are absent. */
+  /** Every key that takes part in alerting now; muted outages and deleted components are absent. */
   readonly observedKeys: ReadonlySet<string>
 }
 
@@ -302,11 +303,9 @@ function observeGraph(
     string,
     { readonly component: ComponentItem; readonly job: ComponentJob }
   >(
-    graph.components
-      .filter((c) => !muted.has(c.id))
-      .flatMap((c) =>
-        listJobs(c).map((job) => [`${c.slug}#${job.id}`, { component: c, job }] as const),
-      ),
+    graph.components.flatMap((c) =>
+      listJobs(c).map((job) => [`${c.slug}#${job.id}`, { component: c, job }] as const),
+    ),
   )
   const jobKeys = new Map<string, Array<string>>()
   const jobsBelow = new Map<string, Array<string>>()
@@ -346,52 +345,53 @@ function observeGraph(
     return found
   }
 
-  return graph.components
-    .filter((c) => !muted.has(c.id))
-    .flatMap((c): ReadonlyArray<Observation> => {
-      const isDown = down.has(c.id)
-      const below = downstream.get(c.id) ?? new Set<string>()
-      const own: Observation = {
-        key: c.id,
-        name: c.name,
+  return graph.components.flatMap((c): ReadonlyArray<Observation> => {
+    const isDown = down.has(c.id)
+    const below = downstream.get(c.id) ?? new Set<string>()
+    const own: Observation = {
+      key: c.id,
+      name: c.name,
+      ownerGroup: c.ownerGroup,
+      order: c.slug,
+      down: isDown,
+      reason: isDown ? describeReason(c) : '',
+      maintenance: findMaintenanceFor(c.id),
+      suppressor: isDown ? findSuppressor(c.id) : null,
+      hardDownstream: new Set([
+        ...below,
+        ...[c.id, ...below].flatMap((id) => jobKeys.get(id) ?? []),
+      ]),
+      softTargets: softTargets.get(c.id) ?? [],
+      downWithIt: isDown ? listDownstream(c.id, true) : [],
+      affected: isDown ? listDownstream(c.id, false) : [],
+    }
+    // A job sits below its component: an outage of the component explains it.
+    const jobs = listJobs(c).map((job): Observation => {
+      const failing = isJobFailing(job)
+      // Nobody hears that a muted component is down, so its outage explains only
+      // the jobs that could not run, not a failure one has reported.
+      const explained = isDown && (!muted.has(c.id) || job.status === 'overdue')
+      return {
+        key: `${c.id}#${job.id}`,
+        name: `${job.title} (${c.name})`,
         ownerGroup: c.ownerGroup,
-        order: c.slug,
-        down: isDown,
-        reason: isDown ? describeReason(c) : '',
-        maintenance: findMaintenanceFor(c.id),
-        suppressor: isDown ? findSuppressor(c.id) : null,
-        hardDownstream: new Set([
-          ...below,
-          ...[c.id, ...below].flatMap((id) => jobKeys.get(id) ?? []),
-        ]),
-        softTargets: softTargets.get(c.id) ?? [],
-        downWithIt: isDown ? listDownstream(c.id, true) : [],
-        affected: isDown ? listDownstream(c.id, false) : [],
+        order: `${c.slug}#${job.id}`,
+        down: failing,
+        reason: describeJobFailure(job),
+        maintenance: own.maintenance,
+        suppressor: failing
+          ? (findSuppressor(c.id) ??
+            (explained ? { key: c.id, name: c.name } : null) ??
+            findFailingRun(`${c.slug}#${job.id}`, job))
+          : null,
+        hardDownstream: reachable(`${c.id}#${job.id}`, jobsBelow),
+        softTargets: [],
+        downWithIt: [],
+        affected: [],
       }
-      // A job sits below its component: an outage of the component explains it.
-      const jobs = listJobs(c).map((job): Observation => {
-        const failing = isJobFailing(job)
-        return {
-          key: `${c.id}#${job.id}`,
-          name: `${job.title} (${c.name})`,
-          ownerGroup: c.ownerGroup,
-          order: `${c.slug}#${job.id}`,
-          down: failing,
-          reason: describeJobFailure(job),
-          maintenance: own.maintenance,
-          suppressor: failing
-            ? (findSuppressor(c.id) ??
-              (isDown ? { key: c.id, name: c.name } : null) ??
-              findFailingRun(`${c.slug}#${job.id}`, job))
-            : null,
-          hardDownstream: reachable(`${c.id}#${job.id}`, jobsBelow),
-          softTargets: [],
-          downWithIt: [],
-          affected: [],
-        }
-      })
-      return [own, ...jobs]
     })
+    return muted.has(c.id) ? jobs : [own, ...jobs]
+  })
 }
 
 function observeProbe(

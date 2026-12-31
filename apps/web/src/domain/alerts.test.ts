@@ -572,10 +572,40 @@ describe('probe and check-ins', () => {
     })
   })
 
-  it('keeps the jobs of a muted component quiet', () => {
-    const mesh = new Mesh(['cloud'])
-    mesh.failingJobs.set('cloud', 'offsite_backup')
-    mesh.muted.add('cloud')
+  it('reports the jobs of a muted component, but not that it is off', () => {
+    const mesh = new Mesh(['desktop'])
+    mesh.muted.add('desktop')
+    mesh.failingJobs.set('desktop', 'updates')
+    for (const off of [false, true]) {
+      if (off) mesh.down.add('desktop')
+      mesh.states = []
+      mesh.incidents = []
+      mesh.tick()
+      mesh.now += 3 * MIN
+      expect(mesh.tick().map((m) => m.title)).toEqual(['🔴 Down: Updates (desktop)'])
+      expect(mesh.states.map((s) => s.key)).toEqual(['desktop#updates'])
+    }
+  })
+
+  it('does not miss reports from a muted component that is off', () => {
+    const mesh = new Mesh(['desktop'])
+    mesh.muted.add('desktop')
+    mesh.down.add('desktop')
+    mesh.fields = {
+      desktop: {
+        'checkin.updates.max_age_minutes': 60,
+        'checkin.updates.last_status': 'overdue',
+      },
+    }
+    mesh.tick()
+    mesh.now += 5 * MIN
+    expect(mesh.tick()).toEqual([])
+    mesh.down.clear()
+    mesh.tick()
+    mesh.now += 3 * MIN
+    expect(mesh.tick()).toHaveLength(1)
+    // Switched off again: that is not a recovery.
+    mesh.down.add('desktop')
     mesh.tick()
     mesh.now += 5 * MIN
     expect(mesh.tick()).toEqual([])

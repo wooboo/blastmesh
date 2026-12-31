@@ -450,7 +450,7 @@ export const BlastMeshServiceLive = Layer.effect(
             scope: 'node',
             slug: ALERTS_MUTED_TAG,
             name: 'Alerts muted',
-            description: 'No alerts are sent about this component.',
+            description: 'No alerts are sent when this component is down. Its jobs still alert.',
             color: '#64748b',
             lineWidth: null,
             lineStyle: null,

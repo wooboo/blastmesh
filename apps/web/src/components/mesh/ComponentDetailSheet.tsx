@@ -1819,9 +1819,10 @@ export function ComponentDetailSheet({
             </p>
             <div className="mt-3 flex items-center justify-between gap-3 border-t pt-3">
               <div>
-                <div className="text-sm font-medium">Send alerts</div>
+                <div className="text-sm font-medium">Alert when down</div>
                 <p className="text-xs text-muted-foreground">
-                  Goes to the owner group&rsquo;s recipient. See the{' '}
+                  Goes to the owner group&rsquo;s recipient. Failing jobs alert
+                  either way. See the{' '}
                   <Link to="/alerts" className="underline underline-offset-2">
                     Alerts
                   </Link>{' '}
@@ -1832,7 +1833,7 @@ export function ComponentDetailSheet({
                 checked={!alertsMuted}
                 disabled={busy || !canEdit}
                 onCheckedChange={(checked) => handleToggleAlertsMuted(!checked)}
-                aria-label="Send alerts for this component"
+                aria-label="Alert when this component is down"
               />
             </div>
           </div>
