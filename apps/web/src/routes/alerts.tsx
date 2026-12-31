@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute, useRouter } from '@tanstack/react-router'
-import { Pencil, Plus, Send, Trash2 } from 'lucide-react'
+import { Copy, Pencil, Plus, Send, Smartphone, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
+import { ntfyAppLink } from '@/domain/ntfy-link'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
 import type { AlertsOverview } from '@/server/alerts/engine'
 import {
@@ -250,6 +251,59 @@ function RecipientDialog({
   )
 }
 
+function NtfySubscribe({
+  server,
+  topic,
+}: {
+  readonly server: string | null
+  readonly topic: string
+}) {
+  const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(topic)
+      setCopied('yes')
+    } catch {
+      setCopied('failed')
+    }
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div>ntfy topic: {topic}</div>
+      <div className="flex flex-wrap gap-1">
+        {server && (
+          <Button size="sm" variant="outline" asChild>
+            <a href={ntfyAppLink(server, topic, 'BlastMesh')}>
+              <Smartphone className="h-3.5 w-3.5" />
+              Open in the ntfy app
+            </a>
+          </Button>
+        )}
+        <Button size="sm" variant="outline" onClick={() => void copy()}>
+          <Copy className="h-3.5 w-3.5" />
+          Copy topic
+        </Button>
+        {server && (
+          <Button size="sm" variant="ghost" asChild>
+            <a href={`${server}${topic}`} target="_blank" rel="noreferrer">
+              Open in the browser
+            </a>
+          </Button>
+        )}
+      </div>
+      <p role="status" className="break-normal">
+        {copied === 'yes'
+          ? 'Copied. In the ntfy app, add a subscription and paste the topic.'
+          : copied === 'failed'
+            ? 'Could not copy. Select the topic above and copy it by hand.'
+            : 'On an Android phone the first button subscribes in the app. On an iPhone, copy the topic and add it in the app.'}
+      </p>
+    </div>
+  )
+}
+
 function RecipientRow({
   recipient,
   ntfyServer,
@@ -335,19 +389,7 @@ function RecipientRow({
       <ul className="space-y-0.5 break-all text-xs text-muted-foreground">
         {addresses.ntfy && (
           <li>
-            ntfy:{' '}
-            {ntfyServer ? (
-              <a
-                href={`${ntfyServer}${addresses.ntfy}`}
-                target="_blank"
-                rel="noreferrer"
-                className="underline underline-offset-2"
-              >
-                open or subscribe to {addresses.ntfy}
-              </a>
-            ) : (
-              addresses.ntfy
-            )}
+            <NtfySubscribe server={ntfyServer} topic={addresses.ntfy} />
           </li>
         )}
         {addresses.email && <li>Email: {addresses.email}</li>}
