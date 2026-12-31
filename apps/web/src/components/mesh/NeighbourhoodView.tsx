@@ -1,14 +1,17 @@
+import { useState, type ReactNode } from 'react'
 import { Info, Map as MapIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   HEALTH_COLORS,
   HEALTH_LABELS,
-  neighbourLevels,
-  type MeshIndex,
-  type MeshItem,
+  type LinkTagOption,
+  type NeighbourCard,
+  type Neighbourhood,
+  type NeighbourLink,
 } from '@/domain/mesh-navigation'
-import { ColorDot } from './FilterChip'
+import { ColorDot, FilterChip } from './FilterChip'
+import { cardKey, linkTags, linkTypes, NeighbourhoodLinks } from './NeighbourhoodLinks'
 
 const RANGES = [
   { value: '1', label: '1', steps: 1 },
@@ -17,27 +20,38 @@ const RANGES = [
 ] as const
 export type NeighbourhoodRange = (typeof RANGES)[number]['value']
 
+export function rangeSteps(range: NeighbourhoodRange): number {
+  return RANGES.find((r) => r.value === range)!.steps
+}
+
 export function NeighbourhoodControls({
   range,
   onRangeChange,
+  tagOptions,
+  onToggleTag,
+  onClearTags,
   onShowMap,
 }: {
   readonly range: NeighbourhoodRange
   readonly onRangeChange: (range: NeighbourhoodRange) => void
+  readonly tagOptions: ReadonlyArray<LinkTagOption>
+  readonly onToggleTag: (option: LinkTagOption) => void
+  readonly onClearTags: () => void
   readonly onShowMap: () => void
 }) {
   return (
     <>
-      <Button variant="outline" size="sm" className="h-9" onClick={onShowMap}>
+      <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={onShowMap}>
         <MapIcon className="h-4 w-4" />
         Map
       </Button>
-      <span id="mesh-steps" className="ml-auto text-xs text-muted-foreground md:ml-4">
+      <span id="mesh-steps" className="sr-only text-xs whitespace-nowrap text-muted-foreground md:not-sr-only md:ml-4">
         Steps away
       </span>
       <ToggleGroup
         type="single"
         variant="outline"
+        className="shrink-0"
         aria-labelledby="mesh-steps"
         value={range}
         onValueChange={(v) => {
@@ -55,119 +69,242 @@ export function NeighbourhoodControls({
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
+      {tagOptions.length > 0 && (
+        <div role="group" aria-label="Links" className="ml-1 flex shrink-0 gap-1.5 md:ml-4">
+          <FilterChip active={!tagOptions.some((o) => o.selected)} onClick={onClearTags}>
+            All links
+          </FilterChip>
+          {tagOptions.map((o) => (
+            <FilterChip key={o.tag.id} active={o.selected} onClick={() => onToggleTag(o)}>
+              {o.tag.color && <ColorDot color={o.tag.color} />}
+              {o.tag.name}
+              <span className={o.selected ? 'opacity-70' : 'text-muted-foreground'}>{o.count}</span>
+            </FilterChip>
+          ))}
+        </div>
+      )}
     </>
   )
 }
 
 /** One component with what it needs above and what needs it below. */
 export function NeighbourhoodView({
-  index,
-  item,
-  range,
+  neighbourhood,
+  filtered,
   onOpen,
+  onOpenLink,
   onDetails,
 }: {
-  readonly index: MeshIndex
-  readonly item: MeshItem
-  readonly range: NeighbourhoodRange
+  readonly neighbourhood: Neighbourhood
+  /** Only links with some tags are shown. */
+  readonly filtered: boolean
   readonly onOpen: (slug: string) => void
+  readonly onOpenLink: (link: NeighbourLink) => void
   readonly onDetails: (slug: string) => void
 }) {
-  const { steps } = RANGES.find((r) => r.value === range)!
-  const upstream = neighbourLevels(index, item, 'upstream', steps)
-  const downstream = neighbourLevels(index, item, 'downstream', steps)
-  const { component, dependents } = item
+  const [activeCard, setActiveCard] = useState<string | null>(null)
+  const { levels, links } = neighbourhood
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="relative mx-auto max-w-5xl p-3 md:p-5">
-        <div aria-hidden className="absolute inset-y-6 left-1/2 w-px bg-border" />
-        {upstream
-          .map((items, i) => (
-            <Level key={i} title="Needs" distance={i + 1} items={items} onOpen={onOpen} />
-          ))
-          .reverse()}
-        <div className="relative mx-auto my-2 w-full max-w-sm rounded-xl border-2 border-primary bg-card p-4">
-          <div className="flex items-center gap-2">
-            <ColorDot color={HEALTH_COLORS[item.health]} />
-            <h1 className="min-w-0 flex-1 text-base font-semibold break-words">
-              {component.name}
-            </h1>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9"
-              onClick={() => onDetails(component.slug)}
-            >
-              <Info className="h-4 w-4" />
-              Details
-            </Button>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {[
-              HEALTH_LABELS[item.health],
-              component.team,
-              ...(item.hosts.length > 0
-                ? [`on ${item.hosts.map((h) => h.name).join(', ')}`]
-                : []),
-            ].join(' · ')}
-          </p>
-          <p className="mt-2 text-sm">
-            {dependents === 0
-              ? 'Nothing depends on it.'
-              : `If it goes down, it can affect ${dependents} component${dependents === 1 ? '' : 's'}.`}
-          </p>
-        </div>
-        {downstream.map((items, i) => (
-          <Level key={i} title="Needed by" distance={i + 1} items={items} onOpen={onOpen} />
-        ))}
+        <NeighbourhoodLinks
+          neighbourhood={neighbourhood}
+          activeCard={activeCard}
+          onOpenLink={onOpenLink}
+        />
+        {levels.map((cards) => {
+          const { level } = cards[0]!
+          return level === 0 ? (
+            <CentreCard key={level} card={cards[0]!} onActive={setActiveCard} onDetails={onDetails}>
+              {links.length === 0 && (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {filtered ? 'It has no links with the selected tags.' : 'It has no links.'}
+                </p>
+              )}
+            </CentreCard>
+          ) : (
+            <Level
+              key={level}
+              level={level}
+              cards={cards}
+              links={links}
+              onOpen={onOpen}
+              onOpenLink={onOpenLink}
+              onActive={setActiveCard}
+            />
+          )
+        })}
       </div>
     </div>
   )
 }
 
-function Level({
-  title,
-  distance,
-  items,
-  onOpen,
+/** Marks the card for the lines, and tells which one is pointed at. */
+function cardProps(card: NeighbourCard, onActive: (key: string | null) => void) {
+  const key = cardKey(card)
+  return {
+    'data-card': key,
+    onPointerEnter: () => onActive(key),
+    onPointerLeave: () => onActive(null),
+    onFocus: () => onActive(key),
+    onBlur: () => onActive(null),
+  }
+}
+
+function CentreCard({
+  card,
+  onActive,
+  onDetails,
+  children,
 }: {
-  readonly title: string
-  readonly distance: number
-  readonly items: ReadonlyArray<MeshItem>
-  readonly onOpen: (slug: string) => void
+  readonly card: NeighbourCard
+  readonly onActive: (key: string | null) => void
+  readonly onDetails: (slug: string) => void
+  readonly children: ReactNode
 }) {
-  const heading = distance === 1 ? title : `${title}, ${distance} steps away`
+  const { component, dependents, health, hosts } = card.item
   return (
-    <section aria-label={heading} className="relative">
-      <h2 className="mx-auto w-fit rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground">
-        {heading} · {items.length}
+    <div
+      {...cardProps(card, onActive)}
+      className="relative mx-auto my-6 w-full max-w-sm rounded-xl border-2 border-primary bg-card p-4"
+    >
+      <div className="flex items-center gap-2">
+        <ColorDot color={HEALTH_COLORS[health]} />
+        <h1 className="min-w-0 flex-1 text-base font-semibold break-words">{component.name}</h1>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-9"
+          onClick={() => onDetails(component.slug)}
+        >
+          <Info className="h-4 w-4" />
+          Details
+        </Button>
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {[
+          HEALTH_LABELS[health],
+          component.team,
+          ...(hosts.length > 0 ? [`on ${hosts.map((h) => h.name).join(', ')}`] : []),
+        ].join(' · ')}
+      </p>
+      <p className="mt-2 text-sm">
+        {dependents === 0
+          ? 'Nothing depends on it.'
+          : `If it goes down, it can affect ${dependents} component${dependents === 1 ? '' : 's'}.`}
+      </p>
+      {children}
+    </div>
+  )
+}
+
+function Level({
+  level,
+  cards,
+  links,
+  onOpen,
+  onOpenLink,
+  onActive,
+}: {
+  readonly level: number
+  readonly cards: ReadonlyArray<NeighbourCard>
+  readonly links: ReadonlyArray<NeighbourLink>
+  readonly onOpen: (slug: string) => void
+  readonly onOpenLink: (link: NeighbourLink) => void
+  readonly onActive: (key: string | null) => void
+}) {
+  const title = level < 0 ? 'Needs' : 'Needed by'
+  const heading = Math.abs(level) === 1 ? title : `${title}, ${Math.abs(level)} steps away`
+  return (
+    <section aria-label={heading}>
+      <h2 className="relative mx-auto w-fit rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground">
+        {heading} · {cards.length}
       </h2>
-      <ul className="flex flex-wrap justify-center gap-2 py-3">
-        {items.map((i) => (
-          <li key={i.component.id} className="flex w-[calc(50%-0.25rem)] sm:w-52">
-            <button
-              type="button"
-              onClick={() => onOpen(i.component.slug)}
-              className="flex min-h-12 w-full items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left hover:border-primary"
-            >
-              <ColorDot color={HEALTH_COLORS[i.health]} />
-              <span className="min-w-0 flex-1 text-sm leading-tight font-medium break-words">
-                {i.component.name}
-              </span>
-              <span className="sr-only">{HEALTH_LABELS[i.health]}</span>
-              {i.downstream.length > 0 && (
-                <span
-                  className="text-xs text-muted-foreground tabular-nums"
-                  title={`Needed by ${i.downstream.length}`}
-                >
-                  ↓{i.downstream.length}
-                </span>
-              )}
-            </button>
-          </li>
+      <ul className="flex flex-wrap justify-center gap-x-2 gap-y-7 py-6 sm:gap-x-4">
+        {cards.map((card) => (
+          <NeighbourItem
+            key={card.item.component.id}
+            card={card}
+            links={links}
+            onOpen={onOpen}
+            onOpenLink={onOpenLink}
+            onActive={onActive}
+          />
         ))}
       </ul>
     </section>
+  )
+}
+
+function NeighbourItem({
+  card,
+  links,
+  onOpen,
+  onOpenLink,
+  onActive,
+}: {
+  readonly card: NeighbourCard
+  readonly links: ReadonlyArray<NeighbourLink>
+  readonly onOpen: (slug: string) => void
+  readonly onOpenLink: (link: NeighbourLink) => void
+  readonly onActive: (key: string | null) => void
+}) {
+  const { item, level } = card
+  // Above the centre: what needs it, down to the centre. Below: everything it needs.
+  const listed = links.flatMap((link) => {
+    const [self, other] = level < 0 ? [link.from, link.to] : [link.to, link.from]
+    const isListed =
+      cardKey(self) === cardKey(card) &&
+      (level < 0 ? other.level >= level && other.level <= 0 : other.level <= level)
+    return isListed ? { link, other } : []
+  })
+  return (
+    <li
+      {...cardProps(card, onActive)}
+      className="relative flex w-[calc(50%-0.25rem)] flex-col rounded-lg border bg-card hover:border-primary sm:w-52"
+    >
+      <button
+        type="button"
+        onClick={() => onOpen(item.component.slug)}
+        className="flex min-h-11 w-full flex-1 items-center gap-2 rounded-t-lg px-3 py-2 text-left"
+      >
+        <ColorDot color={HEALTH_COLORS[item.health]} />
+        <span className="min-w-0 flex-1 text-sm leading-tight font-medium break-words">
+          {item.component.name}
+        </span>
+        <span className="sr-only">{HEALTH_LABELS[item.health]}</span>
+        {item.downstream.length > 0 && (
+          <span
+            className="text-xs text-muted-foreground tabular-nums"
+            title={`Needed by ${item.downstream.length}`}
+          >
+            ↓{item.downstream.length}
+          </span>
+        )}
+      </button>
+      {listed.map(({ link, other }) => (
+        <button
+          key={cardKey(other)}
+          type="button"
+          title="Open the link"
+          onClick={() => onOpenLink(link)}
+          className="flex min-h-9 w-full flex-wrap items-center gap-x-2 border-t px-3 py-1.5 text-left text-xs text-muted-foreground last:rounded-b-lg hover:bg-accent hover:text-foreground md:min-h-7 md:py-1"
+        >
+          {linkTags(link).map((t) => (
+            <span key={t.id} className="inline-flex items-center gap-1 text-foreground">
+              {t.color && <ColorDot color={t.color} />}
+              {t.name}
+            </span>
+          ))}
+          <span>{linkTypes(link)}</span>
+          {other.level !== 0 && (
+            <span>
+              {level < 0 ? 'for' : 'from'} {other.item.component.name}
+            </span>
+          )}
+        </button>
+      ))}
+    </li>
   )
 }

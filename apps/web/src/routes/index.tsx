@@ -16,6 +16,7 @@ import { MeshSearchPanel } from '@/components/mesh/MeshSearchPanel'
 import {
   NeighbourhoodControls,
   NeighbourhoodView,
+  rangeSteps,
   type NeighbourhoodRange,
 } from '@/components/mesh/NeighbourhoodView'
 import { Badge } from '@/components/ui/badge'
@@ -24,11 +25,15 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   buildMeshIndex,
+  buildNeighbourhood,
   FACET_KEYS,
   filterMesh,
+  filterNeighbourhood,
   listFacetOptions,
+  listLinkTagOptions,
   searchMesh,
   type FacetOption,
+  type LinkTagOption,
 } from '@/domain/mesh-navigation'
 import {
   formatMultiFilter,
@@ -127,6 +132,15 @@ function MeshPage() {
     [panelOpen, index, search, query],
   )
   const focused = index.bySlug.get(search.focus) ?? null
+  const neighbourhood = useMemo(() => {
+    if (!focused) return null
+    const all = buildNeighbourhood(index, focused, rangeSteps(range))
+    const selected = parseMultiFilter(search.depTag)
+    return {
+      shown: selected.length > 0 ? filterNeighbourhood(all, selected) : all,
+      tagOptions: listLinkTagOptions(all, snapshot.tags, selected),
+    }
+  }, [index, focused, range, search.depTag, snapshot.tags])
 
   // One tap away: what is in use from the longer lists, then problems and tags.
   const quickFilters = [
@@ -151,6 +165,18 @@ function MeshPage() {
         ),
       },
       // Trying out filters must not take ten presses of Back to undo.
+      true,
+    )
+  }
+
+  function toggleLinkTag({ tag, selected }: LinkTagOption) {
+    const current = parseMultiFilter(search.depTag)
+    updateSearch(
+      {
+        depTag: formatMultiFilter(
+          selected ? current.filter((v) => v !== tag.slug) : [...current, tag.slug],
+        ),
+      },
       true,
     )
   }
@@ -281,10 +307,13 @@ function MeshPage() {
             aria-label={focused ? 'Neighbourhood' : 'Filters'}
             className="order-last flex min-w-0 basis-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] md:order-none md:flex-1 md:basis-0"
           >
-            {focused ? (
+            {neighbourhood ? (
               <NeighbourhoodControls
                 range={range}
                 onRangeChange={setRange}
+                tagOptions={neighbourhood.tagOptions}
+                onToggleTag={toggleLinkTag}
+                onClearTags={() => updateSearch({ depTag: 'all' }, true)}
                 onShowMap={() => updateSearch({ focus: '' })}
               />
             ) : (
@@ -393,13 +422,18 @@ function MeshPage() {
       ) : (
         <div className="relative min-h-0 w-full flex-1">
           <div className="absolute inset-0">
-            {focused ? (
+            {neighbourhood ? (
               <NeighbourhoodView
-                key={focused.component.id}
-                index={index}
-                item={focused}
+                key={search.focus}
+                neighbourhood={neighbourhood.shown}
+                filtered={parseMultiFilter(search.depTag).length > 0}
                 onOpen={openComponent}
-                range={range}
+                onOpenLink={({ from, to }) =>
+                  updateSearch({
+                    edge: `${from.item.component.slug}:${to.item.component.slug}`,
+                    selected: '',
+                  })
+                }
                 onDetails={(slug) => updateSearch({ selected: slug, edge: '' })}
               />
             ) : (

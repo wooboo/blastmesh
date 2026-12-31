@@ -1,7 +1,13 @@
 import type { MeshSnapshot } from '@/server/service'
 import { STATUS_TAG_DOWN, STATUS_TAG_UP } from './alerts'
 import { JOB_FAILING_TAG } from './jobs'
-import { parseMultiFilter, type ComponentItem, type MeshSearch, type TagItem } from './schema'
+import {
+  parseMultiFilter,
+  type ComponentItem,
+  type DependencyItem,
+  type MeshSearch,
+  type TagItem,
+} from './schema'
 
 /** Dependency tag of the edge from a host to what runs on it. */
 export const HOSTS_TAG = 'hosts'
@@ -30,6 +36,12 @@ export const HEALTH_COLORS: Readonly<Record<MeshHealth, string>> = {
   ok: '#22c55e',
 }
 
+export interface MeshRelation {
+  readonly dependency: DependencyItem
+  /** Assigned and computed tags. */
+  readonly tags: ReadonlyArray<TagItem>
+}
+
 export interface MeshItem {
   readonly component: ComponentItem
   readonly tags: ReadonlyArray<TagItem>
@@ -38,6 +50,9 @@ export interface MeshItem {
   /** IDs of direct neighbours: what it needs, and what needs it. */
   readonly upstream: ReadonlyArray<string>
   readonly downstream: ReadonlyArray<string>
+  /** The dependencies behind `upstream` and `downstream`. */
+  readonly incoming: ReadonlyArray<MeshRelation>
+  readonly outgoing: ReadonlyArray<MeshRelation>
   /** How many components depend on it at any distance. */
   readonly dependents: number
 }
@@ -72,10 +87,24 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
   const upstream = sets()
   const downstream = sets()
   const hosts = sets()
+  const relationLists = () =>
+    new Map(source.components.map((c) => [c.id, new Array<MeshRelation>()]))
+  const incoming = relationLists()
+  const outgoing = relationLists()
   for (const d of source.dependencies) {
     if (!componentById.has(d.sourceId) || !componentById.has(d.targetId)) continue
     upstream.get(d.targetId)!.add(d.sourceId)
     downstream.get(d.sourceId)!.add(d.targetId)
+    const relationTagIds = new Set([
+      ...d.tagIds,
+      ...(source.computedTags.depTagIdsByDependency[d.id] ?? []),
+    ])
+    const relation: MeshRelation = {
+      dependency: d,
+      tags: [...relationTagIds].flatMap((t) => tagById.get(t) ?? []),
+    }
+    incoming.get(d.targetId)!.push(relation)
+    outgoing.get(d.sourceId)!.push(relation)
     if (hostsTagId && d.tagIds.includes(hostsTagId)) hosts.get(d.targetId)!.add(d.sourceId)
   }
 
@@ -119,6 +148,8 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
         hosts: [...hosts.get(id)!].map((h) => componentById.get(h)!),
         upstream: [...upstream.get(id)!],
         downstream: [...downstream.get(id)!],
+        incoming: incoming.get(id)!,
+        outgoing: outgoing.get(id)!,
         dependents: countDependents(id),
       }
     })
@@ -269,26 +300,124 @@ export function listFacetOptions(
   }
 }
 
-/** Neighbours by distance: `[0]` is one step away. Each component appears once, at its shortest distance. */
-export function neighbourLevels(
+/** A component at its place in the neighbourhood: 0 is the centre, -1 one step above it, 2 two steps below. */
+export interface NeighbourCard {
+  readonly item: MeshItem
+  readonly level: number
+}
+
+/** Everything `to` needs from `from`. */
+export interface NeighbourLink {
+  readonly from: NeighbourCard
+  readonly to: NeighbourCard
+  readonly relations: ReadonlyArray<MeshRelation>
+}
+
+export interface Neighbourhood {
+  /** From the top: the furthest thing it needs first, the centre, then what needs it. */
+  readonly levels: ReadonlyArray<ReadonlyArray<NeighbourCard>>
+  /** Every relation between the components in it, not only those that lead to the centre. */
+  readonly links: ReadonlyArray<NeighbourLink>
+}
+
+/**
+ * What the component needs and what needs it, up to `maxSteps` away. In each direction a
+ * component appears once, at its shortest distance; in a loop it can appear on both sides.
+ */
+export function buildNeighbourhood(
   index: MeshIndex,
-  item: MeshItem,
-  direction: 'upstream' | 'downstream',
+  centre: MeshItem,
   maxSteps: number,
-): Array<Array<MeshItem>> {
-  const seen = new Set([item.component.id])
-  const levels: Array<Array<MeshItem>> = []
-  let frontier: ReadonlyArray<MeshItem> = [item]
-  while (levels.length < maxSteps) {
-    const next: Array<MeshItem> = []
-    for (const id of frontier.flatMap((i) => i[direction])) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      next.push(index.byId.get(id)!)
+): Neighbourhood {
+  function walk(sign: -1 | 1): Array<Array<NeighbourCard>> {
+    const seen = new Set([centre.component.id])
+    const levels: Array<Array<NeighbourCard>> = []
+    let frontier: ReadonlyArray<MeshItem> = [centre]
+    while (levels.length < maxSteps) {
+      const next: Array<MeshItem> = []
+      for (const id of frontier.flatMap((i) => (sign < 0 ? i.upstream : i.downstream))) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        next.push(index.byId.get(id)!)
+      }
+      if (next.length === 0) break
+      const level = sign * (levels.length + 1)
+      levels.push(next.sort(compareUrgency).map((item) => ({ item, level })))
+      frontier = next
     }
-    if (next.length === 0) break
-    levels.push(next.sort(compareUrgency))
-    frontier = next
+    return levels
   }
-  return levels
+
+  const levels = [
+    ...walk(-1).reverse(),
+    [{ item: centre, level: 0 }],
+    ...walk(1),
+  ]
+
+  const cardsById = new Map<string, Array<NeighbourCard>>()
+  for (const card of levels.flat()) {
+    const { id } = card.item.component
+    cardsById.set(id, [...(cardsById.get(id) ?? []), card])
+  }
+  const links = new Map<string, NeighbourLink & { relations: Array<MeshRelation> }>()
+  for (const relation of levels.flat().flatMap((c) => c.item.outgoing)) {
+    const { id, sourceId, targetId } = relation.dependency
+    const key = `${sourceId}:${targetId}`
+    const existing = links.get(key)
+    if (existing) {
+      if (!existing.relations.some((r) => r.dependency.id === id)) existing.relations.push(relation)
+      continue
+    }
+    // Of the places a looping component has, take the pair that reads downwards and is closest.
+    const pairs = (cardsById.get(sourceId) ?? []).flatMap((from) =>
+      (cardsById.get(targetId) ?? []).map((to) => ({ from, to })),
+    )
+    const cost = ({ from, to }: (typeof pairs)[number]) =>
+      to.level > from.level ? to.level - from.level : 1000 + from.level - to.level
+    const best = pairs.sort((a, b) => cost(a) - cost(b))[0]
+    if (best) links.set(key, { ...best, relations: [relation] })
+  }
+  return { levels, links: [...links.values()] }
+}
+
+/** Keeps the relations with any of the tags, and the components they join. The centre stays. */
+export function filterNeighbourhood(
+  { levels, links }: Neighbourhood,
+  linkTags: ReadonlyArray<string>,
+): Neighbourhood {
+  const kept = links.flatMap((link) => {
+    const relations = link.relations.filter((r) => r.tags.some((t) => linkTags.includes(t.slug)))
+    return relations.length > 0 ? { ...link, relations } : []
+  })
+  const joined = new Set(kept.flatMap((l) => [l.from, l.to]))
+  return {
+    levels: levels
+      .map((cards) => cards.filter((c) => c.level === 0 || joined.has(c)))
+      .filter((cards) => cards.length > 0),
+    links: kept,
+  }
+}
+
+export interface LinkTagOption {
+  readonly tag: TagItem
+  /** Links that filtering by it leaves. */
+  readonly count: number
+  readonly selected: boolean
+}
+
+/** The relation tags in use in an unfiltered neighbourhood, and those already selected. */
+export function listLinkTagOptions(
+  { links }: Neighbourhood,
+  tags: ReadonlyArray<TagItem>,
+  selected: ReadonlyArray<string>,
+): Array<LinkTagOption> {
+  return tags
+    .filter((t) => t.scope === 'dependency')
+    .map((tag) => ({
+      tag,
+      count: links.filter((l) => l.relations.some((r) => r.tags.includes(tag))).length,
+      selected: selected.includes(tag.slug),
+    }))
+    .filter((o) => o.count > 0 || o.selected)
+    .sort((a, b) => a.tag.name.localeCompare(b.tag.name))
 }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildMeshIndex,
+  buildNeighbourhood,
   filterMesh,
+  filterNeighbourhood,
   listFacetOptions,
-  neighbourLevels,
+  listLinkTagOptions,
   searchMesh,
   type MeshIndexSource,
 } from './mesh-navigation'
@@ -23,6 +25,7 @@ const source = {
   tags: [
     tag('probe.status.up'), tag('probe.status.down'), tag('job.failing'),
     tag('critical'), tag('unused'), tag('night'), tag('hosts', 'dependency'),
+    tag('data', 'dependency'), tag('spare', 'dependency'),
   ],
   components: [
     comp('box', 'Big box', 'Core', ['critical', 'probe.status.up'], { 'net.ip': '192.0.2.7' }),
@@ -32,9 +35,9 @@ const source = {
   ],
   dependencies: [
     dep('box', 'db', 'hosts'), dep('box', 'wiki', 'hosts'),
-    dep('db', 'wiki'), dep('wiki', 'feed'), dep('feed', 'wiki'),
+    dep('db', 'wiki', 'data'), dep('wiki', 'feed'), dep('feed', 'wiki'),
   ],
-  computedTags: { nodeTagIdsByComponent: { wiki: ['job.failing', 'probe.status.up'] } },
+  computedTags: { nodeTagIdsByComponent: { wiki: ['job.failing', 'probe.status.up'] }, depTagIdsByDependency: { 'feed-wiki': ['data'] } },
   tagScheduleEval: { activeTagIdsByComponent: { feed: ['night'] } },
   propagation: { components: {} },
 } as unknown as MeshIndexSource
@@ -88,13 +91,42 @@ describe('facets', () => {
   })
 })
 
-describe('neighbourLevels', () => {
-  const levels = (slug: string, direction: 'upstream' | 'downstream', steps: number) =>
-    neighbourLevels(index, index.bySlug.get(slug)!, direction, steps).map(slugs)
+describe('neighbourhood', () => {
+  const build = (slug: string, steps: number, linkTags?: Array<string>) => {
+    const all = buildNeighbourhood(index, index.bySlug.get(slug)!, steps)
+    return linkTags ? filterNeighbourhood(all, linkTags) : all
+  }
+  const levels = (...args: Parameters<typeof build>) =>
+    build(...args).levels.map((cards) => slugs(cards.map((c) => c.item)))
+  const links = (...args: Parameters<typeof build>) =>
+    build(...args)
+      .links.map(({ from, to }) =>
+        [from, to].map((c) => `${c.item.component.slug}@${c.level}`).join(' > '),
+      )
+      .sort()
+
   it('puts each component at its shortest distance and survives loops', () => {
-    expect(levels('box', 'downstream', Infinity)).toEqual([['db', 'wiki'], ['feed']])
-    expect(levels('wiki', 'upstream', Infinity)).toEqual([['db', 'feed', 'box']])
-    expect(levels('box', 'downstream', 1)).toHaveLength(1)
-    expect(levels('box', 'upstream', 1)).toEqual([])
+    expect(levels('box', Infinity)).toEqual([['box'], ['db', 'wiki'], ['feed']])
+    expect(levels('box', 1)).toEqual([['box'], ['db', 'wiki']])
+    expect(levels('wiki', Infinity)).toEqual([['db', 'feed', 'box'], ['wiki'], ['feed']])
+  })
+  it('links siblings too, and a loop on both sides of the centre', () => {
+    expect(links('box', 1)).toEqual(['box@0 > db@1', 'box@0 > wiki@1', 'db@1 > wiki@1'])
+    expect(links('wiki', 1)).toEqual([
+      'box@-1 > db@-1', 'box@-1 > wiki@0', 'db@-1 > wiki@0', 'feed@-1 > wiki@0', 'wiki@0 > feed@1',
+    ])
+  })
+  it('keeps relations with a selected tag and what they join, computed tags included', () => {
+    expect(levels('wiki', Infinity, ['hosts'])).toEqual([['db', 'box'], ['wiki']])
+    expect(levels('wiki', Infinity, ['data'])).toEqual([['db', 'feed'], ['wiki']])
+    expect(links('box', 1, ['hosts'])).toEqual(['box@0 > db@1', 'box@0 > wiki@1'])
+    expect(links('box', 1, ['data'])).toEqual(['db@1 > wiki@1'])
+    expect(levels('box', 1, ['spare'])).toEqual([['box']])
+  })
+  it('offers the relation tags in use and keeps a selected one', () => {
+    const listed = (selected: Array<string>) =>
+      listLinkTagOptions(build('box', 1), source.tags, selected).map((o) => `${o.tag.slug}:${o.count}`)
+    expect(listed([])).toEqual(['data:1', 'hosts:2'])
+    expect(listed(['spare'])).toEqual(['data:1', 'hosts:2', 'spare:0'])
   })
 })
