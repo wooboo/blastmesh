@@ -8,6 +8,7 @@ import {
 } from 'drizzle-orm/sqlite-core'
 
 import type { IncidentTold } from '../domain/alerts'
+import { ALERT_SEVERITIES } from '../domain/severity'
 
 export const DEFAULT_GRAPH_ID = 'graph-default'
 export const DEFAULT_GRAPH_SLUG = 'default'
@@ -283,6 +284,9 @@ export const alertStates = sqliteTable('alert_states', {
   key: text('key').primaryKey(),
   name: text('name').notNull(),
   phase: text('phase', { enum: ['pending', 'firing', 'suppressed'] }).notNull(),
+  severity: text('severity', { enum: ALERT_SEVERITIES })
+    .notNull()
+    .default('warning'),
   reason: text('reason').notNull(),
   since: text('since').notNull(),
   graceSince: text('grace_since').notNull(),
@@ -328,7 +332,7 @@ export const alertNotifications = sqliteTable(
     recipientName: text('recipient_name').notNull(),
     title: text('title').notNull(),
     body: text('body').notNull(),
-    priority: text('priority', { enum: ['high', 'default', 'low'] }).notNull(),
+    severity: text('priority', { enum: ALERT_SEVERITIES }).notNull(),
     createdAt: text('created_at').notNull(),
   },
   (table) => [index('alert_notifications_created_idx').on(table.createdAt)],

@@ -18,6 +18,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ntfyAppLink } from '@/domain/ntfy-link'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
+import { compareSeverity, SEVERITY_LABELS, type AlertSeverity } from '@/domain/severity'
 import type { AlertsOverview } from '@/server/alerts/engine'
 import {
   deleteAlertRecipientFn,
@@ -85,12 +86,23 @@ function describeMember(m: AlertMember): string {
   return m.root ? 'root cause' : 'down, linked to the cause'
 }
 
+const SEVERITY_CLASSES: Readonly<Record<AlertSeverity, string>> = {
+  critical: 'border-transparent bg-red-600 text-white',
+  warning: 'border-transparent bg-amber-400 text-black',
+  info: 'border-transparent bg-sky-600 text-white',
+}
+
+function SeverityBadge({ severity }: { readonly severity: AlertSeverity }) {
+  return <Badge className={SEVERITY_CLASSES[severity]}>{SEVERITY_LABELS[severity]}</Badge>
+}
+
 function MemberRow({ member }: { readonly member: AlertMember }) {
   return (
     <li className="space-y-0.5 py-2">
       <div className="flex flex-wrap items-center gap-2">
+        <SeverityBadge severity={member.severity} />
         <span className="text-sm font-medium">{member.name}</span>
-        <Badge variant={member.root ? 'destructive' : 'outline'}>
+        <Badge variant="outline">
           {describeMember(member)}
         </Badge>
       </div>
@@ -103,7 +115,12 @@ function MemberRow({ member }: { readonly member: AlertMember }) {
 
 function sortMembers(members: ReadonlyArray<AlertMember>) {
   const rank = (m: AlertMember) => (m.root ? 0 : m.suppressedBy === null ? 1 : 2)
-  return [...members].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+  return [...members].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      compareSeverity(a.severity, b.severity) ||
+      a.name.localeCompare(b.name),
+  )
 }
 
 function Deliveries({ items }: { readonly items: Notification['deliveries'] }) {

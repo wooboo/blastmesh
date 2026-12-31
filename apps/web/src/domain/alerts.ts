@@ -12,6 +12,7 @@ import {
   parsePositiveNumber,
   type ComponentJob,
 } from './jobs'
+import { CRITICAL_TAG, type AlertSeverity } from './severity'
 import { getTagSchedulePhase } from './tag-schedules'
 
 /** Silences the outage of a component, for machines that are off at times. Its jobs still alert. */
@@ -33,6 +34,7 @@ export interface AlertState {
   readonly key: string
   readonly name: string
   readonly phase: AlertPhase
+  readonly severity: AlertSeverity
   readonly reason: string
   /** When the component went down. */
   readonly since: string
@@ -54,10 +56,16 @@ export interface AlertComponent {
   readonly ownerGroup: string | null
 }
 
+/** A cause as a recipient was told about it. */
+export interface ToldCause extends AlertComponent {
+  /** Missing in incidents from before levels existed. */
+  readonly severity?: AlertSeverity
+}
+
 /** What one recipient already knows about an incident. */
 export interface IncidentTold {
   readonly recipientId: string
-  readonly causes: ReadonlyArray<AlertComponent>
+  readonly causes: ReadonlyArray<ToldCause>
   /** Keys of the recipient's own components reported to them as affected. */
   readonly affected: ReadonlyArray<string>
   readonly lastNotifiedAt: string
@@ -99,6 +107,7 @@ export interface AlertGraph {
 
 /** A component that is down on its own account, not because of a hard upstream. */
 export interface IncidentCause extends AlertComponent {
+  readonly severity: AlertSeverity
   readonly reason: string
   readonly since: string
   readonly root: boolean
@@ -127,6 +136,7 @@ interface Observation extends AlertComponent {
   /** Position used to break ties, so results do not depend on input order. */
   readonly order: string
   readonly down: boolean
+  readonly severity: AlertSeverity
   readonly reason: string
   readonly maintenance: string | null
   readonly suppressor: { readonly key: string; readonly name: string } | null
@@ -238,12 +248,14 @@ function observeGraph(
   const byId = new Map(graph.components.map((c) => [c.id, c]))
   const down = new Set<string>()
   const muted = new Set<string>()
+  const critical = new Set<string>()
   for (const c of graph.components) {
     for (const tagId of c.tagIds) {
       const slug = tagSlugById.get(tagId)
       if (!slug) continue
       if (downTags.has(slug)) down.add(c.id)
       if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
+      if (slug === CRITICAL_TAG) critical.add(c.id)
     }
   }
   const maintenance = findMaintenance(graph, tagSlugById, nowMs)
@@ -354,6 +366,10 @@ function observeGraph(
       ownerGroup: c.ownerGroup,
       order: c.slug,
       down: isDown,
+      // An outage is as serious as the most serious component it takes down.
+      severity: [c.id, ...below].some((id) => critical.has(id) && down.has(id))
+        ? 'critical'
+        : 'warning',
       reason: isDown ? describeReason(c) : '',
       maintenance: findMaintenanceFor(c.id),
       suppressor: isDown ? findSuppressor(c.id) : null,
@@ -377,6 +393,7 @@ function observeGraph(
         ownerGroup: c.ownerGroup,
         order: `${c.slug}#${job.id}`,
         down: failing,
+        severity: job.severity,
         reason: describeJobFailure(job),
         maintenance: own.maintenance,
         suppressor: failing
@@ -416,6 +433,7 @@ function observeProbe(
     ownerGroup: null,
     order: PROBE_SILENT_KEY,
     down: isDown,
+    severity: 'critical',
     reason: isDown
       ? 'the probe stopped reporting, so component statuses are out of date'
       : '',
@@ -451,6 +469,7 @@ function stepComponent(
     return {
       ...prev,
       name: obs.name,
+      severity: obs.severity,
       reason: obs.reason,
       recoveringSince: null,
       suppressedBy,
@@ -460,6 +479,7 @@ function stepComponent(
   const base = {
     key: obs.key,
     name: obs.name,
+    severity: obs.severity,
     reason: obs.reason,
     since: prev?.since ?? nowIso,
     recoveringSince: null,
@@ -642,6 +662,7 @@ export function evaluateAlerts(params: {
           key: obs.key,
           name: obs.name,
           ownerGroup: obs.ownerGroup,
+          severity: obs.severity,
           reason: obs.reason,
           since: state.since,
           root: !own.some((other) => isAbove(other.obs, obs)),

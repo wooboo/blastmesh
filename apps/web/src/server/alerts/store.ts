@@ -2,9 +2,10 @@ import crypto from 'node:crypto'
 import { and, asc, desc, eq, inArray, lt, lte } from 'drizzle-orm'
 import type { AppDatabase } from '@/db/client'
 import * as schema from '@/db/schema'
-import type { AlertMessage, AlertPriority } from '@/domain/alert-routing'
+import type { AlertMessage } from '@/domain/alert-routing'
 import type { AlertState, IncidentState } from '@/domain/alerts'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
+import type { AlertSeverity } from '@/domain/severity'
 import type { AlertChannelId } from './channels'
 
 export type NotificationKind = 'alert' | 'test'
@@ -15,7 +16,7 @@ export interface NotificationRecord {
   readonly kind: NotificationKind
   readonly recipientId: string
   readonly recipientName: string
-  readonly priority: AlertPriority
+  readonly severity: AlertSeverity
   readonly title: string
   readonly body: string
   readonly createdAt: string
@@ -155,7 +156,7 @@ export function listDueDeliveries(
       recipientId: schema.alertNotifications.recipientId,
       title: schema.alertNotifications.title,
       body: schema.alertNotifications.body,
-      priority: schema.alertNotifications.priority,
+      severity: schema.alertNotifications.severity,
       createdAt: schema.alertNotifications.createdAt,
     })
     .from(schema.alertDeliveries)

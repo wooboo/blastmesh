@@ -1,4 +1,5 @@
 import type { ComponentItem } from './schema'
+import { parseSeverity, type AlertSeverity } from './severity'
 
 /** Node tag shown while at least one of the component's jobs is failing. */
 export const JOB_FAILING_TAG = 'job.failing'
@@ -26,6 +27,8 @@ export interface ComponentJob {
    * for several components. A failure of that run explains why this job is overdue.
    */
   readonly upstream: string | null
+  /** Level of its alert: from the failed report, else set on the job, else a warning. */
+  readonly severity: AlertSeverity
 }
 
 type WithFields = Pick<ComponentItem, 'customFields'>
@@ -79,6 +82,12 @@ export function listJobs(component: WithFields): ReadonlyArray<ComponentJob> {
           message: text(jobField(id, 'message')),
           durationSeconds: typeof duration === 'number' ? duration : null,
           upstream: text(jobField(id, 'upstream')),
+          severity:
+            (status === 'fail'
+              ? parseSeverity(f[jobField(id, 'last_severity')])
+              : null) ??
+            parseSeverity(f[jobField(id, 'severity')]) ??
+            'warning',
         },
       ]
     })

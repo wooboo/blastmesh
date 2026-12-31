@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { ALERT_SEVERITIES } from './severity'
 
 export const RoleSchema = Schema.Literals(['admin', 'component_owner', 'user'])
 export type Role = typeof RoleSchema.Type
@@ -611,6 +612,8 @@ export const CheckinBodySchema = Schema.Struct({
   status: Schema.Literals(['ok', 'fail']),
   message: Schema.optional(Schema.NullOr(Schema.String)),
   durationSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** Level of the alert about a failed job; the job's own level when left out. */
+  severity: Schema.optional(Schema.NullOr(Schema.Literals(ALERT_SEVERITIES))),
 })
 export type CheckinBody = typeof CheckinBodySchema.Type
 

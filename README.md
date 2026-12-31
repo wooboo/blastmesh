@@ -85,6 +85,8 @@ curl -X POST "https://blastmesh.example.com/api/v1/nodes/cloud/checkin?job=offsi
 
 A component can have several jobs, listed at the top of its details. A failing or missing one tags the component `job.failing` and alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
 
+A failing job is a warning. Set `checkin.<job>.severity` to `critical` or `info` to change that, or send `severity` with a failed report, for example when only some findings of a scan are urgent.
+
 When one run reports for several components, such as a backup of many databases, give the run a job of its own and set `checkin.<job>.upstream` to it (`<slug>#<job>`) on every other component. If the run dies, only the run alerts: it explains the jobs that are overdue because of it. A job that reports `fail` always alerts itself. Report the run first.
 
 `BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
@@ -94,6 +96,15 @@ When one run reports for several components, such as a backup of many databases,
 The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in SQLite, so a restart neither repeats nor loses an alert.
 
 - **Timing**: an alert goes out after 3 minutes down, a recovery after 1 minute of stable health, a reminder every 24 hours.
+- **Levels**: every alert is critical, a warning or information. The outage of a component with the tag `critical`, or one that takes such a component down, is critical, and so is a silent probe. Any other outage is a warning. Recoveries and "affected by somebody else's outage" are information. A message has the level of its most serious news.
+
+  | Level | ntfy priority | Telegram | Reminder |
+  |---|---|---|---|
+  | Critical | 5 (max) | with sound | daily |
+  | Warning | 3 (default) | with sound | daily |
+  | Info | 2 (low) | silent | none |
+
+  A problem that becomes more serious is reported again.
 - **Incidents**: down components connected through `hard`, `degraded`, or `async` dependencies form one incident with one message, root causes first. A path may run through healthy components only over `hard` edges. A component below a down `hard` upstream is listed under that cause instead of alerting on its own. Components that join later are reported in one short update.
 - **Recipients**: a component belongs to every recipient whose groups include its owner group. The default recipient, set in the environment, gets everything nobody else covers. Admins add recipients on `/alerts`. People hear about the causes they own. If they only own affected components, they get one short low-priority message.
 - **Silence**: turn off "Alert when down" on a component, or give it the tag `alerts-muted`, for example for a machine that is not always on. Its failing jobs and its dependents still alert, except for jobs that are overdue while it is down. Planned downtime and active schedules of a tag with `maintenance` or `downtime` in its slug silence the component and everything downstream.

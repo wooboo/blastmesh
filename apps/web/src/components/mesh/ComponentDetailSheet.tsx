@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { ALERTS_MUTED_TAG } from '@/domain/alerts'
+import { CRITICAL_TAG, SEVERITY_LABELS } from '@/domain/severity'
 import { TagScheduleDialog } from '@/components/TagScheduleDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -324,6 +325,13 @@ export function ComponentDetailSheet({
     (t) => t.scope === 'node' && t.slug === ALERTS_MUTED_TAG,
   )
   const alertsMuted = Boolean(mutedTag && component.tagIds.includes(mutedTag.id))
+
+  const isCritical = snapshot.tags.some(
+    (t) =>
+      t.scope === 'node' &&
+      t.slug === CRITICAL_TAG &&
+      component.tagIds.includes(t.id),
+  )
 
   async function handleToggleAlertsMuted(muted: boolean) {
     if (!component || !canEdit) return
@@ -1819,9 +1827,13 @@ export function ComponentDetailSheet({
             </p>
             <div className="mt-3 flex items-center justify-between gap-3 border-t pt-3">
               <div>
-                <div className="text-sm font-medium">Alert when down</div>
+                <div className="text-sm font-medium">
+                  Alert when down:{' '}
+                  {SEVERITY_LABELS[isCritical ? 'critical' : 'warning'].toLowerCase()}
+                </div>
                 <p className="text-xs text-muted-foreground">
-                  Goes to the owner group&rsquo;s recipient. Failing jobs alert
+                  {isCritical ? 'Remove' : 'Add'} the tag{' '}
+                  <code>{CRITICAL_TAG}</code> to change the level. Failing jobs alert
                   either way. See the{' '}
                   <Link to="/alerts" className="underline underline-offset-2">
                     Alerts

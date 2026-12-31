@@ -7,7 +7,15 @@ import {
   type IncidentState,
   type IncidentTold,
   type OpenIncident,
+  type ToldCause,
 } from './alerts'
+import {
+  ALERT_SEVERITIES,
+  SEVERITY_LABELS,
+  compareSeverity,
+  maxSeverity,
+  type AlertSeverity,
+} from './severity'
 
 /** The recipient defined by the server environment; it also gets everything unowned. */
 export const DEFAULT_RECIPIENT_ID = 'default'
@@ -18,12 +26,10 @@ export interface AlertRecipient {
   readonly groups: ReadonlyArray<string>
 }
 
-export type AlertPriority = 'high' | 'default' | 'low'
-
 export interface AlertMessage {
   readonly title: string
   readonly body: string
-  readonly priority: AlertPriority
+  readonly severity: AlertSeverity
 }
 
 export interface RecipientMessage {
@@ -47,6 +53,7 @@ interface Section {
   readonly known: ReadonlyArray<AlertComponent>
 }
 
+const SEVERITY_ICONS = { critical: '🔴', warning: '🟠', info: '🔵' } as const
 const MAX_NAMES = 8
 const MAX_REASON = 200
 
@@ -83,6 +90,11 @@ const refOf = ({ key, name, ownerGroup }: AlertComponent): AlertComponent => ({
   ownerGroup,
 })
 
+const toldOf = (c: IncidentCause): ToldCause => ({
+  ...refOf(c),
+  severity: c.severity,
+})
+
 /** Who owns what. A group nobody covers falls back to the default recipient. */
 function createOwnership(recipients: ReadonlyArray<AlertRecipient>) {
   const covered = new Set(recipients.flatMap((r) => r.groups))
@@ -103,12 +115,17 @@ function createOwnership(recipients: ReadonlyArray<AlertRecipient>) {
 type Ownership = ReturnType<typeof createOwnership>
 
 function renderMessage(
-  sections: ReadonlyArray<Section>,
+  unsorted: ReadonlyArray<Section>,
   ownership: Ownership,
   recipient: AlertRecipient,
   nowMs: number,
   timeZone: string | undefined,
 ): AlertMessage {
+  const severityOf = (s: Section) => maxSeverity(s.own.map((c) => c.severity))
+  // A long message is cut at the end, so the most serious news comes first.
+  const sections = [...unsorted].sort((a, b) =>
+    compareSeverity(severityOf(a), severityOf(b)),
+  )
   const titles: Array<string> = []
   const lines: Array<string> = []
   const context: Array<AlertComponent> = []
@@ -121,9 +138,15 @@ function renderMessage(
 
   const owned = (kind: SectionKind) =>
     sections.filter((s) => s.kind === kind).flatMap((s) => s.own)
-  addTitle('🔴 Down', owned('down'))
-  addTitle('🔴 Also down', owned('update'))
-  addTitle('⏰ Still down', owned('reminder'))
+  for (const severity of ALERT_SEVERITIES) {
+    const label = SEVERITY_LABELS[severity]
+    const icon = SEVERITY_ICONS[severity]
+    const pick = (kind: SectionKind) =>
+      owned(kind).filter((c) => c.severity === severity)
+    addTitle(`${icon} ${label}`, pick('down'))
+    addTitle(`${icon} Also ${label.toLowerCase()}`, pick('update'))
+    addTitle(`⏰ Still ${label.toLowerCase()}`, pick('reminder'))
+  }
   addTitle(
     '🟡 Affected',
     sections.filter((s) => s.own.length === 0).flatMap((s) => s.ownAffected),
@@ -150,12 +173,12 @@ function renderMessage(
       )
       continue
     }
-    const icon = s.kind === 'reminder' ? '⏰' : '🔴'
     const hasRoot = s.own.some((c) => c.root)
     for (const cause of s.own) {
       const nested = hasRoot && !cause.root
+      const icon = SEVERITY_ICONS[cause.severity]
       const reason = cause.reason.slice(0, MAX_REASON)
-      lines.push(`${nested ? '   ↳' : icon} ${ownership.withGap(cause)}: ${reason}`)
+      lines.push(`${nested ? `   ↳ ${icon}` : icon} ${ownership.withGap(cause)}: ${reason}`)
       lines.push(`${nested ? '   ' : ''}   since ${formatTime(cause.since, timeZone)} (${age(cause.since)})`)
     }
     const ownKeys = new Set(s.own.map((c) => c.key))
@@ -174,18 +197,11 @@ function renderMessage(
     lines.push(`Also down: ${listNames(others, 3)}`)
   }
 
-  const live = sections.filter((s) => s.kind !== 'recovered')
-  const ownsSomething =
-    live.some((s) => s.own.length > 0) ||
-    sections.some((s) => s.back.some((c) => ownership.owns(recipient, c)))
   return {
     title: titles.join(' · '),
     body: lines.join('\n'),
-    priority: live.some((s) => s.own.length > 0)
-      ? 'high'
-      : ownsSomething
-        ? 'default'
-        : 'low',
+    // Recoveries and other people's outages are only information.
+    severity: maxSeverity(sections.map(severityOf)),
   }
 }
 
@@ -261,7 +277,7 @@ export function routeAlerts(params: {
         // behind a new upstream cause stay, so they are not announced again.
         causes: uniqueByKey([
           ...before.filter((c) => !isUpdate || stillDown.has(c.key)),
-          ...causes.map(refOf),
+          ...causes.map(toldOf),
         ]),
         affected: [
           ...new Set([...(told?.affected ?? []), ...hits(causes).map((c) => c.key)]),
@@ -273,11 +289,18 @@ export function routeAlerts(params: {
 
     if (!told) return tellNow('down', causes)
 
-    const knownCauses = new Set(told.causes.map((c) => c.key))
-    const knownAffected = new Set([...told.affected, ...knownCauses])
+    const knownCauses = new Map(
+      told.causes.map((c) => [c.key, c.severity ?? 'critical']),
+    )
+    const knownAffected = new Set([...told.affected, ...knownCauses.keys()])
+    // A known cause is news again when it becomes more serious.
+    const isNews = ({ key, severity }: IncidentCause) => {
+      const before = knownCauses.get(key)
+      return before === undefined || compareSeverity(severity, before) < 0
+    }
     const news = causes.filter(
       (c) =>
-        !knownCauses.has(c.key) &&
+        isNews(c) &&
         (mine(c) || hits([c]).some((h) => !knownAffected.has(h.key))),
     )
     if (news.length > 0) {
@@ -286,7 +309,8 @@ export function routeAlerts(params: {
       if (Date.parse(dueAt) > nowMs) return { ...told, updateDueAt: dueAt }
       return tellNow('update', news)
     }
-    if (nowMs - Date.parse(told.lastNotifiedAt) >= timing.reminderMs) {
+    const lasting = causes.some((c) => c.severity !== 'info')
+    if (lasting && nowMs - Date.parse(told.lastNotifiedAt) >= timing.reminderMs) {
       return tellNow('reminder', causes)
     }
     return { ...told, updateDueAt: null }

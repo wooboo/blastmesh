@@ -28,7 +28,7 @@ function setup() {
         notifications: [
           {
             recipient: { id: recipientId, name: recipientId },
-            message: { title: 't', body: 'b', priority: 'high' },
+            message: { title: 't', body: 'b', severity: 'critical' },
             channels: ['ntfy', 'email'],
           },
         ],

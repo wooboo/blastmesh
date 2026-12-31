@@ -7,7 +7,7 @@ import { DeliveryError, isValidAddress, loadAlertChannels } from './channels'
 const ALERT = {
   title: '🔴 Down: a',
   body: 'zażółć\nsecond line',
-  priority: 'high',
+  severity: 'critical',
 } as const
 
 const closers: Array<() => void> = []
@@ -133,7 +133,7 @@ describe('sending', () => {
           topic: 'other-topic',
           title: ALERT.title,
           message: ALERT.body,
-          priority: 4,
+          priority: 5,
           click: 'https://mesh.example.com/alerts',
         },
       },
@@ -143,7 +143,7 @@ describe('sending', () => {
   it('sends a Telegram message', async () => {
     const { url, seen } = await httpReceiver()
     const env = { TELEGRAM_BOT_TOKEN: '1:secret', TELEGRAM_API_URL: url }
-    await channel(env, 'telegram').send('-100', { ...ALERT, priority: 'low' })
+    await channel(env, 'telegram').send('-100', { ...ALERT, severity: 'info' })
     expect(seen[0]).toMatchObject({
       url: '/bot1:secret/sendMessage',
       body: { chat_id: '-100', text: `${ALERT.title}\n\n${ALERT.body}`, disable_notification: true },

@@ -40,7 +40,8 @@ type Env = Readonly<Record<string, string | undefined>>
 const SEND_TIMEOUT_MS = 15_000
 const TELEGRAM_MAX_CHARS = 4_000
 const NTFY_MAX_CHARS = 3_500
-const NTFY_PRIORITY = { high: 4, default: 3, low: 2 } as const
+// 5 rings longer and can be let through Do not disturb; 2 makes no sound.
+const NTFY_PRIORITY = { critical: 5, warning: 3, info: 2 } as const
 
 const ADDRESS_PATTERNS: Readonly<Record<AlertChannelId, RegExp>> = {
   ntfy: /^[\w-]{1,64}$/,
@@ -152,7 +153,7 @@ export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
           topic,
           title: truncate(alert.title, 200),
           message: truncate(alert.body, NTFY_MAX_CHARS),
-          priority: NTFY_PRIORITY[alert.priority],
+          priority: NTFY_PRIORITY[alert.severity],
           ...(click ? { click } : {}),
         }),
     })
@@ -225,7 +226,7 @@ export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
             TELEGRAM_MAX_CHARS,
           ),
           link_preview_options: { is_disabled: true },
-          disable_notification: alert.priority !== 'high',
+          disable_notification: alert.severity === 'info',
         }),
     })
   }

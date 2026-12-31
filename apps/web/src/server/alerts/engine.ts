@@ -13,6 +13,7 @@ import {
   type AlertRecipient,
 } from '@/domain/alert-routing'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
+import { compareSeverity, maxSeverity } from '@/domain/severity'
 import { publishMeshEvent } from '../realtime'
 import { appRuntime } from '../runtime'
 import { BlastMeshService } from '../service'
@@ -303,11 +304,15 @@ export function getAlertsOverview(isAdmin: boolean) {
   return {
     engine: getAlertEngineHealth(),
     channels: status,
-    incidents: listIncidents(db).map(({ id, startedAt }) => ({
-      id,
-      startedAt,
-      members: states.filter((s) => s.incidentId === id),
-    })),
+    // The most serious first, then the oldest.
+    incidents: listIncidents(db)
+      .map(({ id, startedAt }) => {
+        const members = states.filter((s) => s.incidentId === id)
+        const causes = members.filter((s) => s.suppressedBy === null)
+        const severity = maxSeverity(causes.map((s) => s.severity))
+        return { id, startedAt, severity, members }
+      })
+      .sort((a, b) => compareSeverity(a.severity, b.severity)),
     /** Down, but still in the grace period or explained by something else. */
     waiting: states.filter((s) => s.incidentId === null),
     notifications: listNotifications(db).map(({ recipientId: _id, recipientName, ...n }) => ({
@@ -373,7 +378,7 @@ export async function sendTestNotification(recipientId: string) {
       message: {
         title: '🔔 BlastMesh test',
         body: 'This is a test. Alerts will arrive here.',
-        priority: 'default',
+        severity: 'warning',
       },
       channels: recipient.channels,
     },

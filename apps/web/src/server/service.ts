@@ -2029,7 +2029,11 @@ export const BlastMeshServiceLive = Layer.effect(
               graph.slug,
               jobId,
               input.status !== 'ok',
-              { ...result, expected_since: null },
+              {
+                ...result,
+                last_severity: input.severity ?? null,
+                expected_since: null,
+              },
             )
           }
           // Also keeps the narrow check-in token away from probed components.

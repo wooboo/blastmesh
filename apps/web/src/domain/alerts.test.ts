@@ -26,6 +26,7 @@ class Mesh {
   down = new Set<string>()
   muted = new Set<string>()
   maintenance = new Set<string>()
+  critical = new Set<string>()
   /** Failing jobs: component id to job id. */
   failingJobs = new Map<string, string>()
   /** Extra custom fields by component id. */
@@ -74,6 +75,7 @@ class Mesh {
           tagIds: [
             ...(this.down.has(id) ? ['probe.status.down'] : []),
             ...(this.muted.has(id) ? [ALERTS_MUTED_TAG] : []),
+            ...(this.critical.has(id) ? ['critical'] : []),
           ],
           customFields: {
             ...this.fields[id],
@@ -100,7 +102,7 @@ class Mesh {
         createdAt: iso,
         updatedAt: iso,
       })),
-      tags: [tag('probe.status.down'), tag(ALERTS_MUTED_TAG)],
+      tags: [tag('probe.status.down'), tag(ALERTS_MUTED_TAG), tag('critical')],
       events: [...this.maintenance].map((componentId) => ({
         id: `evt-${componentId}`,
         componentId,
@@ -159,8 +161,8 @@ describe('single component', () => {
     expect(m.run(2 * MIN + 45_000)).toEqual([])
     const [alert, ...rest] = m.run(5 * MIN)
     expect(rest).toEqual([])
-    expect(alert).toMatchObject({ title: '🔴 Down: a', priority: 'high' })
-    expect(alert!.body).toContain('🔴 a: probe reports it down')
+    expect(alert).toMatchObject({ title: '🟠 Warning: a', severity: 'warning' })
+    expect(alert!.body).toContain('🟠 a: probe reports it down')
 
     m.down.clear()
     expect(m.run(45_000)).toEqual([])
@@ -178,7 +180,7 @@ describe('single component', () => {
     m.down.clear()
     expect(m.run(HOUR)).toEqual([])
     m.down.add('a')
-    expect(titles(m.run(4 * MIN))).toEqual(['🔴 Down: a'])
+    expect(titles(m.run(4 * MIN))).toEqual(['🟠 Warning: a'])
     m.down.clear()
     m.run(30_000)
     m.down.add('a')
@@ -190,7 +192,7 @@ describe('single component', () => {
     m.muted.add('a')
     m.down = new Set(['a', 'b'])
     const sent = m.run(4 * MIN)
-    expect(titles(sent)).toEqual(['🔴 Down: b'])
+    expect(titles(sent)).toEqual(['🟠 Warning: b'])
     expect(sent[0]!.body).not.toContain('a:')
   })
 
@@ -200,7 +202,7 @@ describe('single component', () => {
     m.down = new Set(['a', 'b'])
     expect(m.run(10 * MIN)).toEqual([])
     m.maintenance.clear()
-    expect(titles(m.run(4 * MIN))).toEqual(['🔴 Down: a'])
+    expect(titles(m.run(4 * MIN))).toEqual(['🟠 Warning: a'])
   })
 })
 
@@ -209,7 +211,7 @@ describe('incidents', () => {
     const m = new Mesh(['a', 'b', 'c', 'd'], [['a', 'b'], ['b', 'c'], ['c', 'd']])
     m.down = new Set(['a', 'c'])
     const sent = m.run(10 * MIN)
-    expect(titles(sent)).toEqual(['🔴 Down: a'])
+    expect(titles(sent)).toEqual(['🟠 Warning: a'])
     expect(sent[0]!.body).toContain('down with it: c')
     expect(sent[0]!.body).toContain('affects: b, d')
     m.down.add('b')
@@ -223,8 +225,8 @@ describe('incidents', () => {
       const m = new Mesh(['z-root', 'app'], [['z-root', 'app', type]])
       m.down = new Set(['z-root', 'app'])
       const sent = m.run(4 * MIN)
-      expect(titles(sent)).toEqual(['🔴 Down: z-root, app'])
-      expect(sent[0]!.body).toMatch(/🔴 z-root:[^]*↳ app:/)
+      expect(titles(sent)).toEqual(['🟠 Warning: z-root, app'])
+      expect(sent[0]!.body).toMatch(/🟠 z-root:[^]*↳ 🟠 app:/)
       expect(m.incidents).toHaveLength(1)
     },
   )
@@ -244,7 +246,7 @@ describe('incidents', () => {
     m.down = new Set(['job1', 'job2'])
     const sent = m.run(4 * MIN)
     expect(sent).toHaveLength(1)
-    expect(sent[0]!.body).toMatch(/🔴 job1:[^]*🔴 job2:/)
+    expect(sent[0]!.body).toMatch(/🟠 job1:[^]*🟠 job2:/)
     expect(m.incidents).toHaveLength(2)
     m.down.delete('job1')
     expect(titles(m.run(2 * MIN))).toEqual(['✅ Recovered: job1'])
@@ -271,7 +273,7 @@ describe('incidents', () => {
     m.run(MIN)
     m.down.add('c')
     const sent = m.run(20 * MIN)
-    expect(titles(sent)).toEqual(['🔴 Also down: b, c'])
+    expect(titles(sent)).toEqual(['🟠 Also warning: b, c'])
     expect(sent[0]!.body).toContain('same incident as a')
     expect(m.incidents).toHaveLength(1)
   })
@@ -285,7 +287,7 @@ describe('incidents', () => {
     expect(m.incidents).toHaveLength(2)
     const oldest = m.incidents[0]!
     m.down.add('up')
-    expect(titles(m.run(HOUR))).toEqual(['🔴 Also down: up'])
+    expect(titles(m.run(HOUR))).toEqual(['🟠 Also warning: up'])
     expect(m.incidents).toHaveLength(1)
     expect(m.incidents[0]).toMatchObject({ id: oldest.id, startedAt: oldest.startedAt })
     m.down.clear()
@@ -303,7 +305,7 @@ describe('incidents', () => {
     // A fresh grace period first, then one coalesced update.
     expect(m.run(3 * MIN)).toEqual([])
     const sent = m.run(10 * MIN)
-    expect(titles(sent)).toEqual(['🔴 Also down: b'])
+    expect(titles(sent)).toEqual(['🟠 Also warning: b'])
     expect(sent[0]!.body).toContain('recovered meanwhile: a')
     expect(m.incidents[0]!.id).toBe(id)
     m.down.clear()
@@ -325,15 +327,15 @@ describe('incidents', () => {
     m.down = new Set(['a', 'b'])
     m.run(4 * MIN)
     expect(titles(m.run(49 * HOUR))).toEqual([
-      '⏰ Still down: a, b',
-      '⏰ Still down: a, b',
+      '⏰ Still warning: a, b',
+      '⏰ Still warning: a, b',
     ])
   })
 
   it('keeps one cause in a dependency cycle', () => {
     const m = new Mesh(['a', 'b'], [['a', 'b'], ['b', 'a']])
     m.down = new Set(['a', 'b'])
-    expect(titles(m.run(HOUR))).toEqual(['🔴 Down: a'])
+    expect(titles(m.run(HOUR))).toEqual(['🟠 Warning: a'])
   })
 
   it('drops a muted or deleted component without claiming it recovered', () => {
@@ -364,14 +366,14 @@ describe('recipients', () => {
     const sent = m.run(4 * MIN)
     expect(sent).toHaveLength(2)
     const { anna, ben } = byRecipient(sent)
-    expect(anna!.title).toBe('🔴 Down: a')
+    expect(anna!.title).toBe('🟠 Warning: a')
     expect(anna!.body.split('\n').at(-1)).toBe('Also down: b (owner team-b)')
-    expect(ben!.title).toBe('🔴 Down: b')
+    expect(ben!.title).toBe('🟠 Warning: b')
     expect(ben!.body.split('\n').at(-1)).toBe('Also down: a (owner team-a)')
     expect(m.incidents).toHaveLength(1)
   })
 
-  it('tells the owner of an affected component briefly, at low priority', () => {
+  it('tells the owner of an affected component briefly, as information', () => {
     const m = setup(['a', 'b', 'b2', 'other'], [['a', 'b'], ['a', 'b2'], ['a', 'other']], {
       a: 'team-a',
       b: 'team-b',
@@ -383,7 +385,7 @@ describe('recipients', () => {
     expect(ben).toMatchObject({
       title: '🟡 Affected: b, b2',
       body: '🟡 Your b, b2 are affected by a (owner team-a)',
-      priority: 'low',
+      severity: 'info',
     })
     expect(fallback!.body).toBe('🟡 Your other is affected by a (owner team-a)')
   })
@@ -401,8 +403,8 @@ describe('recipients', () => {
     m.down = new Set(['free', 'orphan'])
     const sent = m.run(4 * MIN)
     expect(sent.map((s) => s.to)).toEqual(['default'])
-    expect(sent[0]!.body).toContain('🔴 free: ')
-    expect(sent[0]!.body).toContain('🔴 orphan (no recipient for team-gone): ')
+    expect(sent[0]!.body).toContain('🟠 free: ')
+    expect(sent[0]!.body).toContain('🟠 orphan (no recipient for team-gone): ')
   })
 
   it('does not mark groups the default recipient covers', () => {
@@ -425,7 +427,7 @@ describe('recipients', () => {
     const sent = m.run(HOUR)
     expect(m.incidents).toHaveLength(1)
     // Nothing Anna owns changed, so only Ben hears about it, and as a first message.
-    expect(sent.map((s) => [s.to, s.title])).toEqual([['ben', '🔴 Down: up']])
+    expect(sent.map((s) => [s.to, s.title])).toEqual([['ben', '🟠 Warning: up']])
     expect(sent[0]!.body).toContain('Also down: a (owner team-a), a2 (owner team-a)')
   })
 
@@ -440,8 +442,81 @@ describe('recipients', () => {
     m.recipients = [ALL, ANNA, BEN]
     const sent = byRecipient(m.run(4 * MIN))
     expect(Object.keys(sent)).toEqual(['default', 'anna'])
-    expect(sent['anna']).toMatchObject({ title: '✅ Recovered: a', priority: 'default' })
-    expect(sent['default']).toMatchObject({ priority: 'low' })
+    expect(sent['anna']).toMatchObject({ title: '✅ Recovered: a', severity: 'info' })
+    expect(sent['default']).toMatchObject({ severity: 'info' })
+  })
+})
+
+describe('levels', () => {
+  const backup = (status: string, extra: Record<string, string> = {}) => ({
+    'checkin.backup.max_age_minutes': 60,
+    'checkin.backup.last_status': status,
+    ...extra,
+  })
+
+  it('is critical when a critical component is down or taken down', () => {
+    const m = new Mesh(['db', 'web', 'wiki'], [['db', 'web']])
+    m.critical.add('web')
+    m.down = new Set(['db', 'wiki'])
+    // web still looks healthy, so nothing critical is known to be down yet.
+    expect(m.run(4 * MIN)).toMatchObject([
+      { title: '🟠 Warning: db, wiki', severity: 'warning' },
+    ])
+    m.down.add('web')
+    const [raised, ...rest] = m.run(10 * MIN)
+    expect(rest).toEqual([])
+    expect(raised).toMatchObject({ title: '🔴 Also critical: db', severity: 'critical' })
+    expect(raised!.body).toContain('🔴 db: ')
+  })
+
+  it('puts the most serious news first', () => {
+    const m = new Mesh(['a', 'b'])
+    m.critical.add('b')
+    m.down = new Set(['a', 'b'])
+    const [message] = m.run(4 * MIN)
+    expect(message).toMatchObject({
+      title: '🔴 Critical: b · 🟠 Warning: a',
+      severity: 'critical',
+    })
+    expect(message!.body).toMatch(/^🔴 b:[^]*🟠 a:/)
+  })
+
+  it('takes the level of a job from its report, then from the job', () => {
+    const level = (fields: Record<string, string | number>) => {
+      const m = new Mesh(['a'])
+      m.critical.add('a')
+      m.fields = { a: fields }
+      return m.run(4 * MIN)[0]?.severity
+    }
+    expect(level(backup('fail'))).toBe('warning')
+    expect(level(backup('fail', { 'checkin.backup.severity': 'info' }))).toBe('info')
+    const reported = { 'checkin.backup.last_severity': 'critical' }
+    expect(level(backup('fail', reported))).toBe('critical')
+    // A missing report says nothing about how serious the last one was.
+    expect(level(backup('overdue', reported))).toBe('warning')
+  })
+
+  it('does not remind about information', () => {
+    const m = new Mesh(['a'])
+    m.fields = { a: backup('fail', { 'checkin.backup.severity': 'info' }) }
+    expect(m.run(50 * HOUR)).toHaveLength(1)
+    m.fields = { a: backup('fail') }
+    expect(m.run(HOUR).map((s) => s.title)).toEqual(['🟠 Also warning: Backup (a)'])
+  })
+
+  it('does not repeat incidents from before levels existed', () => {
+    const m = new Mesh(['a'])
+    m.critical.add('a')
+    m.down.add('a')
+    m.run(4 * MIN)
+    m.incidents = m.incidents.map((i) => ({
+      ...i,
+      told: i.told.map((t) => ({
+        ...t,
+        causes: t.causes.map(({ severity: _severity, ...c }) => c),
+      })),
+    }))
+    expect(m.run(HOUR)).toEqual([])
   })
 })
 
@@ -489,7 +564,7 @@ describe('probe and check-ins', () => {
     mesh.tick()
     mesh.now += 3 * MIN
     const [message] = mesh.tick()
-    expect(message?.title).toBe('🔴 Down: Offsite backup (cloud)')
+    expect(message?.title).toBe('🟠 Warning: Offsite backup (cloud)')
     expect(message?.body).toContain('Offsite backup (cloud): exit 1')
     expect(message?.body).not.toContain('web')
     expect(mesh.states.map((s) => s.key)).toEqual(['cloud#offsite_backup'])
@@ -511,7 +586,7 @@ describe('probe and check-ins', () => {
       mesh.now += 3 * MIN
       const messages = mesh.tick()
       expect(messages).toHaveLength(1)
-      expect(messages[0]?.title).toBe(`🔴 Down: ${down}`)
+      expect(messages[0]?.title).toBe(`🟠 Warning: ${down}`)
       expect(mesh.states.find((s) => s.key === 'cloud#offsite_backup')).toMatchObject({
         phase: 'suppressed',
         suppressedBy: down,
@@ -536,7 +611,7 @@ describe('probe and check-ins', () => {
       mesh.failingJobs.set('nas', 'dumps')
       mesh.fields = { a: job('overdue', 'nas#dumps'), b: job('overdue', 'a#backup') }
       const messages = settle(mesh)
-      expect(messages.map((m) => m.title)).toEqual(['🔴 Down: Dumps (nas)'])
+      expect(messages.map((m) => m.title)).toEqual(['🟠 Warning: Dumps (nas)'])
       expect(new Set(mesh.states.map((s) => s.incidentId)).size).toBe(1)
       expect(mesh.states.find((s) => s.key === 'b#backup')).toMatchObject({
         phase: 'suppressed',
@@ -582,7 +657,7 @@ describe('probe and check-ins', () => {
       mesh.incidents = []
       mesh.tick()
       mesh.now += 3 * MIN
-      expect(mesh.tick().map((m) => m.title)).toEqual(['🔴 Down: Updates (desktop)'])
+      expect(mesh.tick().map((m) => m.title)).toEqual(['🟠 Warning: Updates (desktop)'])
       expect(mesh.states.map((s) => s.key)).toEqual(['desktop#updates'])
     }
   })
