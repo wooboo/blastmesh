@@ -323,6 +323,10 @@ export interface NeighbourLink {
   readonly from: NeighbourCard
   readonly to: NeighbourCard
   readonly relations: ReadonlyArray<MeshRelation>
+  /** Does not match the filter; kept to show how a match is connected to the centre. */
+  readonly isContext?: boolean
+  /** The tags that match the filter. */
+  readonly matchingTags?: ReadonlyArray<TagItem>
 }
 
 export interface Neighbourhood {
@@ -371,37 +375,60 @@ export function buildNeighbourhood(
     const { id } = card.item.component
     cardsById.set(id, [...(cardsById.get(id) ?? []), card])
   }
-  const links = new Map<string, NeighbourLink & { relations: Array<MeshRelation> }>()
-  for (const relation of levels.flat().flatMap((c) => c.item.outgoing)) {
-    const { id, sourceId, targetId } = relation.dependency
-    const key = `${sourceId}:${targetId}`
-    const existing = links.get(key)
-    if (existing) {
-      if (!existing.relations.some((r) => r.dependency.id === id)) existing.relations.push(relation)
-      continue
+  const relationsByPair = new Map<string, Array<MeshRelation>>()
+  for (const { item } of new Map(levels.flat().map((c) => [c.item, c])).values()) {
+    for (const relation of item.outgoing) {
+      const { sourceId, targetId } = relation.dependency
+      const key = `${sourceId}:${targetId}`
+      relationsByPair.set(key, [...(relationsByPair.get(key) ?? []), relation])
     }
-    // Of the places a looping component has, take the pair that reads downwards and is closest.
-    const pairs = (cardsById.get(sourceId) ?? []).flatMap((from) =>
-      (cardsById.get(targetId) ?? []).map((to) => ({ from, to })),
-    )
-    const cost = ({ from, to }: (typeof pairs)[number]) =>
-      to.level > from.level ? to.level - from.level : 1000 + from.level - to.level
-    const best = pairs.sort((a, b) => cost(a) - cost(b))[0]
-    if (best) links.set(key, { ...best, relations: [relation] })
   }
-  return { levels, links: [...links.values()] }
+  const links = [...relationsByPair.values()].flatMap((relations): Array<NeighbourLink> => {
+    const { sourceId, targetId } = relations[0]!.dependency
+    const pairs = (cardsById.get(sourceId) ?? []).flatMap((from) =>
+      (cardsById.get(targetId) ?? []).map((to) => ({ from, to, relations })),
+    )
+    // A component in a loop has two places: every step between two levels is a link there.
+    const steps = pairs.filter(({ from, to }) => to.level === from.level + 1)
+    if (steps.length > 0) return steps
+    const cost = ({ from, to }: NeighbourLink) =>
+      to.level > from.level ? to.level - from.level : 1000 + from.level - to.level
+    return pairs.sort((a, b) => cost(a) - cost(b)).slice(0, 1)
+  })
+  return { levels, links }
 }
 
-/** Keeps the relations with any of the tags, and the components they join. The centre stays. */
+/**
+ * Keeps the relations with any of the tags and the components they join. Where those are not
+ * connected to the centre by such relations, one path to it stays as context.
+ */
 export function filterNeighbourhood(
   { levels, links }: Neighbourhood,
   linkTags: ReadonlyArray<string>,
 ): Neighbourhood {
-  const kept = links.flatMap((link) => {
+  const kept = links.flatMap((link): Array<NeighbourLink> | NeighbourLink => {
     const relations = link.relations.filter((r) => r.tags.some((t) => linkTags.includes(t.slug)))
-    return relations.length > 0 ? { ...link, relations } : []
+    if (relations.length === 0) return []
+    const tags = new Set(relations.flatMap((r) => r.tags))
+    return { ...link, relations, matchingTags: [...tags].filter((t) => linkTags.includes(t.slug)) }
   })
   const joined = new Set(kept.flatMap((l) => [l.from, l.to]))
+  /** The next card towards the centre, if the link leads from this card to one. */
+  const inwardFrom = (card: NeighbourCard, { from, to }: NeighbourLink) => {
+    const [self, other] = card.level < 0 ? [from, to] : [to, from]
+    return self === card && Math.abs(other.level) === Math.abs(card.level) - 1 ? other : null
+  }
+  // From the outside in, so that a card added on the way is connected in its turn.
+  const outsideIn = levels.flat().sort((a, b) => Math.abs(b.level) - Math.abs(a.level))
+  for (const card of outsideIn) {
+    if (card.level === 0 || !joined.has(card)) continue
+    if (kept.some((l) => inwardFrom(card, l))) continue
+    const inward = links.filter((l) => inwardFrom(card, l))
+    const link = inward.find((l) => joined.has(inwardFrom(card, l)!)) ?? inward[0]
+    if (!link) continue
+    kept.push({ ...link, isContext: true })
+    joined.add(inwardFrom(card, link)!)
+  }
   return {
     levels: levels
       .map((cards) => cards.filter((c) => c.level === 0 || joined.has(c)))
@@ -412,7 +439,7 @@ export function filterNeighbourhood(
 
 export interface LinkTagOption {
   readonly tag: TagItem
-  /** Links that filtering by it leaves. */
+  /** Links with it. Filtering by it leaves these, and the paths from them to the centre. */
   readonly count: number
   readonly selected: boolean
 }
@@ -427,7 +454,11 @@ export function listLinkTagOptions(
     .filter((t) => t.scope === 'dependency')
     .map((tag) => ({
       tag,
-      count: links.filter((l) => l.relations.some((r) => r.tags.includes(tag))).length,
+      count: new Set(
+        links
+          .filter((l) => l.relations.some((r) => r.tags.includes(tag)))
+          .map((l) => l.relations),
+      ).size,
       selected: selected.includes(tag.slug),
     }))
     .filter((o) => o.count > 0 || o.selected)

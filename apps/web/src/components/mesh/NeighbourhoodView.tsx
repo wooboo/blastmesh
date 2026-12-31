@@ -10,6 +10,7 @@ import {
   type Neighbourhood,
   type NeighbourLink,
 } from '@/domain/mesh-navigation'
+import { cn } from '@/lib/utils'
 import { ColorDot, FilterChip } from './FilterChip'
 import { cardKey, linkTags, linkTypes, NeighbourhoodLinks } from './NeighbourhoodLinks'
 import { ProblemBadges } from './ProblemBadges'
@@ -303,9 +304,12 @@ function NeighbourItem({
         <button
           key={cardKey(other)}
           type="button"
-          title="Open the link"
+          title={link.isContext ? 'Has none of the selected tags. Open the link' : 'Open the link'}
           onClick={() => onOpenLink(link)}
-          className="flex min-h-9 w-full flex-wrap items-center gap-x-2 border-t px-3 py-1.5 text-left text-xs text-muted-foreground last:rounded-b-lg hover:bg-accent hover:text-foreground md:min-h-7 md:py-1"
+          className={cn(
+            'flex min-h-9 w-full flex-wrap items-center gap-x-2 border-t px-3 py-1.5 text-left text-xs text-muted-foreground last:rounded-b-lg hover:bg-accent hover:text-foreground md:min-h-7 md:py-1',
+            link.isContext && 'opacity-55',
+          )}
         >
           {linkTags(link).map((t) => (
             <span key={t.id} className="inline-flex items-center gap-1 text-foreground">

@@ -124,9 +124,9 @@ export function NeighbourhoodLinks({
         const to = boxes.get(toKey)
         if (!from || !to) return null
         const tags = linkTags(link)
-        const style = mixTagStyles(tags)
-        const color = style?.color ?? 'var(--muted-foreground)'
-        const width = style?.lineWidth ?? 1.5
+        const style = mixTagStyles(link.matchingTags ?? tags)
+        const color = (!link.isContext && style?.color) || 'var(--muted-foreground)'
+        const width = link.isContext ? 1.5 : (style?.lineWidth ?? 1.5)
         const { path, x, y, down } = route(from, to)
         const base = y + (down ? -ARROW : ARROW)
         const isFaded = activeCard !== null && activeCard !== fromKey && activeCard !== toKey
@@ -134,7 +134,7 @@ export function NeighbourhoodLinks({
           <g
             key={`${fromKey}>${toKey}`}
             className="transition-opacity"
-            opacity={isFaded ? 0.12 : activeCard === null ? 0.7 : 1}
+            opacity={isFaded ? 0.12 : link.isContext ? 0.45 : activeCard === null ? 0.7 : 1}
           >
             <path
               d={path}
@@ -143,7 +143,7 @@ export function NeighbourhoodLinks({
               strokeWidth={width}
               strokeDasharray={style?.strokeDasharray}
             />
-            {style?.isDouble && (
+            {style?.isDouble && !link.isContext && (
               <path d={path} fill="none" stroke="var(--background)" strokeWidth={width / 3} />
             )}
             <polygon

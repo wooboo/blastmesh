@@ -110,8 +110,10 @@ describe('neighbourhood', () => {
     build(...args).levels.map((cards) => slugs(cards.map((c) => c.item)))
   const links = (...args: Parameters<typeof build>) =>
     build(...args)
-      .links.map(({ from, to }) =>
-        [from, to].map((c) => `${c.item.component.slug}@${c.level}`).join(' > '),
+      .links.map(({ from, to, isContext }) =>
+        [from, to]
+          .map((c) => `${c.item.component.slug}@${c.level}`)
+          .join(isContext ? ' (>) ' : ' > '),
       )
       .sort()
 
@@ -130,7 +132,11 @@ describe('neighbourhood', () => {
     expect(levels('wiki', Infinity, ['hosts'])).toEqual([['db', 'box'], ['wiki']])
     expect(levels('wiki', Infinity, ['data'])).toEqual([['db', 'feed'], ['wiki']])
     expect(links('box', 1, ['hosts'])).toEqual(['box@0 > db@1', 'box@0 > wiki@1'])
-    expect(links('box', 1, ['data'])).toEqual(['db@1 > wiki@1'])
+    // db and wiki stay connected to box, although it only hosts them.
+    expect(links('box', 1, ['data'])).toEqual(['box@0 (>) db@1', 'box@0 (>) wiki@1', 'db@1 > wiki@1'])
+    expect(links('feed', Infinity, ['hosts'])).toEqual([
+      'box@-2 > db@-2', 'box@-2 > wiki@-1', 'db@-2 (>) wiki@-1', 'wiki@-1 (>) feed@0',
+    ])
     expect(levels('box', 1, ['spare'])).toEqual([['box']])
   })
   it('offers the relation tags in use and keeps a selected one', () => {
