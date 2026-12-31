@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { MultiSelectFilter } from '@/components/MultiSelectFilter'
+import { TagFilterBar } from '@/components/TagFilterBar'
 import { ComponentDetailSheet } from '@/components/mesh/ComponentDetailSheet'
 import { EdgeDetailSheet } from '@/components/mesh/EdgeDetailSheet'
 import { MeshCanvas } from '@/components/mesh/MeshCanvas'
@@ -38,6 +39,7 @@ import {
   type MeshMode,
   type MeshSearch,
 } from '@/domain/schema'
+import { countNodeTags } from '@/domain/tag-filter'
 import { getMeshSnapshotFn, getSessionInfoFn } from '@/server/functions'
 import { canManageTags } from '@/server/rbac'
 
@@ -115,8 +117,8 @@ function MeshPage() {
   )
 
   const nodeTags = useMemo(
-    () => snapshot.tags.filter((t) => t.scope === 'node'),
-    [snapshot.tags],
+    () => countNodeTags(snapshot, parseMultiFilter(search.nodeTag)),
+    [snapshot, search.nodeTag],
   )
 
   const teamOptions = useMemo(
@@ -132,16 +134,6 @@ function MeshPage() {
         color: tag.color,
       })),
     [depTags],
-  )
-
-  const nodeTagOptions = useMemo(
-    () =>
-      nodeTags.map((tag) => ({
-        value: tag.slug,
-        label: tag.name,
-        color: tag.color,
-      })),
-    [nodeTags],
   )
 
   const selectedComponent = useMemo(
@@ -174,14 +166,14 @@ function MeshPage() {
     })
   }
 
-  const activeFilterCount =
+  // Node tags have their own bar, so the filter button does not count them.
+  const panelFilterCount =
     (search.q.trim() ? 1 : 0) +
     (parseMultiFilter(search.team).length > 0 ? 1 : 0) +
     (search.mode !== MESH_SEARCH_DEFAULTS.mode ? 1 : 0) +
     (search.display !== MESH_SEARCH_DEFAULTS.display ? 1 : 0) +
     (search.events !== MESH_SEARCH_DEFAULTS.events ? 1 : 0) +
-    (parseMultiFilter(search.depTag).length > 0 ? 1 : 0) +
-    (parseMultiFilter(search.nodeTag).length > 0 ? 1 : 0)
+    (parseMultiFilter(search.depTag).length > 0 ? 1 : 0)
 
   const activeOutageCount = snapshot.events.filter(
     (e) => e.status === 'active' && e.kind === 'outage',
@@ -294,17 +286,7 @@ function MeshPage() {
         className="w-full md:w-40"
       />
 
-      <MultiSelectFilter
-        options={nodeTagOptions}
-        value={search.nodeTag}
-        onChange={(value) => updateSearch({ nodeTag: value })}
-        allLabel="All node tags"
-        pluralNoun="node tags"
-        ariaLabel="Filter by node tags"
-        className="w-full md:w-40"
-      />
-
-      {activeFilterCount > 0 && (
+      {(panelFilterCount > 0 || parseMultiFilter(search.nodeTag).length > 0) && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -350,9 +332,9 @@ function MeshPage() {
                 aria-label="Open filters"
               >
                 <SlidersHorizontal className="h-4 w-4" />
-                {activeFilterCount > 0 && (
+                {panelFilterCount > 0 && (
                   <span className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
-                    {activeFilterCount}
+                    {panelFilterCount}
                   </span>
                 )}
               </Button>
@@ -426,6 +408,12 @@ function MeshPage() {
           />
         </div>
       </div>
+
+      <TagFilterBar
+        tags={nodeTags}
+        value={search.nodeTag}
+        onChange={(value) => updateSearch({ nodeTag: value })}
+      />
 
       {/* Interactive Dependency Mesh */}
       <div className="relative min-h-0 w-full flex-1">

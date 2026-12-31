@@ -1485,8 +1485,8 @@ export function MeshCanvas({
               className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent"
               title={`Zoom viewport to fit the ${pinnedPathNodeIds.length} nodes on this path`}
             >
-              <Maximize2 className="h-3 w-3" />
-              Focus
+              <Crosshair className="h-3 w-3" />
+              Center
             </button>
             <button
               type="button"
@@ -1509,8 +1509,8 @@ export function MeshCanvas({
               )}
               title="Arrange upstream on the left and downstream on the right"
             >
-              <Crosshair className="h-3 w-3" />
-              Center
+              <Maximize2 className="h-3 w-3" />
+              Focus
             </button>
             <button
               type="button"
@@ -1598,6 +1598,21 @@ export function MeshCanvas({
           <button
             type="button"
             disabled={!hasPinnedSelection}
+            onClick={() => handleZoomToSelection(pinnedPathNodeIds)}
+            title={
+              hasPinnedSelection
+                ? `Zoom viewport to selected path (${pinnedPathNodeIds.length} nodes)`
+                : 'Click a node or edge first to center the view on its path'
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Crosshair className="h-3 w-3" />
+            <span className="hidden sm:inline">Center</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasPinnedSelection}
             onClick={() => {
               if (pinnedComp) {
                 handleFocusOnNode(pinnedComp.id, pinnedPathNodeIds)
@@ -1607,10 +1622,10 @@ export function MeshCanvas({
             }}
             title={
               pinnedComp
-                ? `Center graph around ${pinnedComp.name} (upstream left, downstream right)`
+                ? `Rearrange the graph around ${pinnedComp.name} (upstream left, downstream right)`
                 : pinnedEdgePair
-                  ? `Center graph around ${pinnedEdgePair.source.name} → ${pinnedEdgePair.target.name}`
-                  : 'Click a node or edge first to center the graph around it'
+                  ? `Rearrange the graph around ${pinnedEdgePair.source.name} → ${pinnedEdgePair.target.name}`
+                  : 'Click a node or edge first to rearrange the graph around it'
             }
             className={cn(
               'inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
@@ -1618,21 +1633,6 @@ export function MeshCanvas({
                 ? 'bg-primary text-primary-foreground'
                 : 'text-muted-foreground hover:bg-accent hover:text-foreground',
             )}
-          >
-            <Crosshair className="h-3 w-3" />
-            <span className="hidden sm:inline">Center</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!hasPinnedSelection}
-            onClick={() => handleZoomToSelection(pinnedPathNodeIds)}
-            title={
-              hasPinnedSelection
-                ? `Zoom viewport to selected path (${pinnedPathNodeIds.length} nodes)`
-                : 'Click a node or edge first to focus on its path region'
-            }
-            className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Maximize2 className="h-3 w-3" />
             <span className="hidden sm:inline">Focus</span>
