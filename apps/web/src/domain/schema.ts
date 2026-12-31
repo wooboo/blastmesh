@@ -780,10 +780,14 @@ export const MESH_SEARCH_DEFAULTS = {
   q: '',
   team: 'all',
   mode: 'all' as MeshMode,
-  display: 'dim' as MeshDisplay,
+  display: 'hide' as MeshDisplay,
   events: 'all' as MeshEventFilter,
   depTag: 'all',
   nodeTag: 'all',
+  health: 'all',
+  host: 'all',
+  /** Component shown with its neighbours instead of the map. */
+  focus: '',
   selected: '',
   edge: '',
 } as const
@@ -797,6 +801,9 @@ export const MeshSearchSchema = Schema.Struct({
   events: MeshEventFilterSchema,
   depTag: Schema.String,
   nodeTag: Schema.String,
+  health: Schema.String,
+  host: Schema.String,
+  focus: Schema.String,
   selected: Schema.String,
   edge: Schema.String,
 })
@@ -835,6 +842,15 @@ export const parseMeshSearch = (raw: Record<string, unknown>): MeshSearch => {
       typeof raw.nodeTag === 'string' && raw.nodeTag.trim()
         ? raw.nodeTag
         : MESH_SEARCH_DEFAULTS.nodeTag,
+    health:
+      typeof raw.health === 'string' && raw.health.trim()
+        ? raw.health
+        : MESH_SEARCH_DEFAULTS.health,
+    host:
+      typeof raw.host === 'string' && raw.host.trim()
+        ? raw.host
+        : MESH_SEARCH_DEFAULTS.host,
+    focus: typeof raw.focus === 'string' ? raw.focus : MESH_SEARCH_DEFAULTS.focus,
     selected:
       typeof raw.selected === 'string'
         ? raw.selected
@@ -860,60 +876,13 @@ export const meshSearchValidator = {
 
 export const stripDefaultMeshSearch = (
   search: Partial<MeshSearch>,
-): {
-  graph?: string
-  q?: string
-  team?: string
-  mode?: MeshMode
-  display?: MeshDisplay
-  events?: MeshEventFilter
-  depTag?: string
-  nodeTag?: string
-  selected?: string
-  edge?: string
-} => {
-  const out: {
-    graph?: string
-    q?: string
-    team?: string
-    mode?: MeshMode
-    display?: MeshDisplay
-    events?: MeshEventFilter
-    depTag?: string
-    nodeTag?: string
-    selected?: string
-    edge?: string
-  } = {}
-  if (search.graph && search.graph !== MESH_SEARCH_DEFAULTS.graph) {
-    out.graph = search.graph
-  }
-  if (search.q && search.q !== MESH_SEARCH_DEFAULTS.q) out.q = search.q
-  if (search.team && search.team !== MESH_SEARCH_DEFAULTS.team) {
-    out.team = search.team
-  }
-  if (search.mode && search.mode !== MESH_SEARCH_DEFAULTS.mode) {
-    out.mode = search.mode
-  }
-  if (search.display && search.display !== MESH_SEARCH_DEFAULTS.display) {
-    out.display = search.display
-  }
-  if (search.events && search.events !== MESH_SEARCH_DEFAULTS.events) {
-    out.events = search.events
-  }
-  if (search.depTag && search.depTag !== MESH_SEARCH_DEFAULTS.depTag) {
-    out.depTag = search.depTag
-  }
-  if (search.nodeTag && search.nodeTag !== MESH_SEARCH_DEFAULTS.nodeTag) {
-    out.nodeTag = search.nodeTag
-  }
-  if (search.selected && search.selected !== MESH_SEARCH_DEFAULTS.selected) {
-    out.selected = search.selected
-  }
-  if (search.edge && search.edge !== MESH_SEARCH_DEFAULTS.edge) {
-    out.edge = search.edge
-  }
-  return out
-}
+): Partial<MeshSearch> =>
+  Object.fromEntries(
+    Object.entries(search).filter(
+      ([key, value]) =>
+        value && value !== MESH_SEARCH_DEFAULTS[key as keyof typeof MESH_SEARCH_DEFAULTS],
+    ),
+  )
 
 export const GRAPH_SEARCH_DEFAULTS = {
   graph: 'default',

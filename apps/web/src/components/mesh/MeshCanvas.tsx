@@ -17,6 +17,7 @@ import {
   Crosshair,
   LayoutGrid,
   Maximize2,
+  Network,
   Plus,
   RotateCcw,
   Search,
@@ -125,7 +126,10 @@ interface MeshCanvasProps {
   readonly snapshot: MeshSnapshot
   readonly search: MeshSearch
   readonly canEditLayout?: boolean
-  readonly onSelectSlug: (slug: string) => void
+  /** Components left by search and filters; null when none is set. */
+  readonly matchIds?: ReadonlySet<string> | null
+  /** Opens a component with its neighbours. */
+  readonly onFocusSlug: (slug: string) => void
   readonly onSelectEdge: (edgeSlugKey: string) => void
   readonly onResetFilters: () => void
   readonly onMutated?: () => Promise<void>
@@ -134,8 +138,9 @@ interface MeshCanvasProps {
 export function MeshCanvas({
   snapshot,
   search,
+  matchIds = null,
   canEditLayout = false,
-  onSelectSlug,
+  onFocusSlug,
   onSelectEdge,
   onResetFilters,
   onMutated,
@@ -197,18 +202,6 @@ export function MeshCanvas({
     )
     setLayoutVersion((v) => v + 1)
   }, [snapshot.graph.id, snapshot.graph.layoutMode])
-
-  const handleInspectSlug = useCallback(
-    (slug: string) => {
-      const comp = snapshot.components.find((c) => c.slug === slug)
-      if (comp) {
-        setPinnedEdgeKey(null)
-        setPinnedNodeId(comp.id)
-      }
-      onSelectSlug(slug)
-    },
-    [snapshot.components, onSelectSlug],
-  )
 
   const handleInspectEdge = useCallback(
     (edgeSlugKey: string) => {
@@ -473,11 +466,6 @@ export function MeshCanvas({
     [snapshot.tags],
   )
 
-  const selectedTeamSet = useMemo(
-    () => new Set(parseMultiFilter(search.team)),
-    [search.team],
-  )
-
   const selectedDepTags = useMemo(() => {
     const slugs = new Set(parseMultiFilter(search.depTag))
     if (slugs.size === 0) return [] as Array<TagItem>
@@ -495,20 +483,6 @@ export function MeshCanvas({
     () => selectedDepTags.some((t) => t.computedRule !== null),
     [selectedDepTags],
   )
-
-  const selectedNodeTags = useMemo(() => {
-    const slugs = new Set(parseMultiFilter(search.nodeTag))
-    if (slugs.size === 0) return [] as Array<TagItem>
-    return snapshot.tags.filter(
-      (t) => t.scope === 'node' && slugs.has(t.slug),
-    )
-  }, [snapshot.tags, search.nodeTag])
-
-  const selectedNodeTagIdSet = useMemo(
-    () => new Set(selectedNodeTags.map((t) => t.id)),
-    [selectedNodeTags],
-  )
-  const hasNodeTagFilter = selectedNodeTagIdSet.size > 0
 
   const tagFilteredDeps = useMemo(
     () =>
@@ -648,7 +622,6 @@ export function MeshCanvas({
   ])
 
   const matchingIds = useMemo(() => {
-    const query = search.q.trim().toLowerCase()
     const monitoredSet = new Set(
       snapshot.subscriptions.map((s) => s.componentId),
     )
@@ -684,27 +657,7 @@ export function MeshCanvas({
     const matched = new Set<string>()
     for (const comp of snapshot.components) {
       const impact = activePropagation.components[comp.id]
-      if (selectedTeamSet.size > 0 && !selectedTeamSet.has(comp.team)) continue
-      if (
-        query &&
-        !comp.name.toLowerCase().includes(query) &&
-        !comp.team.toLowerCase().includes(query) &&
-        !comp.description.toLowerCase().includes(query)
-      ) {
-        continue
-      }
-      const activeSchedTagIds =
-        snapshot.tagScheduleEval.activeTagIdsByComponent[comp.id] ?? []
-      if (hasNodeTagFilter) {
-        const compEffectiveTagIds = [
-          ...comp.tagIds,
-          ...activeSchedTagIds,
-          ...(activeComputedTags.nodeTagIdsByComponent[comp.id] ?? []),
-        ]
-        if (!compEffectiveTagIds.some((id) => selectedNodeTagIdSet.has(id))) {
-          continue
-        }
-      }
+      if (matchIds && !matchIds.has(comp.id)) continue
       if (
         hasDepTagFilter &&
         !connectedByDepTag.has(comp.id) &&
@@ -739,26 +692,21 @@ export function MeshCanvas({
   }, [
     snapshot.components,
     snapshot.subscriptions,
-    snapshot.tagScheduleEval.activeTagIdsByComponent,
     tagFilteredDeps,
     effectiveTagFilteredDeps,
     activePropagation.components,
-    activeComputedTags,
-    search,
-    selectedTeamSet,
+    matchIds,
+    search.mode,
+    search.events,
     hasDepTagFilter,
-    hasNodeTagFilter,
-    selectedNodeTagIdSet,
     affectedIds,
   ])
 
   const hasFilters =
-    search.q.trim() !== '' ||
-    selectedTeamSet.size > 0 ||
+    matchIds !== null ||
     search.mode !== 'all' ||
     search.events !== 'all' ||
-    hasDepTagFilter ||
-    hasNodeTagFilter
+    hasDepTagFilter
 
   const hideNonMatching = hasFilters && search.display === 'hide'
 
@@ -1100,7 +1048,7 @@ export function MeshCanvas({
           dimmed: filterDimmed || hoverDimmed,
           canEditGraph: canEditLayout,
           isConnecting,
-          onInspect: handleInspectSlug,
+          onInspect: onFocusSlug,
           onAddFromNode: handleAddFromNode,
           hasDowntimeInView,
           summaryHeadline,
@@ -1129,7 +1077,7 @@ export function MeshCanvas({
     hoverHighlight,
     canEditLayout,
     isConnecting,
-    handleInspectSlug,
+    onFocusSlug,
     handleAddFromNode,
   ])
 
@@ -1305,7 +1253,7 @@ export function MeshCanvas({
     () => activeComponents.map((c) => c.id),
     [activeComponents],
   )
-  const fitKey = `${snapshot.graph.id}:${layoutVersion}:${search.display}:${search.mode}:${search.events}:${search.q}:${search.team}:${search.depTag}:${search.nodeTag}:${activeNodeIds.join(',')}`
+  const fitKey = `${snapshot.graph.id}:${layoutVersion}:${search.display}:${search.mode}:${search.events}:${search.depTag}:${activeNodeIds.join(',')}`
 
   const quickDialogs = (
     <>
@@ -1432,7 +1380,7 @@ export function MeshCanvas({
         }}
         onNodeDoubleClick={(_evt, node) => {
           const slug = node.data?.component.slug
-          if (slug) handleInspectSlug(slug)
+          if (slug) onFocusSlug(slug)
         }}
         onNodeMouseEnter={(_evt, node) => {
           setHoveredEdgeId(null)
@@ -1471,10 +1419,10 @@ export function MeshCanvas({
         {(pinnedComp || pinnedEdgePair) && (
           <Panel
             position="top-left"
-            className="pointer-events-auto flex items-center gap-1.5 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
+            className="pointer-events-auto !top-12 flex max-w-[calc(100%-1.875rem)] items-center sm:!top-0 gap-1.5 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
           >
             <span className="text-muted-foreground">Path:</span>
-            <span className="max-w-56 truncate font-semibold text-foreground">
+            <span className="min-w-0 max-w-56 truncate font-semibold text-foreground">
               {pinnedComp
                 ? pinnedComp.name
                 : `${pinnedEdgePair!.source.name} → ${pinnedEdgePair!.target.name}`}
@@ -1482,7 +1430,7 @@ export function MeshCanvas({
             <button
               type="button"
               onClick={() => handleZoomToSelection(pinnedPathNodeIds)}
-              className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent"
+              className="hidden items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent sm:inline-flex"
               title={`Zoom viewport to fit the ${pinnedPathNodeIds.length} nodes on this path`}
             >
               <Crosshair className="h-3 w-3" />
@@ -1498,7 +1446,8 @@ export function MeshCanvas({
                 }
               }}
               className={cn(
-                'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors',
+                // On a phone the toolbar above has Center and Focus.
+                'hidden items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors sm:inline-flex',
                 layoutMode === 'focus' &&
                   ((pinnedComp && focusNodeId === pinnedComp.id) ||
                     (pinnedEdgePair &&
@@ -1516,20 +1465,20 @@ export function MeshCanvas({
               type="button"
               onClick={() => {
                 if (pinnedComp) {
-                  onSelectSlug(pinnedComp.slug)
+                  onFocusSlug(pinnedComp.slug)
                 } else if (pinnedEdgePair) {
                   onSelectEdge(pinnedEdgePair.edgeSlugKey)
                 }
               }}
-              className="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded bg-primary/10 px-2.5 text-[11px] font-medium text-primary hover:bg-primary/20 sm:h-auto sm:px-1.5 sm:py-0.5"
               title={
                 pinnedComp
-                  ? `Open details for ${pinnedComp.name}`
+                  ? `Show what ${pinnedComp.name} needs and what needs it`
                   : 'Open edge details & edit'
               }
             >
-              <Search className="h-3 w-3" />
-              Details
+              {pinnedComp ? <Network className="h-3 w-3" /> : <Search className="h-3 w-3" />}
+              {pinnedComp ? 'Neighbours' : 'Details'}
             </button>
             <button
               type="button"

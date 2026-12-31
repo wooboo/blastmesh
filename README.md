@@ -6,7 +6,8 @@ Teams register the components they own, connect them with **typed dependencies**
 
 ## Features in this skeleton
 
-- **Interactive dependency mesh (`/`)**: Dagre-laid-out React Flow graph with URL-synced search, team filter, one-tap node tag filters, focus modes (`All` / `Monitored` / `Impacted`), and event filters (`All events` / `Outages` / `Planned`). Active outages and planned downtimes animate distinctly along affected dependency edges toward watched components (with `prefers-reduced-motion` support).
+- **Interactive dependency mesh (`/`)**: Dagre-laid-out React Flow graph. Active outages and planned downtimes animate distinctly along affected dependency edges toward watched components (with `prefers-reduced-motion` support). Focus modes, event and dependency tag filters are under "View options".
+- **Finding your way in a large graph**: the search box (press `/`) looks through names, tags, hosts, teams, custom fields and descriptions, with filters by health, tag, host and team. Opening a result shows the component with what it needs above and what needs it below, one, two or all steps away; a tap moves on to a neighbour. "Show on the map" narrows the map instead. All of it is in the URL. "Runs on" uses dependencies with the tag `hosts`.
 - **Planned & active calendar (`/calendar`)**: chronological list of active outages, planned downtimes, and releases showing which of your watched components are affected.
 - **Alerts (`/alerts`)**: open incidents, recipients, and delivery history for ntfy, email, and Telegram. See [Alerts](#alerts).
 - **Component registry (`/components`)**: view and register system components and typed dependencies.
