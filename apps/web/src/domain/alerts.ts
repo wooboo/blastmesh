@@ -5,6 +5,7 @@ import type {
   TagItem,
   TagScheduleItem,
 } from './schema'
+import { describeJobFailure, isJobFailing, listJobs, parsePositiveNumber } from './jobs'
 import { getTagSchedulePhase } from './tag-schedules'
 
 export const ALERTS_MUTED_TAG = 'alerts-muted'
@@ -17,7 +18,10 @@ export const PROBE_SILENT_KEY = 'system:probe'
 
 export type AlertPhase = 'pending' | 'firing' | 'suppressed'
 
-/** Persisted per alert key (a component id or a `system:*` key). Healthy keys have no row. */
+/**
+ * Persisted per alert key: a component id, `<component id>#<job id>` or a `system:*` key.
+ * Healthy keys have no row.
+ */
 export interface AlertState {
   readonly key: string
   readonly name: string
@@ -143,9 +147,7 @@ function hasProbeTarget(component: ComponentItem): boolean {
 export function getCheckinMaxAgeMinutes(
   component: Pick<ComponentItem, 'customFields'>,
 ): number | null {
-  const raw = component.customFields['checkin.max_age_minutes']
-  const n = typeof raw === 'string' ? Number(raw) : raw
-  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+  return parsePositiveNumber(component.customFields['checkin.max_age_minutes'])
 }
 
 /** A component that never checked in is measured from its creation. */
@@ -290,11 +292,19 @@ function observeGraph(
         return c ? [{ key: c.id, name: c.name, ownerGroup: c.ownerGroup }] : []
       })
 
+  const jobKeys = new Map(
+    graph.components.map((c) => [
+      c.id,
+      muted.has(c.id) ? [] : listJobs(c).map((job) => `${c.id}#${job.id}`),
+    ]),
+  )
+
   return graph.components
     .filter((c) => !muted.has(c.id))
-    .map((c) => {
+    .flatMap((c): ReadonlyArray<Observation> => {
       const isDown = down.has(c.id)
-      return {
+      const below = downstream.get(c.id) ?? new Set<string>()
+      const own: Observation = {
         key: c.id,
         name: c.name,
         ownerGroup: c.ownerGroup,
@@ -303,11 +313,35 @@ function observeGraph(
         reason: isDown ? describeReason(c) : '',
         maintenance: findMaintenanceFor(c.id),
         suppressor: isDown ? findSuppressor(c.id) : null,
-        hardDownstream: downstream.get(c.id) ?? new Set<string>(),
+        hardDownstream: new Set([
+          ...below,
+          ...[c.id, ...below].flatMap((id) => jobKeys.get(id) ?? []),
+        ]),
         softTargets: softTargets.get(c.id) ?? [],
         downWithIt: isDown ? listDownstream(c.id, true) : [],
         affected: isDown ? listDownstream(c.id, false) : [],
       }
+      // A job sits below its component: an outage of the component explains it.
+      const jobs = listJobs(c).map((job): Observation => {
+        const failing = isJobFailing(job)
+        return {
+          key: `${c.id}#${job.id}`,
+          name: `${job.title} (${c.name})`,
+          ownerGroup: c.ownerGroup,
+          order: `${c.slug}#${job.id}`,
+          down: failing,
+          reason: describeJobFailure(job),
+          maintenance: own.maintenance,
+          suppressor: failing
+            ? (findSuppressor(c.id) ?? (isDown ? { key: c.id, name: c.name } : null))
+            : null,
+          hardDownstream: new Set(),
+          softTargets: [],
+          downWithIt: [],
+          affected: [],
+        }
+      })
+      return [own, ...jobs]
     })
 }
 

@@ -77,6 +77,14 @@ curl -X POST https://blastmesh.example.com/api/v1/nodes/nightly-backup/checkin \
 
 `status` is `ok` or `fail`, and `message` is optional. A node goes down when a job reports `fail` or when no check-in arrives in time. A node that never checked in is measured from its creation. The probe skips these nodes.
 
+A job that belongs to a component, such as the backup of a service, needs no node of its own. Set `checkin.<job>.max_age_minutes` on the component (`<job>` in `snake_case`) and add `?job=<job>` to the request:
+
+```bash
+curl -X POST "https://blastmesh.example.com/api/v1/nodes/cloud/checkin?job=offsite_backup" ...
+```
+
+A component can have several jobs, listed at the top of its details. A failing or missing one tags the component `job.failing` and alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
+
 `BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
 
 ## Alerts

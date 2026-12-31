@@ -26,6 +26,8 @@ class Mesh {
   down = new Set<string>()
   muted = new Set<string>()
   maintenance = new Set<string>()
+  /** Failing jobs: component id to job id. */
+  failingJobs = new Map<string, string>()
   owners: Record<string, string> = {}
   recipients: ReadonlyArray<AlertRecipient> = [ALL]
   states: ReadonlyArray<AlertState> = []
@@ -71,7 +73,13 @@ class Mesh {
             ...(this.down.has(id) ? ['probe.status.down'] : []),
             ...(this.muted.has(id) ? [ALERTS_MUTED_TAG] : []),
           ],
-          customFields: {},
+          customFields: this.failingJobs.has(id)
+            ? {
+                [`checkin.${this.failingJobs.get(id)}.max_age_minutes`]: 60,
+                [`checkin.${this.failingJobs.get(id)}.last_status`]: 'fail',
+                [`checkin.${this.failingJobs.get(id)}.message`]: 'exit 1',
+              }
+            : {},
           createdAt: iso,
           updatedAt: iso,
         }),
@@ -470,6 +478,51 @@ describe('probe and check-ins', () => {
     }
     expect(isCheckinOverdue({ createdAt, customFields }, T0 + 2 * HOUR)).toBe(false)
     expect(isCheckinOverdue({ createdAt, customFields }, T0 + 3 * HOUR)).toBe(true)
+  })
+
+  it('reports a failing job without calling its component or dependents down', () => {
+    const mesh = new Mesh(['cloud', 'web'], [['cloud', 'web']])
+    mesh.failingJobs.set('cloud', 'offsite_backup')
+    mesh.tick()
+    mesh.now += 3 * MIN
+    const [message] = mesh.tick()
+    expect(message?.title).toBe('🔴 Down: Offsite backup (cloud)')
+    expect(message?.body).toContain('Offsite backup (cloud): exit 1')
+    expect(message?.body).not.toContain('web')
+    expect(mesh.states.map((s) => s.key)).toEqual(['cloud#offsite_backup'])
+
+    mesh.failingJobs.clear()
+    mesh.tick()
+    mesh.now += MIN
+    // The job's fields are gone, so there is nothing left to call recovered.
+    expect(mesh.tick()).toEqual([])
+    expect(mesh.states).toEqual([])
+  })
+
+  it('explains a failing job by an outage of its component or upstream', () => {
+    for (const down of ['nas', 'cloud']) {
+      const mesh = new Mesh(['nas', 'cloud'], [['nas', 'cloud']])
+      mesh.failingJobs.set('cloud', 'offsite_backup')
+      mesh.down.add(down)
+      mesh.tick()
+      mesh.now += 3 * MIN
+      const messages = mesh.tick()
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.title).toBe(`🔴 Down: ${down}`)
+      expect(mesh.states.find((s) => s.key === 'cloud#offsite_backup')).toMatchObject({
+        phase: 'suppressed',
+        suppressedBy: down,
+      })
+    }
+  })
+
+  it('keeps the jobs of a muted component quiet', () => {
+    const mesh = new Mesh(['cloud'])
+    mesh.failingJobs.set('cloud', 'offsite_backup')
+    mesh.muted.add('cloud')
+    mesh.tick()
+    mesh.now += 5 * MIN
+    expect(mesh.tick()).toEqual([])
   })
 
   it('has the timing the docs promise', () => {

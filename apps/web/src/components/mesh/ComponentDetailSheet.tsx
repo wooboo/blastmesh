@@ -60,6 +60,7 @@ import type {
   TagScheduleItem,
 } from '@/domain/schema'
 import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
+import { isJobField, listJobs } from '@/domain/jobs'
 import { DEPENDENCY_TYPE_META } from '@/domain/schema'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
 import { useRealtime } from '@/lib/realtime'
@@ -84,6 +85,7 @@ import {
   updateTagScheduleFn,
 } from '@/server/functions'
 import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
+import { ComponentJobs } from './ComponentJobs'
 import { NodeHistoryPanel } from './NodeHistoryPanel'
 
 interface ComponentDetailSheetProps {
@@ -169,7 +171,8 @@ export function ComponentDetailSheet({
       value: component.customFields[f.key],
     }))
     for (const [k, v] of Object.entries(component.customFields)) {
-      if (!defByKey.has(k)) {
+      // Jobs have their own section on the Overview tab.
+      if (!defByKey.has(k) && !isJobField(k)) {
         entries.push({
           key: k,
           label: parseFieldKey(k).leaf,
@@ -1698,6 +1701,8 @@ export function ComponentDetailSheet({
 
           {activeTab === 'overview' && (
             <>
+              <ComponentJobs jobs={listJobs(component)} />
+
               {/* Quick tags & schedule summary strip */}
               {(activeTagsCount > 0 || activeAndUpcomingSchedules.length > 0) && (
                 <div className="space-y-2 rounded-lg border bg-card p-3">

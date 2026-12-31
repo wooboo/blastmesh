@@ -42,7 +42,7 @@ export function diffCustomFields(
 function isCheckedAtKey(key: string): boolean {
   return (
     key === 'probe_checked_at' ||
-    key === 'checkin.last_at' ||
+    /^checkin\.([a-z0-9_]+\.)?last_at$/.test(key) ||
     key.endsWith('.checked_at')
   )
 }

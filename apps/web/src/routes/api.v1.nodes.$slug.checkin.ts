@@ -12,15 +12,15 @@ export const Route = createFileRoute('/api/v1/nodes/$slug/checkin')({
         if (!canReportCheckin(request.headers)) return unauthorized()
         const parsed = await readJsonBody(request, CheckinBodySchema)
         if ('error' in parsed) return parsed.error
-        const graphSlug =
-          new URL(request.url).searchParams.get('graph') ?? undefined
+        const query = new URL(request.url).searchParams
         return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
             const res = yield* svc.recordCheckin({
               ...parsed.body,
               slug: params.slug,
-              graphSlug,
+              job: query.get('job') ?? undefined,
+              graphSlug: query.get('graph') ?? undefined,
             })
             return { slug: res.slug, statusTag: res.statusTag }
           }),

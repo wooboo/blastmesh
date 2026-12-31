@@ -703,7 +703,8 @@ export interface PatchEdgeMetaInput extends PatchEntityMetaBody {
 export interface ApplyNodeProbeStatusResult {
   readonly componentId: string
   readonly slug: string
-  readonly statusTag: string
+  /** Null when only the managed tags were taken off. */
+  readonly statusTag: string | null
   readonly tagChanged: boolean
   readonly tags: ReadonlyArray<string>
   readonly customFields: CustomFieldsMap

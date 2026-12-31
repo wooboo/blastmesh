@@ -95,6 +95,63 @@ describe('check-ins', () => {
   })
 })
 
+describe('jobs of a component', () => {
+  const cloud = node('cloud', {
+    'checkin.backup.max_age_minutes': 60,
+    'checkin.updates.max_age_minutes': 60,
+  })
+
+  it('records results next to the probe status of the component', async () => {
+    const { run, fails } = setup()
+    await run((s) => s.createNodeForApi(admin, cloud))
+    const probe = () =>
+      run((s) =>
+        s.applyNodeProbeStatus(admin, {
+          slug: 'cloud',
+          statusTag: 'probe.status.up',
+          managedTags: ['probe.status.up', 'probe.status.down'],
+          autoCreateTag: { name: 'Up', description: '', color: null, lineWidth: null, lineStyle: null },
+          customFields: null,
+        }),
+      )
+    await probe()
+    const tags = async () => (await run((s) => s.getNodeForApi('cloud'))).tags
+    const report = (job: string, status: 'ok' | 'fail') =>
+      run((s) => s.recordCheckin({ slug: 'cloud', job, status, message: status === 'fail' ? 'exit 1' : null }))
+
+    await report('backup', 'fail')
+    await report('updates', 'fail')
+    await probe()
+    expect(await tags()).toEqual(['job.failing', 'probe.status.up'])
+    expect((await run((s) => s.getNodeForApi('cloud'))).customFields).toMatchObject({
+      'checkin.backup.last_status': 'fail',
+      'checkin.backup.message': 'exit 1',
+    })
+    await report('backup', 'ok')
+    expect(await tags()).toEqual(['job.failing', 'probe.status.up'])
+    await report('updates', 'ok')
+    expect(await tags()).toEqual(['probe.status.up'])
+    expect(await fails((s) => s.recordCheckin({ slug: 'cloud', job: 'other', status: 'ok' }))).toBe(true)
+    expect(await fails((s) => s.recordCheckin({ slug: 'cloud', status: 'ok' }))).toBe(true)
+  })
+
+  it('counts a new job from when it was first seen, not from the age of the node', async () => {
+    const { run } = setup()
+    await run((s) => s.createNodeForApi(admin, cloud))
+    const start = Date.now() + 30 * 24 * 3_600_000
+    expect(await run((s) => s.markOverdueCheckins(start))).toEqual([])
+    expect(await run((s) => s.markOverdueCheckins(start + 59 * 60_000))).toEqual([])
+    expect(await run((s) => s.markOverdueCheckins(start + 61 * 60_000))).toEqual([
+      'cloud#backup',
+      'cloud#updates',
+    ])
+    expect(await run((s) => s.markOverdueCheckins(start + 62 * 60_000))).toEqual([])
+    const { tags, customFields } = await run((s) => s.getNodeForApi('cloud'))
+    expect(tags).toEqual(['job.failing'])
+    expect(customFields['checkin.backup.message']).toBe('never checked in (expected within 1h)')
+  })
+})
+
 describe('managing nodes and edges through the API', () => {
   it('lets admins create and delete them, and nobody else', async () => {
     const { run, fails } = setup()
