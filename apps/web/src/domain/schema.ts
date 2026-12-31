@@ -652,6 +652,10 @@ export const SaveAlertRecipientInputSchema = Schema.Struct({
 })
 export type SaveAlertRecipientInput = typeof SaveAlertRecipientInputSchema.Type
 
+export const TelegramJoinCodeInputSchema = Schema.Struct({
+  code: Schema.String,
+})
+
 export const AlertRecipientIdInputSchema = Schema.Struct({
   recipientId: Schema.String,
 })

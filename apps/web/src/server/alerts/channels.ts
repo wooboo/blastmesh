@@ -111,6 +111,13 @@ function originOf(raw: string | null): string | null {
   }
 }
 
+/** Base URL of the bot API. It contains the token: never log it or put it into an error. */
+export function telegramApiUrl(env: Env = process.env): string | null {
+  const token = read(env, 'TELEGRAM_BOT_TOKEN')
+  const server = read(env, 'TELEGRAM_API_URL') ?? 'https://api.telegram.org'
+  return token ? `${server.replace(/\/+$/, '')}/bot${token}` : null
+}
+
 /** Reads the channels from the environment. A channel is off until one of its keys is set. */
 export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
   const channels: Array<AlertChannel> = []
@@ -201,18 +208,17 @@ export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
     })
   }
 
-  const botToken = read(env, 'TELEGRAM_BOT_TOKEN')
+  const telegramApi = telegramApiUrl(env)
   const chatId = read(env, 'TELEGRAM_CHAT_ID')
   const telegramMissing = [
-    ...(botToken ? [] : ['TELEGRAM_BOT_TOKEN']),
+    ...(telegramApi ? [] : ['TELEGRAM_BOT_TOKEN']),
     ...invalidAddress('telegram', 'TELEGRAM_CHAT_ID'),
   ]
-  if (report('telegram', Boolean(botToken || chatId), telegramMissing)) {
-    const api = (read(env, 'TELEGRAM_API_URL') ?? 'https://api.telegram.org').replace(/\/+$/, '')
+  if (report('telegram', Boolean(telegramApi || chatId), telegramMissing)) {
     channels.push({
       id: 'telegram',
       send: (chat, alert) =>
-        postJson('telegram', `${api}/bot${botToken}/sendMessage`, {}, {
+        postJson('telegram', `${telegramApi}/sendMessage`, {}, {
           chat_id: chat,
           text: truncate(
             `${alert.title}\n\n${alert.body}${click ? `\n\n${click}` : ''}`,

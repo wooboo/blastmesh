@@ -25,6 +25,7 @@ import {
   SetComponentTagsInputSchema,
   SetDependencyCustomFieldsInputSchema,
   SetDependencyTagsInputSchema,
+  TelegramJoinCodeInputSchema,
   ToggleSubscriptionInputSchema,
   UpdateCustomFieldInputSchema,
   UpdateDependencyInputSchema,
@@ -40,6 +41,7 @@ import {
   saveRecipient,
   sendTestNotification,
 } from './alerts/engine'
+import { checkTelegramJoinLink, createTelegramJoinLink } from './alerts/telegram-link'
 import { getAuthConfig, resolveSessionFromHeaders } from './auth'
 import { appRuntime } from './runtime'
 import { BlastMeshService, type MeshSnapshot } from './service'
@@ -476,6 +478,18 @@ export const deleteAlertRecipientFn = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     requireAlertAdmin()
     deleteRecipient(data.recipientId)
+  })
+
+export const createTelegramJoinLinkFn = createServerFn({ method: 'POST' }).handler(async () => {
+  requireAlertAdmin()
+  return createTelegramJoinLink()
+})
+
+export const checkTelegramJoinLinkFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(TelegramJoinCodeInputSchema))
+  .handler(async ({ data }) => {
+    requireAlertAdmin()
+    return checkTelegramJoinLink(data.code)
   })
 
 export const setAlertsMutedFn = createServerFn({ method: 'POST' })

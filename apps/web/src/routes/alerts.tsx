@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { Copy, Pencil, Plus, Send, Smartphone, Trash2 } from 'lucide-react'
+import { TelegramJoin, TelegramSetup } from '@/components/telegram-setup'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -143,10 +144,12 @@ const EMPTY_RECIPIENT: SaveAlertRecipientInput = {
 
 function RecipientDialog({
   initial,
+  telegramReady,
   onClose,
   onSaved,
 }: {
   readonly initial: SaveAlertRecipientInput
+  readonly telegramReady: boolean
   readonly onClose: () => void
   readonly onSaved: () => Promise<void>
 }) {
@@ -156,6 +159,7 @@ function RecipientDialog({
   const [ntfyTopic, setNtfyTopic] = useState(initial.ntfyTopic ?? '')
   const [email, setEmail] = useState(initial.email ?? '')
   const [telegramChatId, setTelegramChatId] = useState(initial.telegramChatId ?? '')
+  const [telegramChat, setTelegramChat] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -206,13 +210,15 @@ function RecipientDialog({
       label: 'Telegram chat ID',
       value: telegramChatId,
       set: setTelegramChatId,
-      hint: 'The recipient has to write to the bot first.',
+      hint: telegramReady
+        ? 'Make a join link to fill this in. The recipient has to open it once.'
+        : 'Telegram is not set up yet. See "Set up Telegram" on this page.',
     },
   ]
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{initial.id ? 'Edit recipient' : 'Add recipient'}</DialogTitle>
           <DialogDescription>
@@ -232,6 +238,19 @@ function RecipientDialog({
               {f.hint && <p className="text-xs text-muted-foreground">{f.hint}</p>}
             </div>
           ))}
+          {telegramReady && (
+            <TelegramJoin
+              onConnected={(chat) => {
+                setTelegramChatId(chat.chatId)
+                setTelegramChat(chat.chatName)
+              }}
+            />
+          )}
+          {telegramChat && (
+            <p role="status" className="text-xs">
+              Connected to {telegramChat}. Press Save to keep it.
+            </p>
+          )}
           <div className="flex items-center justify-between">
             <Label htmlFor="rcp-enabled">Receives alerts</Label>
             <Switch id="rcp-enabled" checked={enabled} onCheckedChange={setEnabled} />
@@ -412,6 +431,7 @@ function AlertsPage() {
   const [editing, setEditing] = useState<SaveAlertRecipientInput | null>(null)
   const refresh = () => router.invalidate()
   const { engine, incidents, waiting, channels, recipients, notifications } = overview
+  const telegramReady = channels.some((c) => c.id === 'telegram' && c.state === 'ready')
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-4 p-4 md:p-6">
@@ -525,6 +545,17 @@ function AlertsPage() {
         </Card>
       )}
 
+      {session.user?.role === 'admin' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Set up Telegram</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <TelegramSetup ready={telegramReady} />
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Recent notifications</CardTitle>
@@ -552,6 +583,7 @@ function AlertsPage() {
       {editing && (
         <RecipientDialog
           initial={editing}
+          telegramReady={telegramReady}
           onClose={() => setEditing(null)}
           onSaved={refresh}
         />

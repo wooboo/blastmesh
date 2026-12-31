@@ -99,13 +99,15 @@ Each channel is optional, and several can be active at once. Every channel retri
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Login, if the server needs one |
 | `SMTP_ALLOW_PLAINTEXT` | `true` allows an unencrypted local relay |
 | `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO` | Sender, and the address of the default recipient |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Bot, and the chat of the default recipient |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Bot, and the chat of the default recipient. `/alerts` has the steps for both. |
 | `ALERT_DEFAULT_NAME`, `ALERT_DEFAULT_GROUPS` | Name and comma-separated owner groups of the default recipient |
 | `BLASTMESH_PUBLIC_URL` | Link in messages; falls back to the origin of `OIDC_REDIRECT_URI` |
 | `TZ` | Time zone of the times in messages, e.g. `Europe/Paris` |
 | `ALERTS_ENABLED` | `false` switches alerting off |
 | `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down,probe-down`) |
 | `ALERT_INTERVAL_SECONDS`, `ALERT_GRACE_SECONDS`, `ALERT_RECOVERY_SECONDS`, `ALERT_UPDATE_SECONDS`, `ALERT_REMINDER_SECONDS`, `ALERT_PROBE_STALE_SECONDS` | Timing overrides |
+
+**Telegram**: admins find step-by-step instructions under "Set up Telegram" on `/alerts`: creating the bot with @BotFather, then connecting a person or a group. A one-time link (valid for 15 minutes) finds the chat ID, so nobody has to call the bot API by hand. BlastMesh reads the bot's messages with `getUpdates`, so give it a bot of its own, without a webhook.
 
 `GET /healthz` reports `alerts.status` and answers 503 when the alert loop has stalled.
 
