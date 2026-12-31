@@ -19,6 +19,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
+import { ALERTS_MUTED_TAG } from '@/domain/alerts'
 import { TagScheduleDialog } from '@/components/TagScheduleDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -76,6 +77,7 @@ import {
   setComponentTagsFn,
   setDependencyCustomFieldsFn,
   setDependencyTagsFn,
+  setAlertsMutedFn,
   toggleSubscriptionFn,
   updateCustomFieldFn,
   updateEventStatusFn,
@@ -315,11 +317,26 @@ export function ComponentDetailSheet({
 
   const severityStyle = SEVERITY_STYLES[impact?.effectiveSeverity ?? 'operational']
 
-  async function handleToggleMonitor(
-    monitored: boolean,
-    notifyPlanned = subscription?.notifyPlanned ?? true,
-    notifyUnplanned = subscription?.notifyUnplanned ?? true,
-  ) {
+  const mutedTag = snapshot.tags.find(
+    (t) => t.scope === 'node' && t.slug === ALERTS_MUTED_TAG,
+  )
+  const alertsMuted = Boolean(mutedTag && component.tagIds.includes(mutedTag.id))
+
+  async function handleToggleAlertsMuted(muted: boolean) {
+    if (!component || !canEdit) return
+    setBusy(true)
+    setError(null)
+    try {
+      await setAlertsMutedFn({ data: { componentId: component.id, muted } })
+      await onMutated()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to change alerts.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleToggleMonitor(monitored: boolean) {
     if (!component) return
     setBusy(true)
     setError(null)
@@ -328,8 +345,8 @@ export function ComponentDetailSheet({
         data: {
           componentId: component.id,
           monitored,
-          notifyPlanned,
-          notifyUnplanned,
+          notifyPlanned: true,
+          notifyUnplanned: true,
         },
       })
       await onMutated()
@@ -1787,50 +1804,32 @@ export function ComponentDetailSheet({
               />
             </div>
 
-            {isMonitored && subscription && (
-              <div className="mt-3 space-y-2 border-t pt-3 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">
-                    Upstream unplanned outages
-                  </span>
-                  <Switch
-                    checked={subscription.notifyUnplanned}
-                    disabled={busy}
-                    onCheckedChange={(checked) =>
-                      handleToggleMonitor(
-                        true,
-                        subscription.notifyPlanned,
-                        checked,
-                      )
-                    }
-                    aria-label="Notify on unplanned outages"
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">
-                    Upstream planned downtime
-                  </span>
-                  <Switch
-                    checked={subscription.notifyPlanned}
-                    disabled={busy}
-                    onCheckedChange={(checked) =>
-                      handleToggleMonitor(
-                        true,
-                        checked,
-                        subscription.notifyUnplanned,
-                      )
-                    }
-                    aria-label="Notify on planned downtime"
-                  />
-                </div>
-              </div>
-            )}
-
             {!user && (
               <p className="mt-2 text-xs text-muted-foreground">
                 Sign in to watch components and highlight upstream impact.
               </p>
             )}
+            <p className="mt-2 text-xs text-muted-foreground">
+              Highlights the component for you. It does not send notifications.
+            </p>
+            <div className="mt-3 flex items-center justify-between gap-3 border-t pt-3">
+              <div>
+                <div className="text-sm font-medium">Send alerts</div>
+                <p className="text-xs text-muted-foreground">
+                  Goes to the owner group&rsquo;s recipient. See the{' '}
+                  <Link to="/alerts" className="underline underline-offset-2">
+                    Alerts
+                  </Link>{' '}
+                  page.
+                </p>
+              </div>
+              <Switch
+                checked={!alertsMuted}
+                disabled={busy || !canEdit}
+                onCheckedChange={(checked) => handleToggleAlertsMuted(!checked)}
+                aria-label="Send alerts for this component"
+              />
+            </div>
           </div>
 
           {/* Upstream propagated impacts (overview) */}

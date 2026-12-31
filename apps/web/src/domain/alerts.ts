@@ -1,0 +1,592 @@
+import type {
+  ComponentItem,
+  DependencyItem,
+  DowntimeEventItem,
+  TagItem,
+  TagScheduleItem,
+} from './schema'
+import { getTagSchedulePhase } from './tag-schedules'
+
+export const ALERTS_MUTED_TAG = 'alerts-muted'
+export const STATUS_TAG_UP = 'probe.status.up'
+export const STATUS_TAG_DOWN = 'probe.status.down'
+export const DEFAULT_DOWN_TAGS = [STATUS_TAG_DOWN, 'probe-down'] as const
+
+/** Alert key of the synthetic "the probe stopped reporting" alert. */
+export const PROBE_SILENT_KEY = 'system:probe'
+
+export type AlertPhase = 'pending' | 'firing' | 'suppressed'
+
+/** Persisted per alert key (a component id or a `system:*` key). Healthy keys have no row. */
+export interface AlertState {
+  readonly key: string
+  readonly name: string
+  readonly phase: AlertPhase
+  readonly reason: string
+  /** When the component went down. */
+  readonly since: string
+  /** Start of the grace period; restarts when an upstream cause goes away. */
+  readonly graceSince: string
+  readonly firedAt: string | null
+  /** Set while a firing key looks healthy but has not been stable long enough. */
+  readonly recoveringSince: string | null
+  /** Name of the upstream component (or maintenance window) that silences this key. */
+  readonly suppressedBy: string | null
+  readonly incidentId: string | null
+  /** Down with no down component upstream of it in its incident. */
+  readonly root: boolean
+}
+
+export interface AlertComponent {
+  readonly key: string
+  readonly name: string
+  readonly ownerGroup: string | null
+}
+
+/** What one recipient already knows about an incident. */
+export interface IncidentTold {
+  readonly recipientId: string
+  readonly causes: ReadonlyArray<AlertComponent>
+  /** Keys of the recipient's own components reported to them as affected. */
+  readonly affected: ReadonlyArray<string>
+  readonly lastNotifiedAt: string
+  /** Set while an update is held back to collect more changes. */
+  readonly updateDueAt: string | null
+}
+
+/** Down components connected through dependencies. Members point here by `incidentId`. */
+export interface IncidentState {
+  readonly id: string
+  readonly startedAt: string
+  readonly told: ReadonlyArray<IncidentTold>
+}
+
+export interface AlertTiming {
+  readonly graceMs: number
+  readonly recoveryMs: number
+  readonly reminderMs: number
+  readonly probeStaleMs: number
+  /** How long an update about late joiners waits for more of them. */
+  readonly updateMs: number
+}
+
+export const DEFAULT_ALERT_TIMING: AlertTiming = {
+  graceMs: 180_000,
+  recoveryMs: 60_000,
+  reminderMs: 24 * 3_600_000,
+  probeStaleMs: 600_000,
+  updateMs: 180_000,
+}
+
+export interface AlertGraph {
+  readonly components: ReadonlyArray<ComponentItem>
+  readonly dependencies: ReadonlyArray<DependencyItem>
+  readonly tags: ReadonlyArray<TagItem>
+  readonly events: ReadonlyArray<DowntimeEventItem>
+  readonly tagSchedules: ReadonlyArray<TagScheduleItem>
+}
+
+/** A component that is down on its own account, not because of a hard upstream. */
+export interface IncidentCause extends AlertComponent {
+  readonly reason: string
+  readonly since: string
+  readonly root: boolean
+  /** Hard downstream components that are down as well. */
+  readonly downWithIt: ReadonlyArray<AlertComponent>
+  /** Hard downstream components that still look healthy. */
+  readonly affected: ReadonlyArray<AlertComponent>
+}
+
+export interface OpenIncident {
+  readonly state: IncidentState
+  /** Root causes first. Empty while the remaining members wait out a new grace period. */
+  readonly causes: ReadonlyArray<IncidentCause>
+}
+
+export interface AlertEvaluation {
+  readonly states: ReadonlyArray<AlertState>
+  readonly open: ReadonlyArray<OpenIncident>
+  /** Incidents with no members left. */
+  readonly closed: ReadonlyArray<IncidentState>
+  /** Every key that takes part in alerting now; muted and deleted ones are absent. */
+  readonly observedKeys: ReadonlySet<string>
+}
+
+interface Observation extends AlertComponent {
+  /** Position used to break ties, so results do not depend on input order. */
+  readonly order: string
+  readonly down: boolean
+  readonly reason: string
+  readonly maintenance: string | null
+  readonly suppressor: { readonly key: string; readonly name: string } | null
+  /** Everything downstream over hard edges. */
+  readonly hardDownstream: ReadonlySet<string>
+  /** Direct targets of degraded and async edges. */
+  readonly softTargets: ReadonlyArray<string>
+  readonly downWithIt: ReadonlyArray<AlertComponent>
+  readonly affected: ReadonlyArray<AlertComponent>
+}
+
+function hasProbeTarget(component: ComponentItem): boolean {
+  if (getCheckinMaxAgeMinutes(component) !== null) return false
+  const f = component.customFields
+  return [
+    'probe.http.url',
+    'probe.tcp.address',
+    'probe.icmp.host',
+    'endpoint',
+    'ping_host',
+  ].some((k) => typeof f[k] === 'string' && String(f[k]).trim() !== '')
+}
+
+/** Deadline in minutes, or null when the component does not expect check-ins. */
+export function getCheckinMaxAgeMinutes(
+  component: Pick<ComponentItem, 'customFields'>,
+): number | null {
+  const raw = component.customFields['checkin.max_age_minutes']
+  const n = typeof raw === 'string' ? Number(raw) : raw
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** A component that never checked in is measured from its creation. */
+export function isCheckinOverdue(
+  component: Pick<ComponentItem, 'customFields' | 'createdAt'>,
+  nowMs: number,
+): boolean {
+  const maxAge = getCheckinMaxAgeMinutes(component)
+  if (maxAge === null) return false
+  const raw = component.customFields['checkin.last_at']
+  const lastMs = Date.parse(typeof raw === 'string' ? raw : component.createdAt)
+  if (Number.isNaN(lastMs)) return true
+  return nowMs - lastMs > maxAge * 60_000
+}
+
+function describeReason(component: ComponentItem): string {
+  const f = component.customFields
+  if (getCheckinMaxAgeMinutes(component) !== null) {
+    const msg = f['checkin.message']
+    if (typeof msg === 'string' && msg.trim()) return msg.trim()
+    return f['checkin.last_status'] === 'overdue'
+      ? 'expected check-in did not arrive'
+      : 'job reported a failure'
+  }
+  const err = f['probe.result.error'] ?? f['probe_error']
+  if (typeof err === 'string' && err.trim()) return err.trim()
+  const http = f['probe.result.http_status'] ?? f['probe_http_status']
+  if (typeof http === 'number') return `HTTP ${http}`
+  return 'probe reports it down'
+}
+
+function isMaintenanceSlug(slug: string): boolean {
+  return /downtime|maintenance/.test(slug)
+}
+
+/** Components in an active planned downtime or maintenance/downtime tag window. */
+function findMaintenance(
+  graph: AlertGraph,
+  tagSlugById: ReadonlyMap<string, string>,
+  nowMs: number,
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>()
+  for (const evt of graph.events) {
+    if (evt.kind !== 'planned_downtime' || evt.status === 'resolved') continue
+    const start = Date.parse(evt.startsAt)
+    const end = evt.endsAt ? Date.parse(evt.endsAt) : Infinity
+    if (nowMs >= start && nowMs < end) out.set(evt.componentId, evt.title)
+  }
+  for (const schedule of graph.tagSchedules) {
+    if (getTagSchedulePhase(schedule, nowMs) !== 'active') continue
+    const slug = tagSlugById.get(schedule.tagId)
+    if (slug && isMaintenanceSlug(slug)) {
+      out.set(schedule.componentId, schedule.title)
+    }
+  }
+  return out
+}
+
+function reachable(
+  start: string,
+  adjacency: ReadonlyMap<string, ReadonlyArray<string>>,
+): ReadonlySet<string> {
+  const seen = new Set<string>()
+  const queue = [start]
+  while (queue.length > 0) {
+    for (const next of adjacency.get(queue.shift()!) ?? []) {
+      if (seen.has(next)) continue
+      seen.add(next)
+      queue.push(next)
+    }
+  }
+  return seen
+}
+
+function observeGraph(
+  graph: AlertGraph,
+  downTags: ReadonlySet<string>,
+  nowMs: number,
+): ReadonlyArray<Observation> {
+  const tagSlugById = new Map(graph.tags.map((t) => [t.id, t.slug]))
+  const byId = new Map(graph.components.map((c) => [c.id, c]))
+  const down = new Set<string>()
+  const muted = new Set<string>()
+  for (const c of graph.components) {
+    for (const tagId of c.tagIds) {
+      const slug = tagSlugById.get(tagId)
+      if (!slug) continue
+      if (downTags.has(slug)) down.add(c.id)
+      if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
+    }
+  }
+  const maintenance = findMaintenance(graph, tagSlugById, nowMs)
+
+  const children = new Map<string, Array<string>>()
+  const softTargets = new Map<string, Array<string>>()
+  for (const dep of graph.dependencies) {
+    if (dep.type === 'deployment') continue
+    const map = dep.type === 'hard' ? children : softTargets
+    map.set(dep.sourceId, [...(map.get(dep.sourceId) ?? []), dep.targetId])
+  }
+  const downstream = new Map(
+    graph.components.map((c) => [c.id, reachable(c.id, children)]),
+  )
+  const reaches = (from: string, to: string) =>
+    downstream.get(from)?.has(to) ?? false
+  const order = (id: string) => byId.get(id)?.slug ?? id
+
+  const findMaintenanceFor = (id: string): string | null => {
+    const own = maintenance.get(id)
+    if (own !== undefined) return `maintenance: ${own}`
+    for (const [mId, title] of maintenance) {
+      if (reaches(mId, id)) {
+        return `maintenance: ${title} (${byId.get(mId)?.name ?? mId})`
+      }
+    }
+    return null
+  }
+
+  const findSuppressor = (id: string) => {
+    // Inside a dependency cycle only the first component by slug stays the cause,
+    // otherwise its members would silence each other.
+    const causes = [...down].filter(
+      (a) =>
+        a !== id &&
+        !muted.has(a) &&
+        reaches(a, id) &&
+        (!reaches(id, a) || order(a) < order(id)),
+    )
+    if (causes.length === 0) return null
+    const key =
+      causes.find((a) => !causes.some((b) => b !== a && reaches(b, a))) ??
+      causes.sort((a, b) => order(a).localeCompare(order(b)))[0]!
+    return { key, name: byId.get(key)?.name ?? key }
+  }
+
+  const listDownstream = (id: string, wantDown: boolean) =>
+    [...(downstream.get(id) ?? [])]
+      .filter((x) => x !== id && !muted.has(x) && down.has(x) === wantDown)
+      .sort((a, b) => order(a).localeCompare(order(b)))
+      .flatMap((x) => {
+        const c = byId.get(x)
+        return c ? [{ key: c.id, name: c.name, ownerGroup: c.ownerGroup }] : []
+      })
+
+  return graph.components
+    .filter((c) => !muted.has(c.id))
+    .map((c) => {
+      const isDown = down.has(c.id)
+      return {
+        key: c.id,
+        name: c.name,
+        ownerGroup: c.ownerGroup,
+        order: c.slug,
+        down: isDown,
+        reason: isDown ? describeReason(c) : '',
+        maintenance: findMaintenanceFor(c.id),
+        suppressor: isDown ? findSuppressor(c.id) : null,
+        hardDownstream: downstream.get(c.id) ?? new Set<string>(),
+        softTargets: softTargets.get(c.id) ?? [],
+        downWithIt: isDown ? listDownstream(c.id, true) : [],
+        affected: isDown ? listDownstream(c.id, false) : [],
+      }
+    })
+}
+
+function observeProbe(
+  graphs: ReadonlyArray<AlertGraph>,
+  staleMs: number,
+  nowMs: number,
+): Observation | null {
+  const probed = graphs.flatMap((g) => g.components).filter(hasProbeTarget)
+  if (probed.length === 0) return null
+  let newest = -Infinity
+  for (const c of probed) {
+    const raw =
+      c.customFields['probe.result.checked_at'] ??
+      c.customFields['probe_checked_at']
+    const at = Date.parse(typeof raw === 'string' ? raw : c.createdAt)
+    if (!Number.isNaN(at)) newest = Math.max(newest, at)
+  }
+  const isDown = nowMs - newest > staleMs
+  return {
+    key: PROBE_SILENT_KEY,
+    name: 'BlastMesh probe',
+    ownerGroup: null,
+    order: PROBE_SILENT_KEY,
+    down: isDown,
+    reason: isDown
+      ? 'the probe stopped reporting, so component statuses are out of date'
+      : '',
+    maintenance: null,
+    suppressor: null,
+    hardDownstream: new Set(),
+    softTargets: [],
+    downWithIt: [],
+    affected: [],
+  }
+}
+
+/** Next state of one component, or null when it is healthy or has recovered. */
+function stepComponent(
+  obs: Observation,
+  prev: AlertState | undefined,
+  nowMs: number,
+  timing: AlertTiming,
+): AlertState | null {
+  const nowIso = new Date(nowMs).toISOString()
+  const elapsed = (iso: string) => nowMs - Date.parse(iso)
+  const suppressedBy = obs.maintenance ?? obs.suppressor?.name ?? null
+
+  if (!obs.down) {
+    if (prev?.phase !== 'firing') return null
+    const recoveringSince = prev.recoveringSince ?? nowIso
+    return elapsed(recoveringSince) >= timing.recoveryMs
+      ? null
+      : { ...prev, name: obs.name, recoveringSince, suppressedBy }
+  }
+
+  if (prev?.phase === 'firing') {
+    return {
+      ...prev,
+      name: obs.name,
+      reason: obs.reason,
+      recoveringSince: null,
+      suppressedBy,
+    }
+  }
+
+  const base = {
+    key: obs.key,
+    name: obs.name,
+    reason: obs.reason,
+    since: prev?.since ?? nowIso,
+    recoveringSince: null,
+    suppressedBy,
+    // Planned work must not hold an incident open; an upstream cause may.
+    incidentId: obs.maintenance === null ? (prev?.incidentId ?? null) : null,
+    root: false,
+  }
+  if (suppressedBy !== null) {
+    return { ...base, phase: 'suppressed', graceSince: nowIso, firedAt: null }
+  }
+  const graceSince = prev?.phase === 'pending' ? prev.graceSince : nowIso
+  const fires = elapsed(graceSince) >= timing.graceMs
+  return {
+    ...base,
+    phase: fires ? 'firing' : 'pending',
+    graceSince,
+    firedAt: fires ? nowIso : null,
+  }
+}
+
+function mergeTold(
+  incidents: ReadonlyArray<IncidentState>,
+): ReadonlyArray<IncidentTold> {
+  const byRecipient = new Map<string, IncidentTold>()
+  for (const told of incidents.flatMap((i) => i.told)) {
+    const other = byRecipient.get(told.recipientId)
+    if (!other) {
+      byRecipient.set(told.recipientId, told)
+      continue
+    }
+    const causes = new Map(
+      [...other.causes, ...told.causes].map((c) => [c.key, c]),
+    )
+    const due = [other.updateDueAt, told.updateDueAt].filter((d) => d !== null)
+    byRecipient.set(told.recipientId, {
+      recipientId: told.recipientId,
+      causes: [...causes.values()],
+      affected: [...new Set([...other.affected, ...told.affected])],
+      lastNotifiedAt: [other.lastNotifiedAt, told.lastNotifiedAt].sort()[1]!,
+      updateDueAt: due.sort()[0] ?? null,
+    })
+  }
+  return [...byRecipient.values()]
+}
+
+/**
+ * One step of the alert state machine. Each component goes
+ * (healthy) -> pending -> firing -> (healthy), or `suppressed` while an upstream
+ * cause or a maintenance window explains the outage. Firing components then form
+ * incidents. Pure: who gets told what is decided in `alert-routing.ts`, and the
+ * caller must save the result together with the messages.
+ *
+ * Two down components are linked by a direct hard, degraded or async edge, or by a
+ * path of hard edges through healthy components. Membership is sticky: an incident
+ * stays whole when the component that linked it recovers.
+ */
+export function evaluateAlerts(params: {
+  readonly graphs: ReadonlyArray<AlertGraph>
+  readonly previous: ReadonlyArray<AlertState>
+  readonly incidents: ReadonlyArray<IncidentState>
+  readonly nowMs: number
+  readonly timing?: AlertTiming
+  readonly downTags?: ReadonlyArray<string>
+  readonly newId?: () => string
+}): AlertEvaluation {
+  const { graphs, nowMs } = params
+  const timing = params.timing ?? DEFAULT_ALERT_TIMING
+  const newId = params.newId ?? (() => `inc-${crypto.randomUUID()}`)
+  const downTags = new Set<string>(params.downTags ?? DEFAULT_DOWN_TAGS)
+
+  const observations = graphs.flatMap((g) => observeGraph(g, downTags, nowMs))
+  const probe = observeProbe(graphs, timing.probeStaleMs, nowMs)
+  if (probe) observations.push(probe)
+
+  const prevByKey = new Map(params.previous.map((s) => [s.key, s]))
+  const obsByKey = new Map(observations.map((o) => [o.key, o]))
+  const stateByKey = new Map<string, AlertState>()
+  // Keys without an observation (deleted or muted components) are dropped silently.
+  for (const obs of observations) {
+    const next = stepComponent(obs, prevByKey.get(obs.key), nowMs, timing)
+    if (next) stateByKey.set(obs.key, next)
+  }
+
+  // Only outages that outlasted the grace period may link others: a blip must not
+  // join two incidents for good.
+  const links = (s: AlertState): boolean => {
+    const obs = obsByKey.get(s.key)!
+    if (!obs.down || obs.maintenance !== null) return false
+    return (
+      s.phase === 'firing' ||
+      (s.phase === 'suppressed' && nowMs - Date.parse(s.since) >= timing.graceMs)
+    )
+  }
+  const linking = new Set(
+    [...stateByKey.values()].filter(links).map((s) => s.key),
+  )
+  const targets = new Map<string, ReadonlyArray<string>>(
+    [...linking].map((key) => {
+      const obs = obsByKey.get(key)!
+      return [
+        key,
+        [...obs.hardDownstream, ...obs.softTargets].filter(
+          (t) => t !== key && linking.has(t),
+        ),
+      ]
+    }),
+  )
+
+  const parent = new Map<string, string>()
+  const find = (x: string): string => {
+    const p = parent.get(x) ?? x
+    if (p === x) return x
+    const root = find(p)
+    parent.set(x, root)
+    return root
+  }
+  const union = (a: string, b: string) => parent.set(find(a), find(b))
+  for (const [from, list] of targets) for (const to of list) union(from, to)
+  for (const s of stateByKey.values()) {
+    if (s.incidentId !== null) union(s.key, `incident:${s.incidentId}`)
+    const suppressor = obsByKey.get(s.key)!.suppressor
+    if (
+      suppressor &&
+      s.suppressedBy === suppressor.name &&
+      stateByKey.get(suppressor.key)?.phase === 'firing'
+    ) {
+      union(s.key, suppressor.key)
+    }
+  }
+
+  const groups = new Map<string, Array<AlertState>>()
+  for (const s of stateByKey.values()) {
+    const root = find(s.key)
+    groups.set(root, [...(groups.get(root) ?? []), s])
+  }
+
+  const upstreamOf = new Map(
+    [...linking].map((key) => [key, reachable(key, targets)]),
+  )
+  const isAbove = (a: Observation, b: Observation) =>
+    a.key !== b.key &&
+    (upstreamOf.get(a.key)?.has(b.key) ?? false) &&
+    (!(upstreamOf.get(b.key)?.has(a.key) ?? false) || a.order < b.order)
+
+  const states: Array<AlertState> = []
+  const open: Array<OpenIncident> = []
+  const survivors = new Set<string>()
+
+  for (const members of groups.values()) {
+    const previousIncidents = params.incidents
+      .filter((i) => members.some((m) => m.incidentId === i.id))
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    const isIncident =
+      previousIncidents.length > 0 || members.some((m) => m.phase === 'firing')
+    if (!isIncident) {
+      states.push(...members.map((m) => ({ ...m, incidentId: null, root: false })))
+      continue
+    }
+
+    const incident: IncidentState = {
+      id: previousIncidents[0]?.id ?? newId(),
+      startedAt: [
+        ...previousIncidents.map((i) => i.startedAt),
+        ...members.map((m) => m.since),
+      ].sort()[0]!,
+      told: mergeTold(previousIncidents),
+    }
+    for (const i of previousIncidents) survivors.add(i.id)
+
+    const own = members.flatMap((m) => {
+      const obs = obsByKey.get(m.key)!
+      const isCause =
+        m.phase === 'firing' && obs.down && m.suppressedBy === null
+      return isCause ? [{ state: m, obs }] : []
+    })
+    const causes = own
+      .map(
+        ({ state, obs }): IncidentCause & { readonly order: string } => ({
+          key: obs.key,
+          name: obs.name,
+          ownerGroup: obs.ownerGroup,
+          reason: obs.reason,
+          since: state.since,
+          root: !own.some((other) => isAbove(other.obs, obs)),
+          downWithIt: obs.downWithIt,
+          affected: obs.affected,
+          order: obs.order,
+        }),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.root) - Number(a.root) || a.order.localeCompare(b.order),
+      )
+      .map(({ order: _order, ...cause }) => cause)
+    const roots = new Set(causes.filter((c) => c.root).map((c) => c.key))
+    states.push(
+      ...members.map((m) => ({
+        ...m,
+        incidentId: incident.id,
+        root: roots.has(m.key),
+      })),
+    )
+    open.push({ state: incident, causes })
+  }
+
+  return {
+    states,
+    open: open.sort((a, b) => a.state.startedAt.localeCompare(b.state.startedAt)),
+    closed: params.incidents.filter((i) => !survivors.has(i.id)),
+    observedKeys: new Set(obsByKey.keys()),
+  }
+}

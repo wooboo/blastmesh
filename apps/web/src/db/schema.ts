@@ -7,6 +7,8 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core'
 
+import type { IncidentTold } from '../domain/alerts'
+
 export const DEFAULT_GRAPH_ID = 'graph-default'
 export const DEFAULT_GRAPH_SLUG = 'default'
 
@@ -272,5 +274,86 @@ export const tagSchedules = sqliteTable(
       table.startsAt,
     ),
     index('tag_schedules_window_idx').on(table.startsAt, table.endsAt),
+  ],
+)
+
+/** Current alert state per key (component id or `system:*`); healthy keys have no row. */
+export const alertStates = sqliteTable('alert_states', {
+  // No foreign key: graph import deletes and re-inserts components with the same id.
+  key: text('key').primaryKey(),
+  name: text('name').notNull(),
+  phase: text('phase', { enum: ['pending', 'firing', 'suppressed'] }).notNull(),
+  reason: text('reason').notNull(),
+  since: text('since').notNull(),
+  graceSince: text('grace_since').notNull(),
+  firedAt: text('fired_at'),
+  recoveringSince: text('recovering_since'),
+  suppressedBy: text('suppressed_by'),
+  incidentId: text('incident_id'),
+  root: integer('root', { mode: 'boolean' }).notNull(),
+})
+
+/** Open incidents; members point here through `alert_states.incident_id`. */
+export const alertIncidents = sqliteTable('alert_incidents', {
+  id: text('id').primaryKey(),
+  startedAt: text('started_at').notNull(),
+  told: text('told', { mode: 'json' })
+    .$type<ReadonlyArray<IncidentTold>>()
+    .notNull(),
+})
+
+/** Recipients added by an admin. The default one comes from the environment. */
+export const alertRecipients = sqliteTable('alert_recipients', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  groups: text('groups', { mode: 'json' })
+    .$type<ReadonlyArray<string>>()
+    .notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull(),
+  ntfyTopic: text('ntfy_topic'),
+  email: text('email'),
+  telegramChatId: text('telegram_chat_id'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+})
+
+/** One message for one recipient. */
+export const alertNotifications = sqliteTable(
+  'alert_notifications',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind', { enum: ['alert', 'test'] }).notNull(),
+    // No foreign key: the history outlives a deleted recipient.
+    recipientId: text('recipient_id').notNull(),
+    recipientName: text('recipient_name').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    priority: text('priority', { enum: ['high', 'default', 'low'] }).notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('alert_notifications_created_idx').on(table.createdAt)],
+)
+
+/** Outbox: one row per message and channel, so channels fail independently. */
+export const alertDeliveries = sqliteTable(
+  'alert_deliveries',
+  {
+    id: text('id').primaryKey(),
+    notificationId: text('notification_id')
+      .notNull()
+      .references(() => alertNotifications.id, { onDelete: 'cascade' }),
+    channel: text('channel', { enum: ['ntfy', 'email', 'telegram'] }).notNull(),
+    status: text('status', { enum: ['pending', 'sent', 'failed'] }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: text('next_attempt_at').notNull(),
+    lastError: text('last_error'),
+    deliveredAt: text('delivered_at'),
+  },
+  (table) => [
+    uniqueIndex('alert_deliveries_notif_channel_idx').on(
+      table.notificationId,
+      table.channel,
+    ),
+    index('alert_deliveries_due_idx').on(table.status, table.nextAttemptAt),
   ],
 )

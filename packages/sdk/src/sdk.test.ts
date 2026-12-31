@@ -132,4 +132,39 @@ describe('@blastmesh/sdk', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  it('checks in and manages nodes and edges', async () => {
+    const seen: Array<{ url: string; method?: string; body: unknown }> = []
+    const client = createBlastMeshClient({
+      baseUrl: 'https://mesh.example.com/',
+      apiToken: 'checkin-token',
+      fetchImpl: async (input, init) => {
+        seen.push({
+          url: String(input),
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        })
+        return Response.json({ slug: 'nightly', statusTag: 'probe.status.up' })
+      },
+    })
+    const node = { slug: 'nightly', name: 'Nightly', team: 'Jobs' }
+    const edge = { source: 'nas', target: 'nightly', type: 'hard' } as const
+    await client.createNode(node)
+    await client.createEdge(edge)
+    const res = await client.checkIn('nightly', { status: 'ok', durationSeconds: 12 })
+    await client.deleteNode('nightly')
+
+    expect(res.statusTag).toBe('probe.status.up')
+    const base = 'https://mesh.example.com/api/v1'
+    expect(seen).toEqual([
+      { url: `${base}/nodes`, method: 'POST', body: node },
+      { url: `${base}/edges`, method: 'POST', body: edge },
+      {
+        url: `${base}/nodes/nightly/checkin`,
+        method: 'POST',
+        body: { status: 'ok', durationSeconds: 12 },
+      },
+      { url: `${base}/nodes/nightly`, method: 'DELETE', body: null },
+    ])
+  })
 })

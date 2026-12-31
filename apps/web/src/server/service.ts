@@ -1,6 +1,7 @@
 import { Context, Effect, Layer } from 'effect'
 import { DEFAULT_GRAPH_ID, DEFAULT_GRAPH_SLUG } from '@/db/schema'
 import {
+  ConflictError,
   ForbiddenError,
   NotFoundError,
   ValidationError,
@@ -14,6 +15,13 @@ import {
   evaluateComputedTags,
   type ComputedTagsResult,
 } from '@/domain/computed-tags'
+import {
+  ALERTS_MUTED_TAG,
+  STATUS_TAG_DOWN,
+  STATUS_TAG_UP,
+  getCheckinMaxAgeMinutes,
+  isCheckinOverdue,
+} from '@/domain/alerts'
 import { isValidCustomFieldKey } from '@/domain/field-groups'
 import {
   buildGraphExport,
@@ -30,6 +38,7 @@ import {
 } from '@/domain/propagation'
 import {
   evaluateTagSchedules,
+  formatMinutesCompact,
   type TagScheduleEvaluation,
 } from '@/domain/tag-schedules'
 import type {
@@ -37,13 +46,16 @@ import type {
   ApiNodeItem,
   ApplyNodeProbeStatusInput,
   ApplyNodeProbeStatusResult,
+  CheckinBody,
   ComponentHistoryEntry,
   ComponentItem,
   CreateComponentInput,
   CreateCustomFieldInput,
   CreateDependencyInput,
+  CreateEdgeBody,
   CreateEventInput,
   CreateGraphInput,
+  CreateNodeBody,
   CreateTagInput,
   CreateTagScheduleInput,
   CustomFieldDef,
@@ -56,8 +68,10 @@ import type {
   ImportGraphSummary,
   PatchEdgeMetaInput,
   PatchNodeMetaInput,
+  ProbeAutoCreateTag,
   SaveComponentPositionsInput,
   SessionUser,
+  SetAlertsMutedInput,
   SetComponentCustomFieldsInput,
   SetComponentTagsInput,
   SetDependencyCustomFieldsInput,
@@ -233,6 +247,34 @@ export interface BlastMeshServiceShape {
     user: SessionUser | null,
     input: ApplyNodeProbeStatusInput & { readonly graphSlug?: string },
   ) => Effect.Effect<ApplyNodeProbeStatusResult, DomainError>
+  /** Authorization happens in the route: the check-in token has no user session. */
+  readonly recordCheckin: (
+    input: CheckinBody & {
+      readonly slug: string
+      readonly graphSlug?: string
+    },
+  ) => Effect.Effect<ApplyNodeProbeStatusResult, DomainError>
+  /** Marks components down whose check-in deadline has passed; returns their slugs. */
+  readonly markOverdueCheckins: (
+    nowMs: number,
+  ) => Effect.Effect<ReadonlyArray<string>, DomainError>
+  readonly createNodeForApi: (
+    user: SessionUser | null,
+    input: CreateNodeBody & { readonly graphSlug?: string },
+  ) => Effect.Effect<ApiNodeItem, DomainError>
+  readonly deleteNode: (
+    user: SessionUser | null,
+    slug: string,
+    graphSlug?: string,
+  ) => Effect.Effect<{ readonly deleted: string }, DomainError>
+  readonly createEdgeForApi: (
+    user: SessionUser | null,
+    input: CreateEdgeBody & { readonly graphSlug?: string },
+  ) => Effect.Effect<ApiEdgeItem, DomainError>
+  readonly setAlertsMuted: (
+    user: SessionUser | null,
+    input: SetAlertsMutedInput,
+  ) => Effect.Effect<ReadonlyArray<string>, DomainError>
   readonly listComponentHistory: (
     componentId: string,
     limit?: number,
@@ -248,6 +290,31 @@ export class BlastMeshService extends Context.Service<
   BlastMeshService,
   BlastMeshServiceShape
 >()('BlastMeshService') {}
+
+const CHECKIN_ACTOR: SessionUser = {
+  sub: 'checkin',
+  name: 'Check-in',
+  email: null,
+  role: 'admin',
+  groups: [],
+  authMode: 'oidc',
+}
+
+const STATUS_TAG_UP_STYLE: ProbeAutoCreateTag = {
+  name: 'Probe Up',
+  description: 'Healthy: the probe or the last check-in succeeded.',
+  color: '#16a34a',
+  lineWidth: null,
+  lineStyle: null,
+}
+
+const STATUS_TAG_DOWN_STYLE: ProbeAutoCreateTag = {
+  name: 'Probe Down',
+  description: 'Unreachable, failed, or missing an expected check-in.',
+  color: '#ef4444',
+  lineWidth: 4,
+  lineStyle: 'solid',
+}
 
 function validateTagStyle(color: string | null, lineWidth: number | null) {
   if (color !== null && !parseHexColor(color)) {
@@ -315,7 +382,224 @@ export const BlastMeshServiceLive = Layer.effect(
         return Array.from(new Set(tagIds))
       })
 
-    return {
+    const requireAdmin = (user: SessionUser | null) =>
+      user?.role === 'admin'
+        ? Effect.void
+        : Effect.fail(
+            new ForbiddenError({
+              message: 'Only admins and the admin API token can do this.',
+            }),
+          )
+
+    const resolveTagIds = (
+      slugs: ReadonlyArray<string>,
+      scope: TagScope,
+      graphId: string,
+    ) =>
+      Effect.gen(function* () {
+        const bySlug = new Map(
+          (yield* repo.listTags(graphId))
+            .filter((t) => t.scope === scope)
+            .map((t) => [t.slug, t.id]),
+        )
+        const ids: Array<string> = []
+        for (const slug of slugs) {
+          const id = bySlug.get(slug.trim().toLowerCase())
+          if (!id) {
+            return yield* new ValidationError({
+              message: `Unknown ${scope} tag "${slug}".`,
+            })
+          }
+          ids.push(id)
+        }
+        return ids
+      })
+
+    const ensureMutedTag = (graphId: string) =>
+      Effect.gen(function* () {
+        const found = (yield* repo.listTags(graphId)).find(
+          (t) => t.scope === 'node' && t.slug === ALERTS_MUTED_TAG,
+        )
+        return (
+          found ??
+          (yield* repo.createTag({
+            graphId,
+            scope: 'node',
+            slug: ALERTS_MUTED_TAG,
+            name: 'Alerts muted',
+            description: 'No alerts are sent about this component.',
+            color: '#64748b',
+            lineWidth: null,
+            lineStyle: null,
+            animationType: null,
+            computedRule: null,
+          }))
+        )
+      })
+
+    const applyStatus = (
+      user: SessionUser | null,
+      input: ApplyNodeProbeStatusInput & { readonly graphSlug?: string },
+    ): Effect.Effect<ApplyNodeProbeStatusResult, DomainError> =>
+      Effect.gen(function* () {
+        const { graph } = yield* resolveGraph(input.graphSlug)
+        const graphId = graph.id
+        const slug = input.slug.trim().toLowerCase()
+        const statusTagSlug = input.statusTag.trim().toLowerCase()
+        if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(statusTagSlug)) {
+          return yield* new ValidationError({
+            message:
+              'statusTag must use lowercase letters, digits, hyphens, and optional dot-separated prefixes (e.g. probe.status.up).',
+          })
+        }
+
+        const components = yield* repo.listComponents(graphId)
+        const component = components.find((c) => c.slug === slug)
+        if (!component) {
+          return yield* new NotFoundError({ entity: 'Component', id: slug })
+        }
+        if (!canManageComponent(user, component)) {
+          return yield* new ForbiddenError({
+            message:
+              'Valid API token or owner/admin session is required to update node probe status.',
+          })
+        }
+
+        const allTags = yield* repo.listTags(graphId)
+        const nodeTagBySlug = new Map(
+          allTags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]),
+        )
+        let targetTag = nodeTagBySlug.get(statusTagSlug)
+
+        if (!targetTag) {
+          if (!input.autoCreateTag) {
+            return yield* new NotFoundError({
+              entity: 'NodeTag',
+              id: statusTagSlug,
+            })
+          }
+          yield* validateTagStyle(
+            input.autoCreateTag.color,
+            input.autoCreateTag.lineWidth,
+          )
+          targetTag = yield* repo.createTag({
+            graphId,
+            scope: 'node',
+            slug: statusTagSlug,
+            name: input.autoCreateTag.name.trim() || statusTagSlug,
+            description: input.autoCreateTag.description.trim(),
+            color: input.autoCreateTag.color
+              ? input.autoCreateTag.color.trim().toLowerCase()
+              : null,
+            lineWidth: input.autoCreateTag.lineWidth,
+            lineStyle: input.autoCreateTag.lineStyle,
+            animationType: null,
+            computedRule: null,
+          })
+          nodeTagBySlug.set(targetTag.slug, targetTag)
+        } else if (targetTag.computedRule !== null) {
+          return yield* new ValidationError({
+            message: `Tag "${statusTagSlug}" is a computed tag and cannot be assigned by a probe.`,
+          })
+        }
+
+        const managedSlugs = new Set(
+          input.managedTags.map((s) => s.trim().toLowerCase()),
+        )
+        managedSlugs.add(statusTagSlug)
+
+        const managedTagIds = new Set<string>()
+        for (const managedSlug of managedSlugs) {
+          const found = nodeTagBySlug.get(managedSlug)
+          if (found) managedTagIds.add(found.id)
+        }
+
+        const preservedTagIds = component.tagIds.filter(
+          (id) => !managedTagIds.has(id),
+        )
+        const nextTagIds = Array.from(
+          new Set([...preservedTagIds, targetTag.id]),
+        )
+        const prevSorted = [...new Set(component.tagIds)].sort().join(',')
+        const nextSorted = [...nextTagIds].sort().join(',')
+        const tagChanged = prevSorted !== nextSorted
+
+        if (tagChanged) {
+          yield* repo.setComponentTags(component.id, nextTagIds)
+        }
+
+        let nextCustomFields: CustomFieldsMap = component.customFields
+        if (input.customFields) {
+          const merged: Record<string, string | number | boolean> = {
+            ...component.customFields,
+          }
+          for (const [k, v] of Object.entries(input.customFields)) {
+            if (v === null) {
+              delete merged[k]
+            } else {
+              merged[k] = v
+            }
+          }
+          nextCustomFields = yield* repo.setComponentCustomFields(
+            component.id,
+            merged,
+          )
+        }
+
+        const tagSlugById = new Map<string, string>()
+        for (const t of nodeTagBySlug.values()) {
+          tagSlugById.set(t.id, t.slug)
+        }
+
+        const beforeSlugs = component.tagIds
+          .map((id) => tagSlugById.get(id))
+          .filter((s): s is string => Boolean(s))
+        const afterSlugs = nextTagIds
+          .map((id) => tagSlugById.get(id))
+          .filter((s): s is string => Boolean(s))
+          .sort()
+        const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
+        const fieldChanges = diffCustomFields(
+          component.customFields,
+          nextCustomFields,
+        )
+        const recent = yield* repo.listComponentHistory(component.id, 1)
+        const lastRecordedAtIso = recent[0]?.createdAt ?? null
+        if (
+          shouldRecordProbeHistory({
+            tagChanged,
+            fieldChanges,
+            lastRecordedAtIso,
+          })
+        ) {
+          yield* repo.recordComponentHistory({
+            componentId: component.id,
+            kind: 'probe',
+            actor: user?.name ?? 'probe',
+            tagsAdded: tagDiff.added,
+            tagsRemoved: tagDiff.removed,
+            fieldChanges,
+          })
+        }
+
+        publishMeshEvent({
+          type: 'probe.updated',
+          reason: `probe:${component.slug}:${targetTag.slug}`,
+          componentSlugs: [component.slug],
+          tagSlug: targetTag.slug,
+        })
+
+        return {
+          componentId: component.id,
+          slug: component.slug,
+          statusTag: targetTag.slug,
+          tagChanged,
+          tags: afterSlugs,
+          customFields: nextCustomFields,
+        }
+      })
+
+    const service: BlastMeshServiceShape = {
       listGraphs: () => repo.listGraphs(),
 
       createGraph: (user, input) =>
@@ -1330,7 +1614,11 @@ export const BlastMeshServiceLive = Layer.effect(
           const resolveManualTagId = (rawSlug: string) =>
             Effect.gen(function* () {
               const s = rawSlug.trim().toLowerCase()
-              const tag = nodeTagBySlug.get(s)
+              const tag =
+                nodeTagBySlug.get(s) ??
+                (s === ALERTS_MUTED_TAG
+                  ? yield* ensureMutedTag(graphId)
+                  : undefined)
               if (!tag) {
                 return yield* new ValidationError({
                   message: `Unknown node tag "${s}".`,
@@ -1653,160 +1941,179 @@ export const BlastMeshServiceLive = Layer.effect(
       applyNodeProbeStatus: (user, input) =>
         Effect.gen(function* () {
           const { graph } = yield* resolveGraph(input.graphSlug)
-          const graphId = graph.id
           const slug = input.slug.trim().toLowerCase()
-          const statusTagSlug = input.statusTag.trim().toLowerCase()
-          if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(statusTagSlug)) {
-            return yield* new ValidationError({
-              message:
-                'statusTag must use lowercase letters, digits, hyphens, and optional dot-separated prefixes (e.g. probe.status.up).',
+          const component = (yield* repo.listComponents(graph.id)).find(
+            (c) => c.slug === slug,
+          )
+          if (component && getCheckinMaxAgeMinutes(component) !== null) {
+            return yield* new ConflictError({
+              message: `"${slug}" reports through check-ins, so probe results are ignored.`,
             })
           }
+          return yield* applyStatus(user, input)
+        }),
 
-          const components = yield* repo.listComponents(graphId)
-          const component = components.find((c) => c.slug === slug)
+      recordCheckin: (input) =>
+        Effect.gen(function* () {
+          const { graph } = yield* resolveGraph(input.graphSlug)
+          const slug = input.slug.trim().toLowerCase()
+          const component = (yield* repo.listComponents(graph.id)).find(
+            (c) => c.slug === slug,
+          )
           if (!component) {
             return yield* new NotFoundError({ entity: 'Component', id: slug })
           }
-          if (!canManageComponent(user, component)) {
-            return yield* new ForbiddenError({
-              message:
-                'Valid API token or owner/admin session is required to update node probe status.',
+          // Also keeps the narrow check-in token away from probed components.
+          if (getCheckinMaxAgeMinutes(component) === null) {
+            return yield* new ConflictError({
+              message: `"${slug}" does not expect check-ins. Set its custom field checkin.max_age_minutes first.`,
             })
           }
+          const up = input.status === 'ok'
+          return yield* applyStatus(CHECKIN_ACTOR, {
+            slug,
+            graphSlug: graph.slug,
+            statusTag: up ? STATUS_TAG_UP : STATUS_TAG_DOWN,
+            managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
+            autoCreateTag: up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE,
+            customFields: {
+              'checkin.last_at': new Date().toISOString(),
+              'checkin.last_status': input.status,
+              'checkin.message': input.message?.trim().slice(0, 500) || null,
+              'checkin.duration_seconds': input.durationSeconds ?? null,
+            },
+          })
+        }),
 
-          const allTags = yield* repo.listTags(graphId)
-          const nodeTagBySlug = new Map(
-            allTags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]),
-          )
-          let targetTag = nodeTagBySlug.get(statusTagSlug)
+      markOverdueCheckins: (nowMs) =>
+        Effect.gen(function* () {
+          const marked: Array<string> = []
+          for (const graph of yield* repo.listGraphs()) {
+            for (const component of yield* repo.listComponents(graph.id)) {
+              const status = component.customFields['checkin.last_status']
+              // A failed job is down already; keep its own message.
+              if (status === 'overdue' || status === 'fail') continue
+              if (!isCheckinOverdue(component, nowMs)) continue
+              const last = component.customFields['checkin.last_at']
+              const limit = formatMinutesCompact(
+                Math.round(getCheckinMaxAgeMinutes(component)!),
+              )
+              yield* applyStatus(CHECKIN_ACTOR, {
+                slug: component.slug,
+                graphSlug: graph.slug,
+                statusTag: STATUS_TAG_DOWN,
+                managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
+                autoCreateTag: STATUS_TAG_DOWN_STYLE,
+                customFields: {
+                  'checkin.last_status': 'overdue',
+                  'checkin.message':
+                    last === undefined
+                      ? `never checked in (expected within ${limit})`
+                      : `no check-in within ${limit}`,
+                },
+              })
+              marked.push(component.slug)
+            }
+          }
+          return marked
+        }),
 
-          if (!targetTag) {
-            if (!input.autoCreateTag) {
-              return yield* new NotFoundError({
-                entity: 'NodeTag',
-                id: statusTagSlug,
+      createNodeForApi: (user, input) =>
+        Effect.gen(function* () {
+          yield* requireAdmin(user)
+          const { graph } = yield* resolveGraph(input.graphSlug)
+          const tagIds = yield* resolveTagIds(input.tags, 'node', graph.id)
+          for (const key of Object.keys(input.customFields)) {
+            if (!isValidCustomFieldKey(key)) {
+              return yield* new ValidationError({
+                message: `Invalid custom field key "${key}".`,
               })
             }
-            yield* validateTagStyle(
-              input.autoCreateTag.color,
-              input.autoCreateTag.lineWidth,
-            )
-            targetTag = yield* repo.createTag({
-              graphId,
-              scope: 'node',
-              slug: statusTagSlug,
-              name: input.autoCreateTag.name.trim() || statusTagSlug,
-              description: input.autoCreateTag.description.trim(),
-              color: input.autoCreateTag.color
-                ? input.autoCreateTag.color.trim().toLowerCase()
-                : null,
-              lineWidth: input.autoCreateTag.lineWidth,
-              lineStyle: input.autoCreateTag.lineStyle,
-              animationType: null,
-              computedRule: null,
-            })
-            nodeTagBySlug.set(targetTag.slug, targetTag)
-          } else if (targetTag.computedRule !== null) {
-            return yield* new ValidationError({
-              message: `Tag "${statusTagSlug}" is a computed tag and cannot be assigned by a probe.`,
-            })
           }
-
-          const managedSlugs = new Set(
-            input.managedTags.map((s) => s.trim().toLowerCase()),
-          )
-          managedSlugs.add(statusTagSlug)
-
-          const managedTagIds = new Set<string>()
-          for (const managedSlug of managedSlugs) {
-            const found = nodeTagBySlug.get(managedSlug)
-            if (found) managedTagIds.add(found.id)
-          }
-
-          const preservedTagIds = component.tagIds.filter(
-            (id) => !managedTagIds.has(id),
-          )
-          const nextTagIds = Array.from(
-            new Set([...preservedTagIds, targetTag.id]),
-          )
-          const prevSorted = [...new Set(component.tagIds)].sort().join(',')
-          const nextSorted = [...nextTagIds].sort().join(',')
-          const tagChanged = prevSorted !== nextSorted
-
-          if (tagChanged) {
-            yield* repo.setComponentTags(component.id, nextTagIds)
-          }
-
-          let nextCustomFields: CustomFieldsMap = component.customFields
-          if (input.customFields) {
-            const merged: Record<string, string | number | boolean> = {
-              ...component.customFields,
-            }
-            for (const [k, v] of Object.entries(input.customFields)) {
-              if (v === null) {
-                delete merged[k]
-              } else {
-                merged[k] = v
-              }
-            }
-            nextCustomFields = yield* repo.setComponentCustomFields(
-              component.id,
-              merged,
-            )
-          }
-
-          const tagSlugById = new Map<string, string>()
-          for (const t of nodeTagBySlug.values()) {
-            tagSlugById.set(t.id, t.slug)
-          }
-
-          const beforeSlugs = component.tagIds
-            .map((id) => tagSlugById.get(id))
-            .filter((s): s is string => Boolean(s))
-          const afterSlugs = nextTagIds
-            .map((id) => tagSlugById.get(id))
-            .filter((s): s is string => Boolean(s))
-            .sort()
-          const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
-          const fieldChanges = diffCustomFields(
-            component.customFields,
-            nextCustomFields,
-          )
-          const recent = yield* repo.listComponentHistory(component.id, 1)
-          const lastRecordedAtIso = recent[0]?.createdAt ?? null
-          if (
-            shouldRecordProbeHistory({
-              tagChanged,
-              fieldChanges,
-              lastRecordedAtIso,
-            })
-          ) {
-            yield* repo.recordComponentHistory({
-              componentId: component.id,
-              kind: 'probe',
-              actor: user?.name ?? 'probe',
-              tagsAdded: tagDiff.added,
-              tagsRemoved: tagDiff.removed,
-              fieldChanges,
-            })
-          }
-
-          publishMeshEvent({
-            type: 'probe.updated',
-            reason: `probe:${component.slug}:${targetTag.slug}`,
-            componentSlugs: [component.slug],
-            tagSlug: targetTag.slug,
+          yield* service.createComponent(user, {
+            graphId: graph.id,
+            slug: input.slug,
+            name: input.name,
+            team: input.team,
+            ownerGroup: null,
+            description: input.description,
+            tier: input.tier,
+            tagIds,
+            customFields: input.customFields,
           })
+          return yield* service.getNodeForApi(
+            input.slug.trim().toLowerCase(),
+            graph.slug,
+          )
+        }),
 
-          return {
-            componentId: component.id,
-            slug: component.slug,
-            statusTag: targetTag.slug,
-            tagChanged,
-            tags: afterSlugs,
-            customFields: nextCustomFields,
+      deleteNode: (user, slug, graphSlug) =>
+        Effect.gen(function* () {
+          yield* requireAdmin(user)
+          const { graph } = yield* resolveGraph(graphSlug)
+          const normalized = slug.trim().toLowerCase()
+          const component = (yield* repo.listComponents(graph.id)).find(
+            (c) => c.slug === normalized,
+          )
+          if (!component) {
+            return yield* new NotFoundError({ entity: 'Component', id: normalized })
           }
+          yield* repo.deleteComponent(component.id)
+          publishMeshEvent({
+            type: 'mesh.updated',
+            reason: `component:deleted:${component.slug}`,
+            componentSlugs: [component.slug],
+          })
+          return { deleted: component.slug }
+        }),
+
+      createEdgeForApi: (user, input) =>
+        Effect.gen(function* () {
+          yield* requireAdmin(user)
+          const { graph } = yield* resolveGraph(input.graphSlug)
+          const components = yield* repo.listComponents(graph.id)
+          const find = (raw: string) => {
+            const slug = raw.trim().toLowerCase()
+            const found = components.find((c) => c.slug === slug)
+            return found
+              ? Effect.succeed(found)
+              : Effect.fail(new NotFoundError({ entity: 'Component', id: slug }))
+          }
+          const source = yield* find(input.source)
+          const target = yield* find(input.target)
+          const existing = yield* repo.listDependencies(graph.id)
+          if (
+            existing.some(
+              (d) => d.sourceId === source.id && d.targetId === target.id,
+            )
+          ) {
+            return yield* new ConflictError({
+              message: `Edge ${source.slug} -> ${target.slug} already exists.`,
+            })
+          }
+          const created = yield* service.createDependency(user, {
+            sourceId: source.id,
+            targetId: target.id,
+            type: input.type,
+            impactDescription: input.impactDescription,
+            tagIds: yield* resolveTagIds(input.tags, 'dependency', graph.id),
+            customFields: {},
+          })
+          return (yield* service.listEdgesForApi(graph.slug)).find(
+            (e) => e.id === created.id,
+          )!
+        }),
+
+      setAlertsMuted: (user, input) =>
+        Effect.gen(function* () {
+          const component = yield* repo.getComponentById(input.componentId)
+          const tag = yield* ensureMutedTag(component.graphId ?? DEFAULT_GRAPH_ID)
+          return yield* service.setComponentTags(user, {
+            componentId: component.id,
+            tagIds: input.muted
+              ? Array.from(new Set([...component.tagIds, tag.id]))
+              : component.tagIds.filter((id) => id !== tag.id),
+          })
         }),
 
       listComponentHistory: (componentId, limit = 100) =>
@@ -1830,5 +2137,6 @@ export const BlastMeshServiceLive = Layer.effect(
           return yield* repo.listComponentHistory(component.id, limit)
         }),
     }
+    return service
   }),
 )

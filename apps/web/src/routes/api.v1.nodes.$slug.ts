@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { Effect, Schema } from 'effect'
 import { PatchEntityMetaBodySchema } from '@/domain/schema'
 import { resolveSessionFromHeaders } from '@/server/auth'
-import { jsonResponse, runApiEffect } from '@/server/http'
+import { jsonResponse, runApiEffect, unauthorized } from '@/server/http'
 import { BlastMeshService } from '@/server/service'
 
 export const Route = createFileRoute('/api/v1/nodes/$slug')({
@@ -70,6 +70,19 @@ export const Route = createFileRoute('/api/v1/nodes/$slug')({
               slug: params.slug,
               graphSlug,
             })
+          }),
+        )
+      },
+
+      DELETE: async ({ request, params }) => {
+        const user = resolveSessionFromHeaders(request.headers)
+        if (!user) return unauthorized()
+        const graphSlug =
+          new URL(request.url).searchParams.get('graph') ?? undefined
+        return runApiEffect(
+          Effect.gen(function* () {
+            const svc = yield* BlastMeshService
+            return yield* svc.deleteNode(user, params.slug, graphSlug)
           }),
         )
       },

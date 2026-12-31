@@ -40,7 +40,11 @@ export function diffCustomFields(
 }
 
 function isCheckedAtKey(key: string): boolean {
-  return key === 'probe_checked_at' || key.endsWith('.checked_at')
+  return (
+    key === 'probe_checked_at' ||
+    key === 'checkin.last_at' ||
+    key.endsWith('.checked_at')
+  )
 }
 
 function isLatencyKey(key: string): boolean {

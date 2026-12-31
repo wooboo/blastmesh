@@ -97,6 +97,7 @@ export interface BlastMeshRepoShape {
   readonly createComponent: (
     input: CreateComponentInput,
   ) => Effect.Effect<ComponentItem, ConflictError | DbError>
+  readonly deleteComponent: (id: string) => Effect.Effect<void, DbError>
   readonly saveComponentPositions: (params: {
     readonly graphId: string
     readonly positions: ReadonlyArray<ComponentPositionEntry>
@@ -901,6 +902,16 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                 message: `Component with slug "${input.slug}" already exists.`,
               })
             : new DbError({ message: 'Failed to create component', cause }),
+      }),
+
+    deleteComponent: (id) =>
+      Effect.try({
+        try: () => {
+          // Edges, tags, events, history and schedules go with it (ON DELETE CASCADE).
+          db.delete(schema.components).where(eq(schema.components.id, id)).run()
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to delete component', cause }),
       }),
 
     saveComponentPositions: (params) =>

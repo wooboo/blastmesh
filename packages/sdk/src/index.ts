@@ -35,6 +35,37 @@ export interface PatchMetaInput {
   readonly customFields?: CustomFieldsPatch
 }
 
+export interface CheckInPayload {
+  readonly status: 'ok' | 'fail'
+  readonly message?: string | null
+  readonly durationSeconds?: number | null
+}
+
+export interface CheckInResponse {
+  readonly slug: string
+  readonly statusTag: string
+}
+
+export interface CreateNodeInput {
+  readonly slug: string
+  readonly name: string
+  readonly team: string
+  readonly description?: string
+  readonly tier?: number
+  readonly tags?: ReadonlyArray<string>
+  readonly customFields?: CustomFieldsMap
+}
+
+export interface CreateEdgeInput {
+  /** Slug of the upstream node. */
+  readonly source: string
+  /** Slug of the node that depends on it. */
+  readonly target: string
+  readonly type: BlastMeshEdge['type']
+  readonly impactDescription?: string
+  readonly tags?: ReadonlyArray<string>
+}
+
 export interface ReportProbeStatusPayload {
   readonly statusTag: string
   readonly managedTags: ReadonlyArray<string>
@@ -119,7 +150,7 @@ export class BlastMeshClient {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
   ): Promise<T> {
@@ -214,6 +245,30 @@ export class BlastMeshClient {
     )
   }
 
+  /**
+   * Reports the result of a job. Works with BLASTMESH_CHECKIN_TOKEN, which is valid
+   * for nothing else. The node needs the custom field `checkin.max_age_minutes`.
+   */
+  async checkIn(
+    slug: string,
+    payload: CheckInPayload,
+  ): Promise<CheckInResponse> {
+    return this.request<CheckInResponse>(
+      'POST',
+      `/api/v1/nodes/${encodeURIComponent(slug)}/checkin`,
+      payload,
+    )
+  }
+
+  async createNode(input: CreateNodeInput): Promise<BlastMeshNode> {
+    return this.request<BlastMeshNode>('POST', '/api/v1/nodes', input)
+  }
+
+  /** Deletes the node with its edges and history. */
+  async deleteNode(slug: string): Promise<void> {
+    await this.request('DELETE', `/api/v1/nodes/${encodeURIComponent(slug)}`)
+  }
+
   async getNodeHistory(
     slug: string,
     options?: { readonly limit?: number },
@@ -237,6 +292,10 @@ export class BlastMeshClient {
       '/api/v1/edges',
     )
     return res.edges
+  }
+
+  async createEdge(input: CreateEdgeInput): Promise<BlastMeshEdge> {
+    return this.request<BlastMeshEdge>('POST', '/api/v1/edges', input)
   }
 
   async updateEdge(id: string, patch: PatchMetaInput): Promise<BlastMeshEdge> {

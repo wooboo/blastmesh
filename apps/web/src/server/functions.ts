@@ -18,6 +18,9 @@ import {
   GetComponentHistoryInputSchema,
   ImportGraphInputSchema,
   SaveComponentPositionsInputSchema,
+  AlertRecipientIdInputSchema,
+  SaveAlertRecipientInputSchema,
+  SetAlertsMutedInputSchema,
   SetComponentCustomFieldsInputSchema,
   SetComponentTagsInputSchema,
   SetDependencyCustomFieldsInputSchema,
@@ -31,6 +34,12 @@ import {
   UpdateTagScheduleInputSchema,
   type SessionUser,
 } from '@/domain/schema'
+import {
+  deleteRecipient,
+  getAlertsOverview,
+  saveRecipient,
+  sendTestNotification,
+} from './alerts/engine'
 import { getAuthConfig, resolveSessionFromHeaders } from './auth'
 import { appRuntime } from './runtime'
 import { BlastMeshService, type MeshSnapshot } from './service'
@@ -434,6 +443,49 @@ export const getComponentHistoryFn = createServerFn({ method: 'GET' })
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         return yield* svc.listComponentHistory(data.componentId, data.limit)
+      }),
+    )
+  })
+
+export const getAlertsOverviewFn = createServerFn({ method: 'GET' }).handler(
+  async () => getAlertsOverview(getCurrentUser()?.role === 'admin'),
+)
+
+function requireAlertAdmin(): void {
+  if (getCurrentUser()?.role !== 'admin') {
+    throw new Error('Only admins can manage alert recipients.')
+  }
+}
+
+export const sendTestNotificationFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(AlertRecipientIdInputSchema))
+  .handler(async ({ data }) => {
+    requireAlertAdmin()
+    return sendTestNotification(data.recipientId)
+  })
+
+export const saveAlertRecipientFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SaveAlertRecipientInputSchema))
+  .handler(async ({ data }) => {
+    requireAlertAdmin()
+    return { id: saveRecipient(data) }
+  })
+
+export const deleteAlertRecipientFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(AlertRecipientIdInputSchema))
+  .handler(async ({ data }) => {
+    requireAlertAdmin()
+    deleteRecipient(data.recipientId)
+  })
+
+export const setAlertsMutedFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(SetAlertsMutedInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.setAlertsMuted(user, data)
       }),
     )
   })

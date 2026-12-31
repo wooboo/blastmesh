@@ -8,6 +8,7 @@ Teams register the components they own, connect them with **typed dependencies**
 
 - **Interactive dependency mesh (`/`)**: Dagre-laid-out React Flow graph with URL-synced search, team filter, focus modes (`All` / `Monitored` / `Impacted`), and event filters (`All events` / `Outages` / `Planned`). Active outages and planned downtimes animate distinctly along affected dependency edges toward watched components (with `prefers-reduced-motion` support).
 - **Planned & active calendar (`/calendar`)**: chronological list of active outages, planned downtimes, and releases showing which of your watched components are affected.
+- **Alerts (`/alerts`)**: open incidents, recipients, and delivery history for ntfy, email, and Telegram. See [Alerts](#alerts).
 - **Component registry (`/components`)**: view and register system components and typed dependencies.
 - **OIDC-only auth + dev token + RBAC**: delegates production authentication to any OpenID Connect provider (no local user database) and maps groups into `admin`, `component_owner`, and `user` roles. Local development uses `DEV_AUTH_TOKEN`.
 - **Kubernetes / AKS ready**: multi-stage `Dockerfile` and `GET /healthz` probe.
@@ -34,8 +35,11 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
 
 - **`apps/web` (`@blastmesh/web`)**: TanStack Start web app, SQLite + Drizzle backend, interactive dependency mesh, tag/custom-field rules (including graph-computed fields & tags), JSON export/import, and REST API:
   - `GET /api/v1/nodes`, `GET /api/v1/nodes/:slug`, `PATCH /api/v1/nodes/:slug` (read/write node `customFields` and `tags` / `addTags` / `removeTags`)
+  - `POST /api/v1/nodes`, `DELETE /api/v1/nodes/:slug`, `POST /api/v1/edges` (admin only)
+  - `POST /api/v1/nodes/:slug/checkin` (result of a job, see [Check-ins](#check-ins))
   - `POST /api/v1/nodes/:slug/probe-status` (idempotent status tag + metrics update for probes)
   - `GET /api/v1/edges`, `PATCH /api/v1/edges/:id` (read/write edge `customFields` and `tags`)
+  - `GET /api/v1/alerts` (open incidents and recent notifications, without recipients), `POST /api/v1/alerts/send-test?recipient=default` (admin only)
   - `GET /api/graph/export`, `POST /api/v1/graph/import` (full portable graph JSON sync)
 - **`packages/sdk` (`@blastmesh/sdk`)**: Zero-dependency TypeScript SDK (`createBlastMeshClient`) for reading/writing node & edge properties, tags, probe statuses, and full graph JSON.
 - **`packages/probe` (`@blastmesh/probe`)**: Headless uptime monitoring worker built on `@blastmesh/sdk`. Reads nodes from BlastMesh, probes `endpoint` (`http://`, `https://`, `ping://` / `icmp://`, `tcp://host:port`) or `ping_host` (ICMP ping), and updates status tags (`probe-up`, `probe-degraded`, `probe-down`) and latency metrics back on the graph.
@@ -60,6 +64,50 @@ BLASTMESH_URL=http://127.0.0.1:3000 DEV_AUTH_TOKEN=dev-local-token pnpm start:pr
 # Or run a single pass and exit (useful for Kubernetes CronJobs):
 BLASTMESH_URL=http://127.0.0.1:3000 DEV_AUTH_TOKEN=dev-local-token pnpm probe:once
 ```
+
+## Check-ins
+
+Jobs that nothing can probe, such as backups, report their own result. Give the node a deadline in the custom field `checkin.max_age_minutes`, then call after every run:
+
+```bash
+curl -X POST https://blastmesh.example.com/api/v1/nodes/nightly-backup/checkin \
+  -H "Authorization: Bearer $BLASTMESH_CHECKIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "ok", "durationSeconds": 420}'
+```
+
+`status` is `ok` or `fail`, and `message` is optional. A node goes down when a job reports `fail` or when no check-in arrives in time. A node that never checked in is measured from its creation. The probe skips these nodes.
+
+`BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
+
+## Alerts
+
+The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in SQLite, so a restart neither repeats nor loses an alert.
+
+- **Timing**: an alert goes out after 3 minutes down, a recovery after 1 minute of stable health, a reminder every 24 hours.
+- **Incidents**: down components connected through `hard`, `degraded`, or `async` dependencies form one incident with one message, root causes first. A path may run through healthy components only over `hard` edges. A component below a down `hard` upstream is listed under that cause instead of alerting on its own. Components that join later are reported in one short update.
+- **Recipients**: a component belongs to every recipient whose groups include its owner group. The default recipient, set in the environment, gets everything nobody else covers. Admins add recipients on `/alerts`. People hear about the causes they own. If they only own affected components, they get one short low-priority message.
+- **Silence**: turn off "Send alerts" on a component, or give it the tag `alerts-muted`. Its dependents still alert. Planned downtime and active schedules of a tag with `maintenance` or `downtime` in its slug silence the component and everything downstream.
+- **Probe watchdog**: if no probe result arrives for 10 minutes, one alert says so.
+
+Each channel is optional, and several can be active at once. Every channel retries on its own with backoff for up to 3 days.
+
+| Variable | Meaning |
+|---|---|
+| `NTFY_URL` | Server and topic of the default recipient, e.g. `https://ntfy.sh/<long-random-topic>`. Anyone who knows the topic can read it. |
+| `NTFY_TOKEN` | Access token, if the server needs one |
+| `SMTP_HOST`, `SMTP_PORT` | Mail server. Port 587 (default) uses STARTTLS, 465 uses TLS. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Login, if the server needs one |
+| `SMTP_ALLOW_PLAINTEXT` | `true` allows an unencrypted local relay |
+| `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO` | Sender, and the address of the default recipient |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Bot, and the chat of the default recipient |
+| `ALERT_DEFAULT_NAME`, `ALERT_DEFAULT_GROUPS` | Name and comma-separated owner groups of the default recipient |
+| `BLASTMESH_PUBLIC_URL` | Link in messages; falls back to the origin of `OIDC_REDIRECT_URI` |
+| `TZ` | Time zone of the times in messages, e.g. `Europe/Paris` |
+| `ALERTS_ENABLED` | `false` switches alerting off |
+| `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down,probe-down`) |
+| `ALERT_INTERVAL_SECONDS`, `ALERT_GRACE_SECONDS`, `ALERT_RECOVERY_SECONDS`, `ALERT_UPDATE_SECONDS`, `ALERT_REMINDER_SECONDS`, `ALERT_PROBE_STALE_SECONDS` | Timing overrides |
+
+`GET /healthz` reports `alerts.status` and answers 503 when the alert loop has stalled.
 
 ## Scripts
 

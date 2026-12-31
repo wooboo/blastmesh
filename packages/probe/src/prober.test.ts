@@ -106,6 +106,16 @@ describe('@blastmesh/probe', () => {
       ),
     ).toBeNull()
 
+    expect(
+      extractNodeProbeTarget({
+        ...baseNode,
+        customFields: {
+          'probe.http.url': 'https://service.example.com',
+          'checkin.max_age_minutes': 60,
+        },
+      }),
+    ).toBeNull()
+
     const valid = extractNodeProbeTarget(
       {
         ...baseNode,

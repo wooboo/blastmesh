@@ -607,6 +607,55 @@ export interface ApplyNodeProbeStatusInput extends ApplyNodeProbeStatusBody {
   readonly slug: string
 }
 
+export const CheckinBodySchema = Schema.Struct({
+  status: Schema.Literals(['ok', 'fail']),
+  message: Schema.optional(Schema.NullOr(Schema.String)),
+  durationSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
+})
+export type CheckinBody = typeof CheckinBodySchema.Type
+
+export const CreateNodeBodySchema = Schema.Struct({
+  slug: Schema.String,
+  name: Schema.String,
+  team: Schema.String,
+  description: Schema.String,
+  tier: Schema.Number,
+  tags: Schema.Array(Schema.String),
+  customFields: CustomFieldsMapSchema,
+})
+export type CreateNodeBody = typeof CreateNodeBodySchema.Type
+
+export const CreateEdgeBodySchema = Schema.Struct({
+  source: Schema.String,
+  target: Schema.String,
+  type: DependencyTypeSchema,
+  impactDescription: Schema.String,
+  tags: Schema.Array(Schema.String),
+})
+export type CreateEdgeBody = typeof CreateEdgeBodySchema.Type
+
+export const SetAlertsMutedInputSchema = Schema.Struct({
+  componentId: Schema.String,
+  muted: Schema.Boolean,
+})
+export type SetAlertsMutedInput = typeof SetAlertsMutedInputSchema.Type
+
+export const SaveAlertRecipientInputSchema = Schema.Struct({
+  /** Null creates a new recipient. */
+  id: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  groups: Schema.Array(Schema.String),
+  enabled: Schema.Boolean,
+  ntfyTopic: Schema.NullOr(Schema.String),
+  email: Schema.NullOr(Schema.String),
+  telegramChatId: Schema.NullOr(Schema.String),
+})
+export type SaveAlertRecipientInput = typeof SaveAlertRecipientInputSchema.Type
+
+export const AlertRecipientIdInputSchema = Schema.Struct({
+  recipientId: Schema.String,
+})
+
 export interface ApiNodeItem {
   readonly id: string
   readonly slug: string

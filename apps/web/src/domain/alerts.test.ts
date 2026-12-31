@@ -1,0 +1,484 @@
+import { describe, expect, it } from 'vitest'
+import { routeAlerts, type AlertRecipient } from './alert-routing'
+import {
+  ALERTS_MUTED_TAG,
+  DEFAULT_ALERT_TIMING,
+  PROBE_SILENT_KEY,
+  evaluateAlerts,
+  isCheckinOverdue,
+  type AlertGraph,
+  type AlertState,
+  type IncidentState,
+} from './alerts'
+import type { ComponentItem, DependencyType } from './schema'
+
+const T0 = Date.parse('2030-01-01T00:00:00.000Z')
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+const ALL: AlertRecipient = { id: 'default', name: 'Default', groups: [] }
+
+type Edge = readonly [string, string, DependencyType?]
+
+/** Drives the engine like the server loop does, one evaluation at a time. */
+class Mesh {
+  now = T0
+  down = new Set<string>()
+  muted = new Set<string>()
+  maintenance = new Set<string>()
+  owners: Record<string, string> = {}
+  recipients: ReadonlyArray<AlertRecipient> = [ALL]
+  states: ReadonlyArray<AlertState> = []
+  incidents: ReadonlyArray<IncidentState> = []
+  private ids = 0
+
+  constructor(
+    readonly nodes: Array<string>,
+    readonly edges: Array<Edge> = [],
+  ) {}
+
+  private graph(): AlertGraph {
+    const iso = new Date(T0).toISOString()
+    const tag = (slug: string) => ({
+      id: slug,
+      graphId: 'g',
+      scope: 'node' as const,
+      slug,
+      name: slug,
+      description: '',
+      color: null,
+      lineWidth: null,
+      lineStyle: null,
+      animationType: null,
+      computedRule: null,
+      createdAt: iso,
+      updatedAt: iso,
+    })
+    return {
+      components: this.nodes.map(
+        (id): ComponentItem => ({
+          id,
+          graphId: 'g',
+          slug: id,
+          name: id,
+          team: 'Team',
+          ownerGroup: this.owners[id] ?? null,
+          description: '',
+          tier: 1,
+          posX: null,
+          posY: null,
+          tagIds: [
+            ...(this.down.has(id) ? ['probe.status.down'] : []),
+            ...(this.muted.has(id) ? [ALERTS_MUTED_TAG] : []),
+          ],
+          customFields: {},
+          createdAt: iso,
+          updatedAt: iso,
+        }),
+      ),
+      dependencies: this.edges.map(([sourceId, targetId, type], i) => ({
+        id: `e${i}`,
+        graphId: 'g',
+        sourceId,
+        targetId,
+        type: type ?? 'hard',
+        impactDescription: '',
+        tagIds: [],
+        computedTagIds: [],
+        customFields: {},
+        createdAt: iso,
+        updatedAt: iso,
+      })),
+      tags: [tag('probe.status.down'), tag(ALERTS_MUTED_TAG)],
+      events: [...this.maintenance].map((componentId) => ({
+        id: `evt-${componentId}`,
+        componentId,
+        kind: 'planned_downtime' as const,
+        severity: 'down' as const,
+        status: 'scheduled' as const,
+        title: 'Upgrade',
+        description: '',
+        startsAt: iso,
+        endsAt: null,
+        createdBy: null,
+        createdAt: iso,
+        updatedAt: iso,
+      })),
+      tagSchedules: [],
+    } as unknown as AlertGraph
+  }
+
+  tick() {
+    const evaluation = evaluateAlerts({
+      graphs: [this.graph()],
+      // A JSON round trip stands in for the database, so every test covers restarts.
+      previous: JSON.parse(JSON.stringify(this.states)),
+      incidents: JSON.parse(JSON.stringify(this.incidents)),
+      nowMs: this.now,
+      newId: () => `inc-${++this.ids}`,
+    })
+    const { incidents, messages } = routeAlerts({
+      evaluation,
+      recipients: this.recipients,
+      nowMs: this.now,
+      timeZone: 'UTC',
+    })
+    this.states = evaluation.states
+    this.incidents = incidents
+    return messages.map((m) => ({ to: m.recipientId, ...m.message }))
+  }
+
+  /** Evaluates every 15 s and returns everything sent on the way. */
+  run(ms: number) {
+    const sent = [...this.tick()]
+    for (const end = this.now + ms; this.now < end; ) {
+      this.now += 15_000
+      sent.push(...this.tick())
+    }
+    return sent
+  }
+}
+
+const titles = (sent: ReadonlyArray<{ title: string }>) => sent.map((m) => m.title)
+
+describe('single component', () => {
+  it('waits for the grace period, alerts once and reports a stable recovery', () => {
+    const m = new Mesh(['a'])
+    m.down.add('a')
+    expect(m.run(2 * MIN + 45_000)).toEqual([])
+    const [alert, ...rest] = m.run(5 * MIN)
+    expect(rest).toEqual([])
+    expect(alert).toMatchObject({ title: '🔴 Down: a', priority: 'high' })
+    expect(alert!.body).toContain('🔴 a: probe reports it down')
+
+    m.down.clear()
+    expect(m.run(45_000)).toEqual([])
+    const recovered = m.run(MIN)
+    expect(titles(recovered)).toEqual(['✅ Recovered: a'])
+    expect(recovered[0]!.body).toContain('incident lasted 9 min')
+    expect(m.states).toEqual([])
+    expect(m.incidents).toEqual([])
+  })
+
+  it('ignores a blip and a short flap during recovery', () => {
+    const m = new Mesh(['a'])
+    m.down.add('a')
+    m.run(MIN)
+    m.down.clear()
+    expect(m.run(HOUR)).toEqual([])
+    m.down.add('a')
+    expect(titles(m.run(4 * MIN))).toEqual(['🔴 Down: a'])
+    m.down.clear()
+    m.run(30_000)
+    m.down.add('a')
+    expect(m.run(10 * MIN)).toEqual([])
+  })
+
+  it('stays silent for muted components without silencing their dependents', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b']])
+    m.muted.add('a')
+    m.down = new Set(['a', 'b'])
+    const sent = m.run(4 * MIN)
+    expect(titles(sent)).toEqual(['🔴 Down: b'])
+    expect(sent[0]!.body).not.toContain('a:')
+  })
+
+  it('stays silent during planned downtime, downstream included', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b']])
+    m.maintenance.add('a')
+    m.down = new Set(['a', 'b'])
+    expect(m.run(10 * MIN)).toEqual([])
+    m.maintenance.clear()
+    expect(titles(m.run(4 * MIN))).toEqual(['🔴 Down: a'])
+  })
+})
+
+describe('incidents', () => {
+  it('sends one message for a chain of hard dependencies', () => {
+    const m = new Mesh(['a', 'b', 'c', 'd'], [['a', 'b'], ['b', 'c'], ['c', 'd']])
+    m.down = new Set(['a', 'c'])
+    const sent = m.run(10 * MIN)
+    expect(titles(sent)).toEqual(['🔴 Down: a'])
+    expect(sent[0]!.body).toContain('down with it: c')
+    expect(sent[0]!.body).toContain('affects: b, d')
+    m.down.add('b')
+    expect(m.run(10 * MIN)).toEqual([])
+    expect(new Set(m.states.map((s) => s.incidentId)).size).toBe(1)
+  })
+
+  it.each(['degraded', 'async'] as const)(
+    'groups two causes linked by a %s edge, root cause first',
+    (type) => {
+      const m = new Mesh(['z-root', 'app'], [['z-root', 'app', type]])
+      m.down = new Set(['z-root', 'app'])
+      const sent = m.run(4 * MIN)
+      expect(titles(sent)).toEqual(['🔴 Down: z-root, app'])
+      expect(sent[0]!.body).toMatch(/🔴 z-root:[^]*↳ app:/)
+      expect(m.incidents).toHaveLength(1)
+    },
+  )
+
+  it('does not link over deployment edges or soft edges through healthy nodes', () => {
+    const m = new Mesh(
+      ['a', 'b', 'c', 'mid', 'd'],
+      [['a', 'b', 'deployment'], ['c', 'mid', 'degraded'], ['mid', 'd']],
+    )
+    m.down = new Set(['a', 'b', 'c', 'd'])
+    m.run(4 * MIN)
+    expect(m.incidents).toHaveLength(4)
+  })
+
+  it('keeps independent causes under a healthy parent apart', () => {
+    const m = new Mesh(['nas', 'job1', 'job2'], [['nas', 'job1'], ['nas', 'job2']])
+    m.down = new Set(['job1', 'job2'])
+    const sent = m.run(4 * MIN)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.body).toMatch(/🔴 job1:[^]*🔴 job2:/)
+    expect(m.incidents).toHaveLength(2)
+    m.down.delete('job1')
+    expect(titles(m.run(2 * MIN))).toEqual(['✅ Recovered: job1'])
+  })
+
+  it('does not link through a muted component that is down', () => {
+    const m = new Mesh(['a', 'x', 'b'], [['a', 'x', 'degraded'], ['x', 'b', 'degraded']])
+    m.muted.add('x')
+    m.down = new Set(['a', 'x', 'b'])
+    m.run(4 * MIN)
+    expect(m.incidents).toHaveLength(2)
+  })
+
+  it('coalesces late joiners into one update and ignores suppressed ones', () => {
+    const m = new Mesh(
+      ['a', 'b', 'c', 'd'],
+      [['a', 'b', 'degraded'], ['a', 'c', 'async'], ['a', 'd']],
+    )
+    m.down.add('a')
+    m.run(4 * MIN)
+    m.down.add('d')
+    expect(m.run(10 * MIN)).toEqual([])
+    m.down.add('b')
+    m.run(MIN)
+    m.down.add('c')
+    const sent = m.run(20 * MIN)
+    expect(titles(sent)).toEqual(['🔴 Also down: b, c'])
+    expect(sent[0]!.body).toContain('same incident as a')
+    expect(m.incidents).toHaveLength(1)
+  })
+
+  it('merges incidents linked by a later upstream failure, keeping the oldest start', () => {
+    const m = new Mesh(['up', 'a', 'b'], [['up', 'a', 'degraded'], ['up', 'b', 'degraded']])
+    m.down.add('a')
+    m.run(HOUR)
+    m.down.add('b')
+    m.run(HOUR)
+    expect(m.incidents).toHaveLength(2)
+    const oldest = m.incidents[0]!
+    m.down.add('up')
+    expect(titles(m.run(HOUR))).toEqual(['🔴 Also down: up'])
+    expect(m.incidents).toHaveLength(1)
+    expect(m.incidents[0]).toMatchObject({ id: oldest.id, startedAt: oldest.startedAt })
+    m.down.clear()
+    const recovered = m.run(5 * MIN)
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]!.body).toContain('incident lasted 3 h')
+  })
+
+  it('keeps the incident open with the remaining causes when only the root recovers', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b']])
+    m.down = new Set(['a', 'b'])
+    m.run(10 * MIN)
+    const id = m.incidents[0]!.id
+    m.down.delete('a')
+    // A fresh grace period first, then one coalesced update.
+    expect(m.run(3 * MIN)).toEqual([])
+    const sent = m.run(10 * MIN)
+    expect(titles(sent)).toEqual(['🔴 Also down: b'])
+    expect(sent[0]!.body).toContain('recovered meanwhile: a')
+    expect(m.incidents[0]!.id).toBe(id)
+    m.down.clear()
+    expect(titles(m.run(5 * MIN))).toEqual(['✅ Recovered: b'])
+  })
+
+  it('sends one recovery when everything comes back within the new grace period', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b']])
+    m.down = new Set(['a', 'b'])
+    m.run(10 * MIN)
+    m.down.delete('a')
+    m.run(2 * MIN)
+    m.down.clear()
+    expect(titles(m.run(HOUR))).toEqual(['✅ Recovered: a'])
+  })
+
+  it('reminds once a day per incident, not per component', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b', 'degraded']])
+    m.down = new Set(['a', 'b'])
+    m.run(4 * MIN)
+    expect(titles(m.run(49 * HOUR))).toEqual([
+      '⏰ Still down: a, b',
+      '⏰ Still down: a, b',
+    ])
+  })
+
+  it('keeps one cause in a dependency cycle', () => {
+    const m = new Mesh(['a', 'b'], [['a', 'b'], ['b', 'a']])
+    m.down = new Set(['a', 'b'])
+    expect(titles(m.run(HOUR))).toEqual(['🔴 Down: a'])
+  })
+
+  it('drops a muted or deleted component without claiming it recovered', () => {
+    const m = new Mesh(['a'])
+    m.down.add('a')
+    m.run(4 * MIN)
+    m.muted.add('a')
+    expect(m.run(HOUR)).toEqual([])
+    expect(m.incidents).toEqual([])
+  })
+})
+
+describe('recipients', () => {
+  const ANNA: AlertRecipient = { id: 'anna', name: 'Anna', groups: ['team-a'] }
+  const BEN: AlertRecipient = { id: 'ben', name: 'Ben', groups: ['team-b'] }
+  const setup = (nodes: Array<string>, edges: Array<Edge>, owners: Record<string, string>) => {
+    const m = new Mesh(nodes, edges)
+    m.owners = owners
+    m.recipients = [ALL, ANNA, BEN]
+    return m
+  }
+  const byRecipient = (sent: ReturnType<Mesh['run']>) =>
+    Object.fromEntries(sent.map((s) => [s.to, s]))
+
+  it('gives each owner their own cause and one line about the others', () => {
+    const m = setup(['a', 'b'], [['a', 'b', 'degraded']], { a: 'team-a', b: 'team-b' })
+    m.down = new Set(['a', 'b'])
+    const sent = m.run(4 * MIN)
+    expect(sent).toHaveLength(2)
+    const { anna, ben } = byRecipient(sent)
+    expect(anna!.title).toBe('🔴 Down: a')
+    expect(anna!.body.split('\n').at(-1)).toBe('Also down: b (owner team-b)')
+    expect(ben!.title).toBe('🔴 Down: b')
+    expect(ben!.body.split('\n').at(-1)).toBe('Also down: a (owner team-a)')
+    expect(m.incidents).toHaveLength(1)
+  })
+
+  it('tells the owner of an affected component briefly, at low priority', () => {
+    const m = setup(['a', 'b', 'b2', 'other'], [['a', 'b'], ['a', 'b2'], ['a', 'other']], {
+      a: 'team-a',
+      b: 'team-b',
+      b2: 'team-b',
+    })
+    m.down = new Set(['a', 'b'])
+    const { anna, ben, default: fallback } = byRecipient(m.run(4 * MIN))
+    expect(anna!.body).toContain('affects: b2, other')
+    expect(ben).toMatchObject({
+      title: '🟡 Affected: b, b2',
+      body: '🟡 Your b, b2 are affected by a (owner team-a)',
+      priority: 'low',
+    })
+    expect(fallback!.body).toBe('🟡 Your other is affected by a (owner team-a)')
+  })
+
+  it('sends nothing to recipients outside the incident', () => {
+    const m = setup(['a'], [], { a: 'team-a' })
+    m.down.add('a')
+    expect(m.run(4 * MIN).map((s) => s.to)).toEqual(['anna'])
+    m.down.clear()
+    expect(m.run(4 * MIN).map((s) => s.to)).toEqual(['anna'])
+  })
+
+  it('sends unowned and unmatched components to the default recipient', () => {
+    const m = setup(['free', 'orphan'], [], { orphan: 'team-gone' })
+    m.down = new Set(['free', 'orphan'])
+    const sent = m.run(4 * MIN)
+    expect(sent.map((s) => s.to)).toEqual(['default'])
+    expect(sent[0]!.body).toContain('🔴 free: ')
+    expect(sent[0]!.body).toContain('🔴 orphan (no recipient for team-gone): ')
+  })
+
+  it('does not mark groups the default recipient covers', () => {
+    const m = setup(['a'], [], { a: 'team-home' })
+    m.recipients = [{ ...ALL, groups: ['team-home'] }]
+    m.down.add('a')
+    expect(m.run(4 * MIN)[0]!.body).not.toContain('no recipient')
+  })
+
+  it('sends a first message to a recipient who joins through a merge', () => {
+    const m = setup(['up', 'a', 'a2'], [['up', 'a', 'degraded'], ['up', 'a2', 'degraded']], {
+      up: 'team-b',
+      a: 'team-a',
+      a2: 'team-a',
+    })
+    m.down = new Set(['a', 'a2'])
+    expect(m.run(HOUR).map((s) => s.to)).toEqual(['anna'])
+    expect(m.incidents).toHaveLength(2)
+    m.down.add('up')
+    const sent = m.run(HOUR)
+    expect(m.incidents).toHaveLength(1)
+    // Nothing Anna owns changed, so only Ben hears about it, and as a first message.
+    expect(sent.map((s) => [s.to, s.title])).toEqual([['ben', '🔴 Down: up']])
+    expect(sent[0]!.body).toContain('Also down: a (owner team-a), a2 (owner team-a)')
+  })
+
+  it('reports the recovery only to those who were told', () => {
+    const m = setup(['a', 'b'], [['a', 'b']], { a: 'team-a', b: 'team-b' })
+    m.recipients = [ALL, ANNA]
+    m.down.add('a')
+    // Nobody covers team-b yet, so the default recipient hears about b.
+    expect(m.run(4 * MIN).map((s) => s.to)).toEqual(['default', 'anna'])
+    m.down.clear()
+    m.run(30_000)
+    m.recipients = [ALL, ANNA, BEN]
+    const sent = byRecipient(m.run(4 * MIN))
+    expect(Object.keys(sent)).toEqual(['default', 'anna'])
+    expect(sent['anna']).toMatchObject({ title: '✅ Recovered: a', priority: 'default' })
+    expect(sent['default']).toMatchObject({ priority: 'low' })
+  })
+})
+
+describe('probe and check-ins', () => {
+  it('raises one alert when the probe itself stops reporting', () => {
+    const base = new Mesh(['a', 'b'])
+    const graph = (checkedAt: number) => {
+      const g = (base as unknown as { graph: () => AlertGraph }).graph()
+      return {
+        ...g,
+        components: g.components.map((c) => ({
+          ...c,
+          customFields: {
+            'probe.http.url': 'https://example.com',
+            'probe.result.checked_at': new Date(checkedAt).toISOString(),
+          },
+        })),
+      }
+    }
+    const run = (nowMs: number, previous: ReadonlyArray<AlertState>) =>
+      evaluateAlerts({ graphs: [graph(T0)], previous, incidents: [], nowMs })
+    expect(run(T0 + 9 * MIN, []).states).toEqual([])
+    const pending = run(T0 + 11 * MIN, [])
+    expect(pending.states.map((s) => s.key)).toEqual([PROBE_SILENT_KEY])
+    expect(run(T0 + 15 * MIN, pending.states).open).toHaveLength(1)
+  })
+
+  it('measures a check-in from the last one, or from creation', () => {
+    const createdAt = new Date(T0).toISOString()
+    const fields = { 'checkin.max_age_minutes': 60 }
+    expect(isCheckinOverdue({ createdAt, customFields: {} }, T0 + 99 * HOUR)).toBe(false)
+    expect(isCheckinOverdue({ createdAt, customFields: fields }, T0 + 59 * MIN)).toBe(false)
+    expect(isCheckinOverdue({ createdAt, customFields: fields }, T0 + 61 * MIN)).toBe(true)
+    const customFields = {
+      ...fields,
+      'checkin.last_at': new Date(T0 + HOUR).toISOString(),
+    }
+    expect(isCheckinOverdue({ createdAt, customFields }, T0 + 2 * HOUR)).toBe(false)
+    expect(isCheckinOverdue({ createdAt, customFields }, T0 + 3 * HOUR)).toBe(true)
+  })
+
+  it('has the timing the docs promise', () => {
+    expect(DEFAULT_ALERT_TIMING).toEqual({
+      graceMs: 3 * MIN,
+      recoveryMs: MIN,
+      reminderMs: 24 * HOUR,
+      probeStaleMs: 10 * MIN,
+      updateMs: 3 * MIN,
+    })
+  })
+})

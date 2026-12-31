@@ -236,6 +236,25 @@ export function resolveSessionFromHeaders(
   return null
 }
 
+/**
+ * True for a request that may report a check-in: an admin session or API token, or
+ * BLASTMESH_CHECKIN_TOKEN. That token is only looked at here, so jobs that hold it
+ * cannot change anything else.
+ */
+export function canReportCheckin(
+  headers: Headers,
+  config: AuthConfig = getAuthConfig(),
+): boolean {
+  const expected = process.env['BLASTMESH_CHECKIN_TOKEN']?.trim()
+  const authHeader = headers.get('authorization')
+  if (expected && authHeader?.startsWith('Bearer ')) {
+    const a = Buffer.from(authHeader.slice('Bearer '.length).trim())
+    const b = Buffer.from(expected)
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true
+  }
+  return resolveSessionFromHeaders(headers, config)?.role === 'admin'
+}
+
 // --- OIDC helpers ---
 
 let cachedOidcConfig: oidc.Configuration | null = null

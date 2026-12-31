@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
+  BellRing,
   CalendarClock,
   Check,
   ChevronsUpDown,
@@ -120,6 +121,7 @@ export function AppShell({
     const targetPath =
       pathname === '/' ||
       pathname === '/calendar' ||
+      pathname === '/alerts' ||
       pathname === '/components' ||
       pathname === '/settings'
         ? pathname
@@ -251,9 +253,41 @@ export function AppShell({
   const navItems = [
     { to: '/' as const, label: 'Mesh', icon: Network },
     { to: '/calendar' as const, label: 'Calendar', icon: CalendarClock },
+    { to: '/alerts' as const, label: 'Alerts', icon: BellRing },
     { to: '/components' as const, label: 'Components', icon: Layers },
     { to: '/settings' as const, label: 'Settings', icon: Settings },
   ]
+
+  const renderNav = (className: string) => (
+    <nav
+      className={cn('items-center gap-1', className)}
+      aria-label="Main navigation"
+    >
+      {navItems.map((item) => {
+        const Icon = item.icon
+        const active = pathname === item.to
+        return (
+          <Link
+            key={item.to}
+            to={item.to}
+            search={navSearch}
+            aria-label={item.label}
+            className={cn(
+              'inline-flex min-h-9 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors',
+              active
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+            )}
+          >
+            <Icon className="h-4 w-4" />
+            <span className="hidden sm:inline md:hidden xl:inline">
+              {item.label}
+            </span>
+          </Link>
+        )
+      })}
+    </nav>
+  )
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
@@ -341,28 +375,7 @@ export function AppShell({
               </DropdownMenu>
             )}
 
-            <nav className="flex items-center gap-1" aria-label="Main navigation">
-              {navItems.map((item) => {
-                const Icon = item.icon
-                const active = pathname === item.to
-                return (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    search={navSearch}
-                    className={cn(
-                      'inline-flex min-h-9 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors',
-                      active
-                        ? 'bg-primary text-primary-foreground'
-                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                    )}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span className="hidden sm:inline">{item.label}</span>
-                  </Link>
-                )
-              })}
-            </nav>
+            {renderNav('hidden md:flex')}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -513,6 +526,7 @@ export function AppShell({
             )}
           </div>
         </div>
+        {renderNav('flex justify-around border-t px-2.5 py-1 md:hidden')}
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col">{children}</main>

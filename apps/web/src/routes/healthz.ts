@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { checkDbHealth } from '@/db/client'
+import { getAlertEngineHealth } from '@/server/alerts/engine'
 import { getAuthConfig } from '@/server/auth'
 
 export const Route = createFileRoute('/healthz')({
@@ -7,15 +8,18 @@ export const Route = createFileRoute('/healthz')({
     handlers: {
       GET: async () => {
         const dbOk = checkDbHealth()
+        const alerts = getAlertEngineHealth()
+        const ok = dbOk && alerts.status !== 'stalled'
         const auth = getAuthConfig()
         return Response.json(
           {
-            status: dbOk ? 'ok' : 'degraded',
+            status: ok ? 'ok' : 'degraded',
             db: dbOk ? 'ok' : 'error',
+            alerts,
             authMode: auth.mode,
             timestamp: new Date().toISOString(),
           },
-          { status: dbOk ? 200 : 503 },
+          { status: ok ? 200 : 503 },
         )
       },
     },

@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AlertsRouteImport } from './routes/alerts'
 import { Route as CalendarRouteImport } from './routes/calendar'
 import { Route as ComponentsRouteImport } from './routes/components'
 import { Route as HealthzRouteImport } from './routes/healthz'
@@ -19,18 +20,26 @@ import { Route as ApiAuthDevLoginRouteImport } from './routes/api.auth.dev-login
 import { Route as ApiAuthLoginRouteImport } from './routes/api.auth.login'
 import { Route as ApiAuthLogoutRouteImport } from './routes/api.auth.logout'
 import { Route as ApiGraphExportRouteImport } from './routes/api.graph.export'
+import { Route as ApiV1AlertsRouteImport } from './routes/api.v1.alerts'
 import { Route as ApiV1EdgesRouteImport } from './routes/api.v1.edges'
 import { Route as ApiV1NodesRouteImport } from './routes/api.v1.nodes'
 import { Route as ApiV1StreamRouteImport } from './routes/api.v1.stream'
+import { Route as ApiV1AlertsSendTestRouteImport } from './routes/api.v1.alerts.send-test'
 import { Route as ApiV1EdgesIdRouteImport } from './routes/api.v1.edges.$id'
 import { Route as ApiV1GraphImportRouteImport } from './routes/api.v1.graph.import'
 import { Route as ApiV1NodesSlugRouteImport } from './routes/api.v1.nodes.$slug'
+import { Route as ApiV1NodesSlugCheckinRouteImport } from './routes/api.v1.nodes.$slug.checkin'
 import { Route as ApiV1NodesSlugHistoryRouteImport } from './routes/api.v1.nodes.$slug.history'
 import { Route as ApiV1NodesSlugProbeStatusRouteImport } from './routes/api.v1.nodes.$slug.probe-status'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlertsRoute = AlertsRouteImport.update({
+  id: '/alerts',
+  path: '/alerts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CalendarRoute = CalendarRouteImport.update({
@@ -78,6 +87,11 @@ const ApiGraphExportRoute = ApiGraphExportRouteImport.update({
   path: '/api/graph/export',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1AlertsRoute = ApiV1AlertsRouteImport.update({
+  id: '/api/v1/alerts',
+  path: '/api/v1/alerts',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiV1EdgesRoute = ApiV1EdgesRouteImport.update({
   id: '/api/v1/edges',
   path: '/api/v1/edges',
@@ -92,6 +106,11 @@ const ApiV1StreamRoute = ApiV1StreamRouteImport.update({
   id: '/api/v1/stream',
   path: '/api/v1/stream',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1AlertsSendTestRoute = ApiV1AlertsSendTestRouteImport.update({
+  id: '/send-test',
+  path: '/send-test',
+  getParentRoute: () => ApiV1AlertsRoute,
 } as any)
 const ApiV1EdgesIdRoute = ApiV1EdgesIdRouteImport.update({
   id: '/$id',
@@ -108,6 +127,11 @@ const ApiV1NodesSlugRoute = ApiV1NodesSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => ApiV1NodesRoute,
 } as any)
+const ApiV1NodesSlugCheckinRoute = ApiV1NodesSlugCheckinRouteImport.update({
+  id: '/checkin',
+  path: '/checkin',
+  getParentRoute: () => ApiV1NodesSlugRoute,
+} as any)
 const ApiV1NodesSlugHistoryRoute = ApiV1NodesSlugHistoryRouteImport.update({
   id: '/history',
   path: '/history',
@@ -122,6 +146,7 @@ const ApiV1NodesSlugProbeStatusRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/alerts': typeof AlertsRoute
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
@@ -131,17 +156,21 @@ export interface FileRoutesByFullPath {
   '/api/auth/login': typeof ApiAuthLoginRoute
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/graph/export': typeof ApiGraphExportRoute
+  '/api/v1/alerts': typeof ApiV1AlertsRouteWithChildren
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/alerts/send-test': typeof ApiV1AlertsSendTestRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/alerts': typeof AlertsRoute
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
@@ -151,18 +180,22 @@ export interface FileRoutesByTo {
   '/api/auth/login': typeof ApiAuthLoginRoute
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/graph/export': typeof ApiGraphExportRoute
+  '/api/v1/alerts': typeof ApiV1AlertsRouteWithChildren
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/alerts/send-test': typeof ApiV1AlertsSendTestRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/alerts': typeof AlertsRoute
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
@@ -172,12 +205,15 @@ export interface FileRoutesById {
   '/api/auth/login': typeof ApiAuthLoginRoute
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/graph/export': typeof ApiGraphExportRoute
+  '/api/v1/alerts': typeof ApiV1AlertsRouteWithChildren
   '/api/v1/edges': typeof ApiV1EdgesRouteWithChildren
   '/api/v1/nodes': typeof ApiV1NodesRouteWithChildren
   '/api/v1/stream': typeof ApiV1StreamRoute
+  '/api/v1/alerts/send-test': typeof ApiV1AlertsSendTestRoute
   '/api/v1/edges/$id': typeof ApiV1EdgesIdRoute
   '/api/v1/graph/import': typeof ApiV1GraphImportRoute
   '/api/v1/nodes/$slug': typeof ApiV1NodesSlugRouteWithChildren
+  '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
 }
@@ -185,6 +221,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/alerts'
     | '/calendar'
     | '/components'
     | '/healthz'
@@ -194,17 +231,21 @@ export interface FileRouteTypes {
     | '/api/auth/login'
     | '/api/auth/logout'
     | '/api/graph/export'
+    | '/api/v1/alerts'
     | '/api/v1/edges'
     | '/api/v1/nodes'
     | '/api/v1/stream'
+    | '/api/v1/alerts/send-test'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/alerts'
     | '/calendar'
     | '/components'
     | '/healthz'
@@ -214,17 +255,21 @@ export interface FileRouteTypes {
     | '/api/auth/login'
     | '/api/auth/logout'
     | '/api/graph/export'
+    | '/api/v1/alerts'
     | '/api/v1/edges'
     | '/api/v1/nodes'
     | '/api/v1/stream'
+    | '/api/v1/alerts/send-test'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   id:
     | '__root__'
     | '/'
+    | '/alerts'
     | '/calendar'
     | '/components'
     | '/healthz'
@@ -234,18 +279,22 @@ export interface FileRouteTypes {
     | '/api/auth/login'
     | '/api/auth/logout'
     | '/api/graph/export'
+    | '/api/v1/alerts'
     | '/api/v1/edges'
     | '/api/v1/nodes'
     | '/api/v1/stream'
+    | '/api/v1/alerts/send-test'
     | '/api/v1/edges/$id'
     | '/api/v1/graph/import'
     | '/api/v1/nodes/$slug'
+    | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AlertsRoute: typeof AlertsRoute
   CalendarRoute: typeof CalendarRoute
   ComponentsRoute: typeof ComponentsRoute
   HealthzRoute: typeof HealthzRoute
@@ -255,6 +304,7 @@ export interface RootRouteChildren {
   ApiAuthLoginRoute: typeof ApiAuthLoginRoute
   ApiAuthLogoutRoute: typeof ApiAuthLogoutRoute
   ApiGraphExportRoute: typeof ApiGraphExportRoute
+  ApiV1AlertsRoute: typeof ApiV1AlertsRouteWithChildren
   ApiV1EdgesRoute: typeof ApiV1EdgesRouteWithChildren
   ApiV1NodesRoute: typeof ApiV1NodesRouteWithChildren
   ApiV1StreamRoute: typeof ApiV1StreamRoute
@@ -268,6 +318,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/alerts': {
+      id: '/alerts'
+      path: '/alerts'
+      fullPath: '/alerts'
+      preLoaderRoute: typeof AlertsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/calendar': {
@@ -333,6 +390,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiGraphExportRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/alerts': {
+      id: '/api/v1/alerts'
+      path: '/api/v1/alerts'
+      fullPath: '/api/v1/alerts'
+      preLoaderRoute: typeof ApiV1AlertsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/v1/edges': {
       id: '/api/v1/edges'
       path: '/api/v1/edges'
@@ -353,6 +417,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/v1/stream'
       preLoaderRoute: typeof ApiV1StreamRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/alerts/send-test': {
+      id: '/api/v1/alerts/send-test'
+      path: '/send-test'
+      fullPath: '/api/v1/alerts/send-test'
+      preLoaderRoute: typeof ApiV1AlertsSendTestRouteImport
+      parentRoute: typeof ApiV1AlertsRoute
     }
     '/api/v1/edges/$id': {
       id: '/api/v1/edges/$id'
@@ -375,6 +446,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1NodesSlugRouteImport
       parentRoute: typeof ApiV1NodesRoute
     }
+    '/api/v1/nodes/$slug/checkin': {
+      id: '/api/v1/nodes/$slug/checkin'
+      path: '/checkin'
+      fullPath: '/api/v1/nodes/$slug/checkin'
+      preLoaderRoute: typeof ApiV1NodesSlugCheckinRouteImport
+      parentRoute: typeof ApiV1NodesSlugRoute
+    }
     '/api/v1/nodes/$slug/history': {
       id: '/api/v1/nodes/$slug/history'
       path: '/history'
@@ -392,6 +470,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface ApiV1AlertsRouteChildren {
+  ApiV1AlertsSendTestRoute: typeof ApiV1AlertsSendTestRoute
+}
+
+const ApiV1AlertsRouteChildren: ApiV1AlertsRouteChildren = {
+  ApiV1AlertsSendTestRoute: ApiV1AlertsSendTestRoute,
+}
+
+const ApiV1AlertsRouteWithChildren = ApiV1AlertsRoute._addFileChildren(
+  ApiV1AlertsRouteChildren,
+)
+
 interface ApiV1EdgesRouteChildren {
   ApiV1EdgesIdRoute: typeof ApiV1EdgesIdRoute
 }
@@ -405,11 +495,13 @@ const ApiV1EdgesRouteWithChildren = ApiV1EdgesRoute._addFileChildren(
 )
 
 interface ApiV1NodesSlugRouteChildren {
+  ApiV1NodesSlugCheckinRoute: typeof ApiV1NodesSlugCheckinRoute
   ApiV1NodesSlugHistoryRoute: typeof ApiV1NodesSlugHistoryRoute
   ApiV1NodesSlugProbeStatusRoute: typeof ApiV1NodesSlugProbeStatusRoute
 }
 
 const ApiV1NodesSlugRouteChildren: ApiV1NodesSlugRouteChildren = {
+  ApiV1NodesSlugCheckinRoute: ApiV1NodesSlugCheckinRoute,
   ApiV1NodesSlugHistoryRoute: ApiV1NodesSlugHistoryRoute,
   ApiV1NodesSlugProbeStatusRoute: ApiV1NodesSlugProbeStatusRoute,
 }
@@ -432,6 +524,7 @@ const ApiV1NodesRouteWithChildren = ApiV1NodesRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AlertsRoute: AlertsRoute,
   CalendarRoute: CalendarRoute,
   ComponentsRoute: ComponentsRoute,
   HealthzRoute: HealthzRoute,
@@ -441,6 +534,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthLoginRoute: ApiAuthLoginRoute,
   ApiAuthLogoutRoute: ApiAuthLogoutRoute,
   ApiGraphExportRoute: ApiGraphExportRoute,
+  ApiV1AlertsRoute: ApiV1AlertsRouteWithChildren,
   ApiV1EdgesRoute: ApiV1EdgesRouteWithChildren,
   ApiV1NodesRoute: ApiV1NodesRouteWithChildren,
   ApiV1StreamRoute: ApiV1StreamRoute,

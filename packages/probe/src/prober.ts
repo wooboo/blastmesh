@@ -123,6 +123,9 @@ export function extractNodeProbeTarget(
   endpointFieldOrOpts: string | ExtractTargetFields = 'endpoint',
   pingFieldLegacy = 'ping_host',
 ): NodeProbeTarget | null {
+  // These report their own status; probing would overwrite it.
+  if (node.customFields['checkin.max_age_minutes'] !== undefined) return null
+
   const opts: Required<ExtractTargetFields> =
     typeof endpointFieldOrOpts === 'string'
       ? {
