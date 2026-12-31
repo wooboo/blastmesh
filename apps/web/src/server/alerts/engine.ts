@@ -13,7 +13,12 @@ import {
   type AlertRecipient,
 } from '@/domain/alert-routing'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
-import { compareSeverity, maxSeverity } from '@/domain/severity'
+import {
+  compareSeverity,
+  maxSeverity,
+  SEVERITY_LABELS,
+  type AlertSeverity,
+} from '@/domain/severity'
 import { publishMeshEvent } from '../realtime'
 import { appRuntime } from '../runtime'
 import { BlastMeshService } from '../service'
@@ -362,7 +367,7 @@ export function deleteRecipient(id: string): void {
 }
 
 /** Sends a test message to one recipient now and reports how each channel went. */
-export async function sendTestNotification(recipientId: string) {
+export async function sendTestNotification(recipientId: string, severity: AlertSeverity) {
   const db = getDb()
   const recipient = listRecipients(db, loadAlertConfig()).find((r) => r.id === recipientId)
   if (!recipient) throw new Error('This recipient no longer exists.')
@@ -376,9 +381,9 @@ export async function sendTestNotification(recipientId: string) {
     {
       recipient,
       message: {
-        title: '🔔 BlastMesh test',
-        body: 'This is a test. Alerts will arrive here.',
-        severity: 'warning',
+        title: `🔔 Test: ${SEVERITY_LABELS[severity]}`,
+        body: `This is a test. ${SEVERITY_LABELS[severity]} alerts sound like this one.`,
+        severity,
       },
       channels: recipient.channels,
     },

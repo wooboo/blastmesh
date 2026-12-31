@@ -19,6 +19,7 @@ import {
   ImportGraphInputSchema,
   SaveComponentPositionsInputSchema,
   AlertRecipientIdInputSchema,
+  SendTestNotificationInputSchema,
   SaveAlertRecipientInputSchema,
   SetAlertsMutedInputSchema,
   SetComponentCustomFieldsInputSchema,
@@ -460,10 +461,10 @@ function requireAlertAdmin(): void {
 }
 
 export const sendTestNotificationFn = createServerFn({ method: 'POST' })
-  .validator(Schema.toStandardSchemaV1(AlertRecipientIdInputSchema))
+  .validator(Schema.toStandardSchemaV1(SendTestNotificationInputSchema))
   .handler(async ({ data }) => {
     requireAlertAdmin()
-    return sendTestNotification(data.recipientId)
+    return sendTestNotification(data.recipientId, data.severity)
   })
 
 export const saveAlertRecipientFn = createServerFn({ method: 'POST' })

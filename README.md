@@ -105,6 +105,8 @@ The server evaluates all graphs every 15 seconds, with or without a browser open
   | Info | 2 (low) | silent | none |
 
   A problem that becomes more serious is reported again.
+
+  How each ntfy priority sounds is set on the phone: `/alerts` has the steps under "Set up ntfy sounds". "Send test" sends a test of any level (`POST /api/v1/alerts/send-test?severity=critical`).
 - **Incidents**: down components connected through `hard`, `degraded`, or `async` dependencies form one incident with one message, root causes first. A path may run through healthy components only over `hard` edges. A component below a down `hard` upstream is listed under that cause instead of alerting on its own. Components that join later are reported in one short update.
 - **Recipients**: a component belongs to every recipient whose groups include its owner group. The default recipient, set in the environment, gets everything nobody else covers. Admins add recipients on `/alerts`. People hear about the causes they own. If they only own affected components, they get one short low-priority message.
 - **Silence**: turn off "Alert when down" on a component, or give it the tag `alerts-muted`, for example for a machine that is not always on. Its failing jobs and its dependents still alert, except for jobs that are overdue while it is down. Planned downtime and active schedules of a tag with `maintenance` or `downtime` in its slug silence the component and everything downstream.

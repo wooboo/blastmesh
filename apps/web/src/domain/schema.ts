@@ -663,6 +663,11 @@ export const AlertRecipientIdInputSchema = Schema.Struct({
   recipientId: Schema.String,
 })
 
+export const SendTestNotificationInputSchema = Schema.Struct({
+  recipientId: Schema.String,
+  severity: Schema.Literals(ALERT_SEVERITIES),
+})
+
 export interface ApiNodeItem {
   readonly id: string
   readonly slug: string

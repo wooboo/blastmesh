@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute, useRouter } from '@tanstack/react-router'
-import { Copy, Pencil, Plus, Send, Smartphone, Trash2 } from 'lucide-react'
+import { ChevronDown, Copy, Pencil, Plus, Send, Smartphone, Trash2 } from 'lucide-react'
+import { NtfySounds } from '@/components/ntfy-sounds'
 import { TelegramJoin, TelegramSetup } from '@/components/telegram-setup'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,13 +13,24 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ntfyAppLink } from '@/domain/ntfy-link'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
-import { compareSeverity, SEVERITY_LABELS, type AlertSeverity } from '@/domain/severity'
+import {
+  ALERT_SEVERITIES,
+  compareSeverity,
+  SEVERITY_LABELS,
+  type AlertSeverity,
+} from '@/domain/severity'
 import type { AlertsOverview } from '@/server/alerts/engine'
 import {
   deleteAlertRecipientFn,
@@ -382,22 +394,36 @@ function RecipientRow({
           {!recipient.enabled && <Badge variant="outline">off</Badge>}
         </div>
         <div className="flex gap-1">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || !recipient.enabled || recipient.channels.length === 0}
-            onClick={() =>
-              run(async () => {
-                const sent = await sendTestNotificationFn({
-                  data: { recipientId: recipient.id },
-                })
-                setResult(sent.deliveries)
-              })
-            }
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send test
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !recipient.enabled || recipient.channels.length === 0}
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send test
+                <ChevronDown className="h-3.5 w-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {ALERT_SEVERITIES.map((severity) => (
+                <DropdownMenuItem
+                  key={severity}
+                  onSelect={() =>
+                    void run(async () => {
+                      const sent = await sendTestNotificationFn({
+                        data: { recipientId: recipient.id, severity },
+                      })
+                      setResult(sent.deliveries)
+                    })
+                  }
+                >
+                  {SEVERITY_LABELS[severity]}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           {!recipient.isDefault && (
             <>
               <Button size="sm" variant="ghost" onClick={onEdit} aria-label={`Edit ${recipient.name}`}>
@@ -452,6 +478,7 @@ function AlertsPage() {
   const [showAll, setShowAll] = useState(false)
   const refresh = () => router.invalidate()
   const { engine, incidents, waiting, channels, recipients, notifications } = overview
+  const ntfyReady = channels.some((c) => c.id === 'ntfy' && c.state === 'ready')
   const telegramReady = channels.some((c) => c.id === 'telegram' && c.state === 'ready')
 
   return (
@@ -595,6 +622,17 @@ function AlertsPage() {
                     />
                   ))}
                 </ul>
+              </CardContent>
+            </Card>
+          )}
+
+          {ntfyReady && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Set up ntfy sounds</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <NtfySounds />
               </CardContent>
             </Card>
           )}
