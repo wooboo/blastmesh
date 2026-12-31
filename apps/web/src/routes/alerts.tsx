@@ -132,7 +132,7 @@ function Deliveries({ items }: { readonly items: Notification['deliveries'] }) {
   )
 }
 
-/** Keeps open incidents within reach below the list. */
+/** Older notifications are one click away, so a phone reaches the settings below quickly. */
 const RECENT_COUNT = 5
 
 const EMPTY_RECIPIENT: SaveAlertRecipientInput = {
@@ -462,35 +462,6 @@ function AlertsPage() {
         <div className="min-w-0 space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Recent notifications</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {notifications.length === 0 && (
-                <p className="text-sm text-muted-foreground">Nothing has been sent yet.</p>
-              )}
-              <ul className="divide-y">
-                {(showAll ? notifications : notifications.slice(0, RECENT_COUNT)).map((n) => (
-                  <li key={n.id} className="space-y-1 py-3">
-                    <div className="text-sm font-medium">{n.title}</div>
-                    <div className="text-xs text-muted-foreground">
-                      <LocalTime iso={n.createdAt} />
-                      {n.recipientName && ` · to ${n.recipientName}`}
-                    </div>
-                    <pre className="whitespace-pre-wrap break-words font-sans text-xs">{n.body}</pre>
-                    <Deliveries items={n.deliveries} />
-                  </li>
-                ))}
-              </ul>
-              {!showAll && notifications.length > RECENT_COUNT && (
-                <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
-                  Show {notifications.length - RECENT_COUNT} older
-                </Button>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
               <CardTitle className="text-base">Open incidents</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -518,6 +489,35 @@ function AlertsPage() {
                     ))}
                   </ul>
                 </section>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Recent notifications</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {notifications.length === 0 && (
+                <p className="text-sm text-muted-foreground">Nothing has been sent yet.</p>
+              )}
+              <ul className="divide-y">
+                {(showAll ? notifications : notifications.slice(0, RECENT_COUNT)).map((n) => (
+                  <li key={n.id} className="space-y-1 py-3">
+                    <div className="text-sm font-medium">{n.title}</div>
+                    <div className="text-xs text-muted-foreground">
+                      <LocalTime iso={n.createdAt} />
+                      {n.recipientName && ` · to ${n.recipientName}`}
+                    </div>
+                    <pre className="whitespace-pre-wrap break-words font-sans text-xs">{n.body}</pre>
+                    <Deliveries items={n.deliveries} />
+                  </li>
+                ))}
+              </ul>
+              {!showAll && notifications.length > RECENT_COUNT && (
+                <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
+                  Show {notifications.length - RECENT_COUNT} older
+                </Button>
               )}
             </CardContent>
           </Card>
