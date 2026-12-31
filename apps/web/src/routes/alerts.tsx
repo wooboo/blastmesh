@@ -39,7 +39,7 @@ export const Route = createFileRoute('/alerts')({
     return { overview, session }
   },
   pendingComponent: () => (
-    <div className="mx-auto w-full max-w-4xl space-y-3 p-4 md:p-6">
+    <div className="mx-auto w-full max-w-6xl space-y-3 p-4 md:p-6">
       <Skeleton className="h-9 w-48" />
       <Skeleton className="h-28 w-full rounded-xl" />
       <Skeleton className="h-28 w-full rounded-xl" />
@@ -131,6 +131,9 @@ function Deliveries({ items }: { readonly items: Notification['deliveries'] }) {
     </ul>
   )
 }
+
+/** Keeps open incidents within reach below the list. */
+const RECENT_COUNT = 5
 
 const EMPTY_RECIPIENT: SaveAlertRecipientInput = {
   id: null,
@@ -429,12 +432,13 @@ function AlertsPage() {
   const { overview, session } = Route.useLoaderData()
   const router = useRouter()
   const [editing, setEditing] = useState<SaveAlertRecipientInput | null>(null)
+  const [showAll, setShowAll] = useState(false)
   const refresh = () => router.invalidate()
   const { engine, incidents, waiting, channels, recipients, notifications } = overview
   const telegramReady = channels.some((c) => c.id === 'telegram' && c.state === 'ready')
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-4 p-4 md:p-6">
+    <div className="mx-auto w-full max-w-6xl space-y-4 p-4 md:p-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Alerts</h1>
         <p
@@ -454,131 +458,142 @@ function AlertsPage() {
         </p>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Open incidents</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {incidents.length === 0 && waiting.length === 0 && (
-            <p className="text-sm text-muted-foreground">Nothing is down.</p>
-          )}
-          {incidents.map((incident) => (
-            <section key={incident.id} className="rounded-lg border px-3.5 py-2">
-              <h2 className="pt-1 text-xs text-muted-foreground">
-                Started <LocalTime iso={incident.startedAt} />
-              </h2>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="min-w-0 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Recent notifications</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {notifications.length === 0 && (
+                <p className="text-sm text-muted-foreground">Nothing has been sent yet.</p>
+              )}
               <ul className="divide-y">
-                {sortMembers(incident.members).map((m) => (
-                  <MemberRow key={m.key} member={m} />
+                {(showAll ? notifications : notifications.slice(0, RECENT_COUNT)).map((n) => (
+                  <li key={n.id} className="space-y-1 py-3">
+                    <div className="text-sm font-medium">{n.title}</div>
+                    <div className="text-xs text-muted-foreground">
+                      <LocalTime iso={n.createdAt} />
+                      {n.recipientName && ` · to ${n.recipientName}`}
+                    </div>
+                    <pre className="whitespace-pre-wrap break-words font-sans text-xs">{n.body}</pre>
+                    <Deliveries items={n.deliveries} />
+                  </li>
                 ))}
               </ul>
-            </section>
-          ))}
-          {waiting.length > 0 && (
-            <section>
-              <h2 className="text-xs text-muted-foreground">Down, no alert sent</h2>
-              <ul className="divide-y">
-                {sortMembers(waiting).map((m) => (
-                  <MemberRow key={m.key} member={m} />
-                ))}
-              </ul>
-            </section>
-          )}
-        </CardContent>
-      </Card>
+              {!showAll && notifications.length > RECENT_COUNT && (
+                <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
+                  Show {notifications.length - RECENT_COUNT} older
+                </Button>
+              )}
+            </CardContent>
+          </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Channels</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ul className="space-y-1.5 text-sm">
-            {channels.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-2">
-                <span className="w-20 font-medium">{CHANNEL_LABELS[c.id]}</span>
-                <Badge variant={c.state === 'incomplete' ? 'destructive' : 'outline'}>
-                  {c.state === 'off' ? 'not set up' : c.state}
-                </Badge>
-                {c.missing.length > 0 && (
-                  <span className="text-xs text-muted-foreground">
-                    missing or invalid: {c.missing.join(', ')}
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </CardContent>
-      </Card>
-
-      {session.user?.role === 'admin' && recipients && (
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle className="text-base">Recipients</CardTitle>
-            <Button size="sm" variant="outline" onClick={() => setEditing(EMPTY_RECIPIENT)}>
-              <Plus className="h-3.5 w-3.5" />
-              Add
-            </Button>
-          </CardHeader>
-          <CardContent>
-            <ul className="divide-y">
-              {recipients.map((r) => (
-                <RecipientRow
-                  key={r.id}
-                  recipient={r}
-                  ntfyServer={overview.ntfyServer}
-                  onChanged={refresh}
-                  onEdit={() =>
-                    setEditing({
-                      id: r.id,
-                      name: r.name,
-                      groups: r.groups,
-                      enabled: r.enabled,
-                      ntfyTopic: r.addresses.ntfy,
-                      email: r.addresses.email,
-                      telegramChatId: r.addresses.telegram,
-                    })
-                  }
-                />
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Open incidents</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {incidents.length === 0 && waiting.length === 0 && (
+                <p className="text-sm text-muted-foreground">Nothing is down.</p>
+              )}
+              {incidents.map((incident) => (
+                <section key={incident.id} className="rounded-lg border px-3.5 py-2">
+                  <h2 className="pt-1 text-xs text-muted-foreground">
+                    Started <LocalTime iso={incident.startedAt} />
+                  </h2>
+                  <ul className="divide-y">
+                    {sortMembers(incident.members).map((m) => (
+                      <MemberRow key={m.key} member={m} />
+                    ))}
+                  </ul>
+                </section>
               ))}
-            </ul>
-          </CardContent>
-        </Card>
-      )}
+              {waiting.length > 0 && (
+                <section>
+                  <h2 className="text-xs text-muted-foreground">Down, no alert sent</h2>
+                  <ul className="divide-y">
+                    {sortMembers(waiting).map((m) => (
+                      <MemberRow key={m.key} member={m} />
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </CardContent>
+          </Card>
+        </div>
 
-      {session.user?.role === 'admin' && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Set up Telegram</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <TelegramSetup ready={telegramReady} />
-          </CardContent>
-        </Card>
-      )}
+        <aside aria-label="Alert settings" className="min-w-0 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Channels</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ul className="space-y-1.5 text-sm">
+                {channels.map((c) => (
+                  <li key={c.id} className="flex flex-wrap items-center gap-2">
+                    <span className="w-20 font-medium">{CHANNEL_LABELS[c.id]}</span>
+                    <Badge variant={c.state === 'incomplete' ? 'destructive' : 'outline'}>
+                      {c.state === 'off' ? 'not set up' : c.state}
+                    </Badge>
+                    {c.missing.length > 0 && (
+                      <span className="text-xs text-muted-foreground">
+                        missing or invalid: {c.missing.join(', ')}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recent notifications</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {notifications.length === 0 && (
-            <p className="text-sm text-muted-foreground">Nothing has been sent yet.</p>
+          {session.user?.role === 'admin' && recipients && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between">
+                <CardTitle className="text-base">Recipients</CardTitle>
+                <Button size="sm" variant="outline" onClick={() => setEditing(EMPTY_RECIPIENT)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <ul className="divide-y">
+                  {recipients.map((r) => (
+                    <RecipientRow
+                      key={r.id}
+                      recipient={r}
+                      ntfyServer={overview.ntfyServer}
+                      onChanged={refresh}
+                      onEdit={() =>
+                        setEditing({
+                          id: r.id,
+                          name: r.name,
+                          groups: r.groups,
+                          enabled: r.enabled,
+                          ntfyTopic: r.addresses.ntfy,
+                          email: r.addresses.email,
+                          telegramChatId: r.addresses.telegram,
+                        })
+                      }
+                    />
+                  ))}
+                </ul>
+              </CardContent>
+            </Card>
           )}
-          <ul className="divide-y">
-            {notifications.map((n) => (
-              <li key={n.id} className="space-y-1 py-3">
-                <div className="text-sm font-medium">{n.title}</div>
-                <div className="text-xs text-muted-foreground">
-                  <LocalTime iso={n.createdAt} />
-                  {n.recipientName && ` · to ${n.recipientName}`}
-                </div>
-                <pre className="whitespace-pre-wrap break-words font-sans text-xs">{n.body}</pre>
-                <Deliveries items={n.deliveries} />
-              </li>
-            ))}
-          </ul>
-        </CardContent>
-      </Card>
+
+          {session.user?.role === 'admin' && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Set up Telegram</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <TelegramSetup ready={telegramReady} />
+              </CardContent>
+            </Card>
+          )}
+        </aside>
+      </div>
 
       {editing && (
         <RecipientDialog

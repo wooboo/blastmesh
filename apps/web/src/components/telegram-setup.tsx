@@ -177,7 +177,7 @@ export function TelegramSetup({ ready }: { readonly ready: boolean }) {
         </ol>
       </details>
 
-      <details open={ready}>
+      <details>
         <summary className="cursor-pointer font-medium">2. Connect the people who get alerts</summary>
         {ready ? (
           <div className="mt-2 space-y-3">
