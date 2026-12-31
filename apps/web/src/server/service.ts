@@ -1606,6 +1606,11 @@ export const BlastMeshServiceLive = Layer.effect(
             })
           }
 
+          // Created on first use, before the tags are read below.
+          const requested = [...(input.tags ?? []), ...(input.addTags ?? [])]
+          if (requested.some((s) => s.trim().toLowerCase() === ALERTS_MUTED_TAG)) {
+            yield* ensureMutedTag(graphId)
+          }
           const allTags = yield* repo.listTags(graphId)
           const nodeTagBySlug = new Map(
             allTags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]),
@@ -1614,11 +1619,7 @@ export const BlastMeshServiceLive = Layer.effect(
           const resolveManualTagId = (rawSlug: string) =>
             Effect.gen(function* () {
               const s = rawSlug.trim().toLowerCase()
-              const tag =
-                nodeTagBySlug.get(s) ??
-                (s === ALERTS_MUTED_TAG
-                  ? yield* ensureMutedTag(graphId)
-                  : undefined)
+              const tag = nodeTagBySlug.get(s)
               if (!tag) {
                 return yield* new ValidationError({
                   message: `Unknown node tag "${s}".`,

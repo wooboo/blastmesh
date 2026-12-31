@@ -124,7 +124,7 @@ describe('managing nodes and edges through the API', () => {
   it('mutes alerts by tag, creating the tag when needed', async () => {
     const { run } = setup()
     const created = await run((s) => s.createNodeForApi(admin, node('web')))
-    await run((s) => 
+    const patched = await run((s) => 
       s.patchNodeMeta(admin, {
         slug: 'web',
         tags: null,
@@ -133,6 +133,7 @@ describe('managing nodes and edges through the API', () => {
         customFields: null,
       }),
     )
+    expect(patched.tags).toEqual(['alerts-muted'])
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual(['alerts-muted'])
     await run((s) => s.setAlertsMuted(admin, { componentId: created.id, muted: false }))
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual([])
