@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/wooboo/blastmesh/compare/v0.1.0...v0.2.0) (2027-01-01)
+
+
+### Features
+
+* put the map tools beside the map on wide screens ([1bd028b](https://github.com/wooboo/blastmesh/commit/1bd028b803ff2c9fe460ad5cb369727e1924cf37))
+
 ## 0.1.0 (2027-01-01)
 
 The first numbered version. Until now every installation was built from a commit, and it can move to these images with its database: migrations run on start.
