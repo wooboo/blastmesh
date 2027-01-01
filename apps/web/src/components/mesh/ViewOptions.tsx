@@ -66,9 +66,9 @@ function ViewMenu({
           aria-label={`${title}: ${label}`}
           className={buttonClass(changed)}
         >
-          <Icon className="h-3 w-3" />
-          <span className="hidden lg:inline">{label}</span>
-          <ChevronDown className="hidden h-3 w-3 opacity-60 lg:inline" />
+          <Icon className="h-3 w-3 shrink-0" />
+          <span className="hidden min-w-0 truncate side:inline">{label}</span>
+          <ChevronDown className="ml-auto hidden h-3 w-3 shrink-0 opacity-60 side:inline" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-72 overflow-y-auto">
@@ -178,7 +178,7 @@ export function ViewOptions({
         className={buttonClass(!hidesOthers)}
       >
         {hidesOthers ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-        <span className="hidden lg:inline">{hidesOthers ? 'Hide rest' : 'Dim rest'}</span>
+        <span className="hidden side:inline">{hidesOthers ? 'Hide rest' : 'Dim rest'}</span>
       </button>
     </>
   )

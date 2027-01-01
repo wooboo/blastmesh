@@ -3,6 +3,9 @@
 @import "@xyflow/react/dist/style.css";
 
 @custom-variant dark (&:is(.dark *));
+/* Tools beside the map instead of above it. Maps are mostly taller than wide, so this is for
+   every screen with width to spare. Keep in step with SIDE_LAYOUT in MeshCanvas.tsx. */
+@custom-variant side (@media (width >= 64rem) or ((width >= 48rem) and (orientation: landscape)));
 
 :root {
   --background: oklch(0.99 0 0);

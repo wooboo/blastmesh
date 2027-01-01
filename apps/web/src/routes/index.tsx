@@ -27,6 +27,7 @@ import {
   buildMeshIndex,
   buildNeighbourhood,
   FACET_KEYS,
+  FACET_LABELS,
   filterMesh,
   filterNeighbourhood,
   listFacetOptions,
@@ -65,11 +66,10 @@ export const Route = createFileRoute('/')({
 
 function MeshPending() {
   return (
-    <div className="flex flex-1 flex-col gap-3 p-4">
-      <div className="flex items-center gap-2">
-        <Skeleton className="h-9 w-56" />
-        <Skeleton className="h-9 w-40" />
-        <Skeleton className="h-9 w-52" />
+    <div className="flex flex-1 flex-col gap-3 p-4 side:flex-row">
+      <div className="flex items-center gap-2 side:w-50 side:flex-col side:items-stretch">
+        <Skeleton className="h-9 flex-1 side:flex-none" />
+        <Skeleton className="h-9 w-24 side:h-64 side:w-full" />
       </div>
       <Skeleton className="flex-1 rounded-xl" />
     </div>
@@ -142,17 +142,19 @@ function MeshPage() {
     }
   }, [index, focused, range, search.depTag, snapshot.tags])
 
-  // One tap away: what is in use from the longer lists, then problems and tags.
-  const quickFilters = [
-    ...activeFacets.filter((o) => o.key === 'host' || o.key === 'team'),
-    ...facets.flatMap((f) =>
-      f.key === 'health'
-        ? f.options.filter((o) => o.selected || o.value === 'down' || o.value === 'attention')
-        : f.key === 'nodeTag'
-          ? f.options
-          : [],
-    ),
-  ]
+  // One tap away: problems, tags and what is in use from the longer lists. Search opens the rest.
+  const shownFacets = facets
+    .map(({ key, options }) => ({
+      key,
+      options:
+        panelOpen || key === 'nodeTag'
+          ? options
+          : options.filter(
+              (o) =>
+                o.selected || (key === 'health' && (o.value === 'down' || o.value === 'attention')),
+            ),
+    }))
+    .filter((f) => f.options.length > 0)
 
   function toggleFacet(option: FacetOption) {
     const current = parseMultiFilter(search[option.key])
@@ -238,20 +240,16 @@ function MeshPage() {
   const impactedMonitoredCount = snapshot.propagation.impactedMonitoredIds.length
 
   return (
-    <div className="flex h-[calc(100dvh-6.5rem)] flex-col overflow-hidden md:h-[calc(100dvh-3.5rem-1px)] md:min-h-[480px]">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 border-b bg-card/60 px-3 py-2 md:flex-nowrap md:px-5">
-        <div
-          className={cn(
-            'flex min-w-0 flex-1 basis-40 items-center gap-2',
-            !panelOpen && 'md:w-56 md:flex-none',
-          )}
-        >
+    <div className="flex h-[calc(100dvh-6.5rem)] flex-col overflow-hidden md:h-[calc(100dvh-3.5rem-1px)] md:min-h-[480px] side:flex-row">
+      {/* Search and filters: above the map on a phone, beside it on a wide screen,
+          because most maps are taller than they are wide. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-card/60 px-3 py-2 side:w-56 side:flex-col side:flex-nowrap side:items-stretch side:gap-3 side:border-r side:border-b-0 side:py-3">
+        <div className="flex min-w-0 flex-1 basis-40 items-center gap-2 side:flex-none side:basis-auto side:gap-1">
           {panelOpen && (
             <Button
               variant="ghost"
               size="icon"
-              className="h-11 w-9 shrink-0 md:h-9"
+              className="h-11 w-9 shrink-0 md:h-9 side:w-7"
               aria-label="Close search"
               onClick={closePanel}
             >
@@ -260,7 +258,7 @@ function MeshPage() {
           )}
           <form
             role="search"
-            className="relative min-w-0 flex-1 md:max-w-xl"
+            className="relative min-w-0 flex-1"
             onSubmit={(e) => {
               e.preventDefault()
               const first = hits[0]
@@ -280,7 +278,7 @@ function MeshPage() {
                 setQuery(e.target.value)
               }}
               placeholder="Name, tag, host, IP..."
-              className="h-11 pr-9 pl-8 md:h-9"
+              className={cn('h-11 pr-2 pl-8 md:h-9', panelOpen && query !== '' && 'pr-9')}
               enterKeyHint="go"
               autoComplete="off"
               aria-label="Find a component"
@@ -301,50 +299,69 @@ function MeshPage() {
           </form>
         </div>
 
-        {!panelOpen && (
-          <div
-            role="group"
-            aria-label={focused ? 'Neighbourhood' : 'Filters'}
-            className="order-last flex min-w-0 basis-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] md:order-none md:flex-1 md:basis-0"
-          >
-            {neighbourhood ? (
-              <NeighbourhoodControls
-                range={range}
-                onRangeChange={setRange}
-                tagOptions={neighbourhood.tagOptions}
-                onToggleTag={toggleLinkTag}
-                onClearTags={() => updateSearch({ depTag: 'all' }, true)}
-                onShowMap={() => updateSearch({ focus: '' })}
-                graph={search.graph}
-                slugs={neighbourhood.shown.levels.flat().map((c) => c.item.component.slug)}
-              />
-            ) : (
-              <>
-                <FilterChip active={matchIds === null} onClick={resetFacets}>
-                  All
+        <div
+          role="group"
+          aria-label={neighbourhood && !panelOpen ? 'Neighbourhood' : 'Filters'}
+          className={cn(
+            'order-last flex min-w-0 basis-full items-center gap-1.5 overflow-x-auto [scrollbar-width:none] side:order-none side:-mx-3 side:min-h-0 side:flex-1 side:basis-0 side:flex-col side:items-stretch side:overflow-x-hidden side:overflow-y-auto side:px-3 side:[scrollbar-width:thin]',
+            // The phone lists the filters above the results instead.
+            panelOpen && 'hidden side:flex',
+          )}
+        >
+          {neighbourhood && !panelOpen ? (
+            <NeighbourhoodControls
+              range={range}
+              onRangeChange={setRange}
+              tagOptions={neighbourhood.tagOptions}
+              onToggleTag={toggleLinkTag}
+              onClearTags={() => updateSearch({ depTag: 'all' }, true)}
+              onShowMap={() => updateSearch({ focus: '' })}
+              graph={search.graph}
+              slugs={neighbourhood.shown.levels.flat().map((c) => c.item.component.slug)}
+            />
+          ) : (
+            <>
+              <FilterChip row active={matchIds === null} onClick={resetFacets}>
+                All
+              </FilterChip>
+              {search.q.trim() !== '' && (
+                <FilterChip
+                  row
+                  active
+                  label={`Remove search ${search.q}`}
+                  onClick={() => updateSearch({ q: '' }, true)}
+                >
+                  <span className="side:min-w-0 side:flex-1 side:truncate">“{search.q}”</span>
+                  <X className="h-3 w-3 shrink-0" />
                 </FilterChip>
-                {search.q.trim() !== '' && (
-                  <FilterChip
-                    active
-                    label={`Remove search ${search.q}`}
-                    onClick={() => updateSearch({ q: '' }, true)}
-                  >
-                    “{search.q}”
-                    <X className="h-3 w-3" />
-                  </FilterChip>
-                )}
-                {quickFilters.map((o) => (
-                  <FacetChip key={`${o.key}:${o.value}`} option={o} onToggle={toggleFacet} />
-                ))}
-              </>
-            )}
-          </div>
-        )}
+              )}
+              {shownFacets.map((f) => (
+                <div
+                  key={f.key}
+                  role="group"
+                  aria-label={FACET_LABELS[f.key]}
+                  className={cn(
+                    'flex shrink-0 gap-1.5 side:mt-1.5 side:flex-col side:gap-0.5',
+                    // In the phone's scrolling row, what is in use from the long lists stays in view.
+                    (f.key === 'health' || f.key === 'nodeTag') && 'order-1 side:order-none',
+                  )}
+                >
+                  <span aria-hidden className="mb-0.5 hidden text-xs text-muted-foreground side:block">
+                    {FACET_LABELS[f.key]}
+                  </span>
+                  {f.options.map((o) => (
+                    <FacetChip key={o.value} row option={o} onToggle={toggleFacet} />
+                  ))}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
 
         {/* Live impact summary pills */}
         <div
           className={cn(
-            'flex flex-wrap items-center gap-1.5 text-xs md:flex',
+            'flex flex-wrap items-center gap-1.5 text-xs side:flex side:border-t side:pt-3',
             panelOpen && 'hidden',
           )}
         >

@@ -13,7 +13,7 @@ import {
 } from '@/domain/mesh-navigation'
 import { formatMultiFilter } from '@/domain/schema'
 import { cn } from '@/lib/utils'
-import { ColorDot, FilterChip } from './FilterChip'
+import { ChipContent, ColorDot, FilterChip } from './FilterChip'
 import { cardKey, linkTags, linkTypes, NeighbourhoodLinks } from './NeighbourhoodLinks'
 import { ProblemBadges } from './ProblemBadges'
 
@@ -50,23 +50,23 @@ export function NeighbourhoodControls({
 }) {
   return (
     <>
-      <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={onShowMap}>
+      <Button variant="outline" size="sm" className="h-9 shrink-0 side:justify-start" onClick={onShowMap}>
         <MapIcon className="h-4 w-4" />
         Map
       </Button>
-      <Button variant="outline" size="sm" className="h-9 shrink-0" asChild>
+      <Button variant="outline" size="sm" className="h-9 shrink-0 side:justify-start" asChild>
         <Link to="/history" search={{ graph, node: formatMultiFilter(slugs) }}>
           <History className="h-4 w-4" />
           History
         </Link>
       </Button>
-      <span id="mesh-steps" className="sr-only text-xs whitespace-nowrap text-muted-foreground md:not-sr-only md:ml-4">
+      <span id="mesh-steps" className="sr-only text-xs whitespace-nowrap text-muted-foreground side:not-sr-only side:mt-2">
         Steps away
       </span>
       <ToggleGroup
         type="single"
         variant="outline"
-        className="shrink-0"
+        className="shrink-0 side:w-full"
         aria-labelledby="mesh-steps"
         value={range}
         onValueChange={(v) => {
@@ -78,22 +78,33 @@ export function NeighbourhoodControls({
           <ToggleGroupItem
             key={r.value}
             value={r.value}
-            className="min-w-10 text-xs data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
+            className="min-w-10 text-xs side:flex-1 data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
           >
             {r.label}
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
       {tagOptions.length > 0 && (
-        <div role="group" aria-label="Links" className="ml-1 flex shrink-0 gap-1.5 md:ml-4">
-          <FilterChip active={!tagOptions.some((o) => o.selected)} onClick={onClearTags}>
+        <div
+          role="group"
+          aria-label="Links"
+          className="ml-1 flex shrink-0 gap-1.5 side:mt-2 side:ml-0 side:flex-col side:gap-0.5"
+        >
+          <span aria-hidden className="mb-1 hidden text-xs text-muted-foreground side:block">
+            Links
+          </span>
+          <FilterChip row active={!tagOptions.some((o) => o.selected)} onClick={onClearTags}>
             All links
           </FilterChip>
           {tagOptions.map((o) => (
-            <FilterChip key={o.tag.id} active={o.selected} onClick={() => onToggleTag(o)}>
-              {o.tag.color && <ColorDot color={o.tag.color} />}
-              {o.tag.name}
-              <span className={o.selected ? 'opacity-70' : 'text-muted-foreground'}>{o.count}</span>
+            <FilterChip key={o.tag.id} row active={o.selected} onClick={() => onToggleTag(o)}>
+              <ChipContent
+                row
+                color={o.tag.color}
+                name={o.tag.name}
+                count={o.count}
+                active={o.selected}
+              />
             </FilterChip>
           ))}
         </div>
