@@ -1,0 +1,113 @@
+# Plan: PostgreSQL and several replicas
+
+Status: proposed, nothing of this is built yet.
+
+## Goal
+
+- PostgreSQL as an alternative to SQLite, chosen by configuration. SQLite stays the default and keeps every feature.
+- With PostgreSQL, several replicas of `web` can run at once, for example in Kubernetes. Losing one loses no alert.
+- Not a goal: moving the data of an installation from one database to the other. The JSON export moves the graph itself (components, tags, fields, dependencies, events, schedules), but not history, alert recipients, settings, subscriptions or positions.
+
+| `DATABASE_URL` | Database | Replicas of `web` |
+| --- | --- | --- |
+| not set | SQLite at `DATABASE_PATH` | 1 |
+| `postgres://…` | PostgreSQL | 1 or more |
+
+## Data access: stay with Drizzle, one set of queries
+
+Queries are written once. Only the tables, the migrations and a small `Store` differ per database:
+
+```ts
+interface Store {
+  db: Db                                             // the Drizzle query builder
+  t: Tables                                          // sqliteTable or pgTable definitions
+  transaction: <A>(f: (tx: Db) => Promise<A>) => Promise<A>
+  dialect: { usedBytes; isUniqueViolation; lockRow } // what SQL cannot express the same way
+}
+```
+
+A prototype with Drizzle 0.45.4 ran the same code on better-sqlite3 and PostgreSQL (PGlite) with equal results: booleans, JSON, upserts, `returning`, rollback, aggregates, and 50 concurrent transactions. A type check proves that both table definitions give the same row types. The query code is typed against the PostgreSQL tables, and one cast in the SQLite `Store` covers the rest.
+
+Rejected:
+
+- **Two repositories**: about 2,800 lines of queries twice, and they would drift apart.
+- **Kysely or Effect SQL**: they suit two dialects, but every query, the schema and the migrations would have to be rewritten.
+- **Drizzle 1.0**: still a release candidate with another migration format. Upgrade later, apart from this work.
+
+### What changes in the queries
+
+- Everything becomes asynchronous: `await query` instead of `.all()`, `.get()` and `.run()`.
+- Drizzle's own transaction on better-sqlite3 rejects asynchronous functions. The SQLite `Store` runs `BEGIN IMMEDIATE` itself and lets one writer in at a time. Reads outside a transaction use a second connection, so that they never see unfinished work.
+- **Read, change, write must become one step.** Today the service reads a component, computes, and saves the whole map of fields. That is safe only because SQLite calls never let another request in between. The repository gets `changeComponent(id, change)`, which locks the row, reads, applies and saves in one transaction. Without it two check-ins at the same moment lose one result, on SQLite too.
+- `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, `CAST(x AS INTEGER)` gets a `floor` (PostgreSQL rounds), counts and sums are cast to numbers, and `changes` becomes `returning`.
+- PostgreSQL columns: `double precision` for `real`, `bigint` for Unix seconds, `boolean`, `jsonb` for the columns already in JSON mode. Times stay ISO text, with collation `C` so that they sort by character.
+- Migrations live in `drizzle/sqlite` and `drizzle/pg`. PostgreSQL starts with one migration of the current schema. CI fails when one schema changes without the other.
+
+## Several replicas
+
+Every replica runs the same code; there is no fixed leader.
+
+### Alerts without duplicates
+
+Two places can duplicate a message today: each replica would evaluate the alerts, and each would send what is waiting.
+
+**1. One evaluation per round.** A row in `background_jobs` holds the number of the round. A replica starts a round with one conditional `UPDATE`, which only one can win. It saves the new states and the messages in one transaction, which succeeds only if the round still has its number:
+
+```sql
+UPDATE background_jobs SET run = run + 1, started_at = now(), finished = false
+ WHERE name = 'alerts' AND (finished AND <interval passed> OR <started over 60 s ago>) RETURNING run;
+-- evaluate, then in one transaction:
+UPDATE background_jobs SET finished = true WHERE name = 'alerts' AND run = :mine;  -- 0 rows: discard everything
+```
+
+A replica that dies is replaced in the next round after 60 s. One that was only slow finds another number and discards its result. The time always comes from the database, so clocks of the nodes do not matter.
+
+**2. One sender per message.** The outbox exists already (`alert_deliveries`). A sender claims a message for 2 minutes (one attempt takes at most 15 s per network step) with `FOR UPDATE SKIP LOCKED`, sends it, and marks it as sent. Messages for one recipient and channel go out in order: nothing is claimed while an older one is claimed.
+
+**3. What remains.** If a replica dies after the service accepted a message and before it is marked, nobody can know whether it went out. BlastMesh sends it again, because a repeated alert is better than a lost one. The repetition is made harmless where the channel allows it:
+
+| Channel | Repeated message |
+| --- | --- |
+| ntfy | The same `sequence_id`, so the app replaces the notification |
+| Email | The same `Message-ID`, which many mail systems recognize |
+| Telegram | Shown twice: its API has no key against repetition |
+
+Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved results and 1 discarded late one, 19 distinct messages, none unsent. Two processes were killed right after sending, and exactly those two messages went out twice.
+
+### Everything else kept in memory
+
+| Today | With several replicas |
+| --- | --- |
+| Live updates reach only browsers of the same process | `NOTIFY` in the transaction of the change, `LISTEN` on one connection per replica. After a reconnect, browsers reload. |
+| Checks wait in memory for up to a minute | Each replica writes its own, every 5 s on PostgreSQL. Averages wait until a period has been over for 2 minutes, so late checks count. |
+| Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts |
+| The last checks are written on exit, synchronously | On `SIGTERM`, before the connections close |
+| One-time codes for Telegram | A table, since any replica can be asked |
+| `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it |
+| State of the alert engine in `/healthz` | From `background_jobs`, so each replica knows about the last round of any |
+| Migrations and sample data on start | Under an advisory lock, so replicas starting together wait |
+
+### Kubernetes
+
+- `/livez` answers while the process works. `/healthz` also needs the database and is for readiness, so a database outage does not restart every pod.
+- Rolling updates run the old and the new version together for a moment. Migrations for PostgreSQL may therefore only add things; what the previous version still uses goes one release later.
+- The probe keeps one replica. Kubernetes restarts it, and BlastMesh already warns when its results stop coming.
+- The repository gets plain manifests (Deployment with two replicas, Service, disruption budget, probe) in `deploy/kubernetes`. PostgreSQL itself is the user's. A Helm chart can follow when someone needs it.
+- `LISTEN` needs a direct connection or a pooler in session mode. This goes into the README.
+
+## Steps
+
+Each is a pull request that leaves `main` releasable.
+
+1. **Asynchronous data access, still SQLite only.** `Store`, `changeComponent`, the job rounds and the claims. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
+2. **PostgreSQL with one replica.** Tables, migration, `DATABASE_URL`. All tests run on both databases (PGlite locally, a real server in CI). The smoke test of the image runs on both.
+3. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
+4. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
+
+## Done when
+
+- The same tests pass on SQLite and PostgreSQL.
+- A test in CI starts two replicas, a PostgreSQL server and a fake ntfy. It takes components down, kills the replica that evaluates, and expects every alert once. A second case kills a sender between sending and marking, and expects the same `sequence_id` twice.
+- A hundred simultaneous check-ins through two replicas lose no result.
+- A change made through one replica appears in a browser connected to the other.
+- On SQLite the image, the configuration and the amount written to disk stay as they are.
