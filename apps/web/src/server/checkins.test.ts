@@ -1,9 +1,9 @@
 import { Effect, Exit, Layer } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createDatabase } from '@/db/client'
+import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { canReportCheckin, resolveSessionFromHeaders } from './auth'
-import { BlastMeshRepo, makeSqliteRepo } from './repo'
+import { BlastMeshRepo, makeRepo } from './repo'
 import { BlastMeshService, BlastMeshServiceLive, type BlastMeshServiceShape } from './service'
 
 const admin: SessionUser = {
@@ -16,10 +16,16 @@ const admin: SessionUser = {
 }
 const viewer: SessionUser = { ...admin, sub: 'viewer', role: 'user' }
 
-function setup() {
-  const { db } = createDatabase(':memory:', { runSeed: false })
+const opened: Array<TestStore> = []
+afterEach(() => {
+  while (opened.length > 0) opened.pop()!.cleanup()
+})
+
+async function setup() {
+  const testStore = await createTestStore({ runSeed: false })
+  opened.push(testStore)
   const layer = BlastMeshServiceLive.pipe(
-    Layer.provide(Layer.succeed(BlastMeshRepo, makeSqliteRepo(db))),
+    Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))),
   )
   const call = <A, E>(fn: (svc: BlastMeshServiceShape) => Effect.Effect<A, E>) =>
     Effect.gen(function* () {
@@ -46,7 +52,7 @@ const JOB = node('nightly', { 'checkin.max_age_minutes': 60 })
 
 describe('check-ins', () => {
   it('records the result, the status tag and history', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     await run((s) => s.recordCheckin({ slug: 'nightly', status: 'ok', durationSeconds: 5 }))
     let job = await run((s) => s.getNodeForApi('nightly'))
@@ -63,7 +69,7 @@ describe('check-ins', () => {
   })
 
   it('marks a missing check-in as down once, and a new one brings it back', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     const later = Date.now() + 61 * 60_000
     expect(await run((s) => s.markOverdueCheckins(Date.now()))).toEqual([])
@@ -77,7 +83,7 @@ describe('check-ins', () => {
   })
 
   it('keeps check-ins and probe results on their own nodes', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     await run((s) => s.createNodeForApi(admin, node('web')))
     expect(await fails((s) => s.recordCheckin({ slug: 'web', status: 'ok' }))).toBe(true)
@@ -102,7 +108,7 @@ describe('jobs of a component', () => {
   })
 
   it('records results next to the probe status of the component', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     await run((s) => s.createNodeForApi(admin, cloud))
     const probe = () =>
       run((s) =>
@@ -136,7 +142,7 @@ describe('jobs of a component', () => {
   })
 
   it('gives every failing job its own tag, with its own alert level', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) =>
       s.createNodeForApi(admin, {
         ...cloud,
@@ -175,7 +181,7 @@ describe('jobs of a component', () => {
   })
 
   it('counts a new job from when it was first seen, not from the age of the node', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, cloud))
     const start = Date.now() + 30 * 24 * 3_600_000
     expect(await run((s) => s.markOverdueCheckins(start))).toEqual([])
@@ -193,7 +199,7 @@ describe('jobs of a component', () => {
 
 describe('managing nodes and edges through the API', () => {
   it('lets admins create and delete them, and nobody else', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     const edge = {
       source: 'nas',
       target: 'nightly',
@@ -218,7 +224,7 @@ describe('managing nodes and edges through the API', () => {
   })
 
   it('mutes alerts by tag, creating the tag when needed', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     const created = await run((s) => s.createNodeForApi(admin, node('web')))
     const patched = await run((s) => 
       s.patchNodeMeta(admin, {

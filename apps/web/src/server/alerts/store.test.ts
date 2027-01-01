@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { createDatabase } from '@/db/client'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createTestStore, type TestStore } from '@/db/test-store'
 import {
   commitEvaluation,
   failDeliveriesOfOtherChannels,
@@ -17,11 +17,18 @@ import {
 const T0 = Date.parse('2030-01-01T00:00:00.000Z')
 const DAY = 24 * 3_600_000
 
-function setup() {
-  const { db } = createDatabase(':memory:', { runSeed: false })
+const opened: Array<TestStore> = []
+afterEach(() => {
+  while (opened.length > 0) opened.pop()!.cleanup()
+})
+
+async function setup() {
+  const testStore = await createTestStore({ runSeed: false })
+  opened.push(testStore)
+  const { store } = testStore
   const send = (recipientId: string) =>
     commitEvaluation(
-      db,
+      store,
       {
         states: [],
         incidents: [{ id: 'inc-1', startedAt: new Date(T0).toISOString(), told: [] }],
@@ -35,53 +42,53 @@ function setup() {
       },
       T0,
     )
-  return { db, send }
+  return { store, send }
 }
 
 describe('alert outbox', () => {
-  it('tracks each recipient and channel on its own', () => {
-    const { db, send } = setup()
-    send('anna')
-    send('ben')
-    const ntfy = listDueDeliveries(db, 'ntfy', T0)
+  it('tracks each recipient and channel on its own', async () => {
+    const { store, send } = await setup()
+    await send('anna')
+    await send('ben')
+    const ntfy = await listDueDeliveries(store, 'ntfy', T0)
     expect(ntfy.map((d) => d.recipientId).sort()).toEqual(['anna', 'ben'])
-    markDelivered(db, ntfy[0]!.id, 1, T0)
-    markFailedAttempt(db, ntfy[1]!, 1, 'ntfy: HTTP 500', T0)
+    await markDelivered(store, ntfy[0]!.id, 1, T0)
+    await markFailedAttempt(store, ntfy[1]!, 1, 'ntfy: HTTP 500', T0)
 
-    expect(listDueDeliveries(db, 'ntfy', T0)).toEqual([])
-    expect(listDueDeliveries(db, 'email', T0)).toHaveLength(2)
-    expect(listDueDeliveries(db, 'ntfy', T0 + retryDelayMs(1)).map((d) => d.id)).toEqual([
-      ntfy[1]!.id,
-    ])
-    expect(listIncidents(db)).toHaveLength(1)
+    expect(await listDueDeliveries(store, 'ntfy', T0)).toEqual([])
+    expect(await listDueDeliveries(store, 'email', T0)).toHaveLength(2)
+    expect((await listDueDeliveries(store, 'ntfy', T0 + retryDelayMs(1))).map((d) => d.id)).toEqual(
+      [ntfy[1]!.id],
+    )
+    expect(await listIncidents(store)).toHaveLength(1)
   })
 
-  it('backs off, then gives up after three days', () => {
-    const { db, send } = setup()
+  it('backs off, then gives up after three days', async () => {
+    const { store, send } = await setup()
     expect([1, 2, 3, 20].map(retryDelayMs)).toEqual([30_000, 60_000, 120_000, 3_600_000])
-    send('anna')
-    const [d] = listDueDeliveries(db, 'ntfy', T0)
-    markFailedAttempt(db, d!, 90, 'ntfy: timed out', T0 + 4 * DAY)
-    expect(listDueDeliveries(db, 'ntfy', T0 + 30 * DAY)).toEqual([])
-    const [n] = listNotifications(db)
+    await send('anna')
+    const [d] = await listDueDeliveries(store, 'ntfy', T0)
+    await markFailedAttempt(store, d!, 90, 'ntfy: timed out', T0 + 4 * DAY)
+    expect(await listDueDeliveries(store, 'ntfy', T0 + 30 * DAY)).toEqual([])
+    const [n] = await listNotifications(store)
     expect(n!.deliveries.map((x) => [x.channel, x.status])).toEqual([
       ['email', 'pending'],
       ['ntfy', 'failed'],
     ])
   })
 
-  it('closes deliveries of a channel that was switched off, and prunes old messages', () => {
-    const { db, send } = setup()
-    send('anna')
-    failDeliveriesOfOtherChannels(db, ['ntfy'])
-    expect(listDueDeliveries(db, 'email', T0)).toEqual([])
-    expect(listDueDeliveries(db, 'ntfy', T0)).toHaveLength(1)
-    pruneNotifications(db, T0 + 91 * DAY)
-    expect(listNotifications(db)).toEqual([])
+  it('closes deliveries of a channel that was switched off, and prunes old messages', async () => {
+    const { store, send } = await setup()
+    await send('anna')
+    await failDeliveriesOfOtherChannels(store, ['ntfy'])
+    expect(await listDueDeliveries(store, 'email', T0)).toEqual([])
+    expect(await listDueDeliveries(store, 'ntfy', T0)).toHaveLength(1)
+    await pruneNotifications(store, T0 + 91 * DAY)
+    expect(await listNotifications(store)).toEqual([])
   })
 
-  it('stores recipients and refuses to edit a missing one', () => {
-    const { db } = setup()
+  it('stores recipients and refuses to edit a missing one', async () => {
+    const { store } = await setup()
     const input = {
       name: 'Anna',
       groups: ['team-a'],
@@ -90,9 +97,13 @@ describe('alert outbox', () => {
       email: null,
       telegramChatId: null,
     }
-    const id = saveRecipientRow(db, { id: null, ...input }, T0)
-    saveRecipientRow(db, { id, ...input, enabled: false }, T0)
-    expect(listRecipientRows(db)).toMatchObject([{ id, groups: ['team-a'], enabled: false }])
-    expect(() => saveRecipientRow(db, { id: 'nope', ...input }, T0)).toThrow('no longer exists')
+    const id = await saveRecipientRow(store, { id: null, ...input }, T0)
+    await saveRecipientRow(store, { id, ...input, enabled: false }, T0)
+    expect(await listRecipientRows(store)).toMatchObject([
+      { id, groups: ['team-a'], enabled: false },
+    ])
+    await expect(saveRecipientRow(store, { id: 'nope', ...input }, T0)).rejects.toThrow(
+      'no longer exists',
+    )
   })
 })
