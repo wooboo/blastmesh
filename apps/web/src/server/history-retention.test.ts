@@ -328,16 +328,24 @@ describe('history of checks', () => {
 it('keeps changes by age and remembers since when it knows', async () => {
   const repo = makeRepo(store)
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect)
-  const record = (key: string, tagsAdded: ReadonlyArray<string> = []) =>
+  let value = 0
+  const record = (key: string, newTags: ReadonlyArray<string> = []) =>
     run(
-      repo.recordComponentHistory({
-        componentId: id,
-        kind: 'probe',
-        actor: 'probe',
-        tagsAdded,
-        tagsRemoved: [],
-        fieldChanges: [{ key, before: 1, after: 2 }],
-      }),
+      repo.changeComponent({ id }, ({ component }) => ({
+        newTags: newTags.map((slug) => ({
+          scope: 'node' as const,
+          slug,
+          name: slug,
+          description: '',
+          color: null,
+          lineWidth: null,
+          lineStyle: null,
+          animationType: null,
+          computedRule: null,
+        })),
+        customFields: { ...component.customFields, [key]: ++value },
+        history: { actor: 'probe', probe: true },
+      })),
     )
   await record(KEY)
   await record('probe.result.checked_at')

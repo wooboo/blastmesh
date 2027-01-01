@@ -38,7 +38,6 @@ import {
   parseAndValidateGraphJson,
 } from '@/domain/graph-json'
 import {
-  diffCustomFields,
   isLatencyKey,
   limitChanges,
 } from '@/domain/history'
@@ -1057,30 +1056,18 @@ export const BlastMeshServiceLive = Layer.effect(
             'node',
             targetGraphId,
           )
-          const created = yield* repo.createComponent({
-            ...input,
-            graphId: targetGraphId,
-            slug,
-            name: input.name.trim(),
-            team: input.team.trim(),
-            description: input.description.trim(),
-            tagIds: validTagIds,
-          })
-          const allTags = yield* repo.listTags(targetGraphId)
-          const tagSlugById = new Map(allTags.map((t) => [t.id, t.slug]))
-          const addedSlugs = created.tagIds
-            .map((id) => tagSlugById.get(id))
-            .filter((s): s is string => Boolean(s))
-            .sort()
-          const initialFields = diffCustomFields({}, created.customFields)
-          yield* repo.recordComponentHistory({
-            componentId: created.id,
-            kind: 'created',
-            actor: user?.name ?? 'system',
-            tagsAdded: addedSlugs,
-            tagsRemoved: [],
-            fieldChanges: initialFields,
-          })
+          const created = yield* repo.createComponent(
+            {
+              ...input,
+              graphId: targetGraphId,
+              slug,
+              name: input.name.trim(),
+              team: input.team.trim(),
+              description: input.description.trim(),
+              tagIds: validTagIds,
+            },
+            user?.name ?? 'system',
+          )
           publishMeshEvent({
             type: 'mesh.updated',
             reason: `component:created:${created.slug}`,
@@ -2115,7 +2102,10 @@ export const BlastMeshServiceLive = Layer.effect(
                 }
               }
               // The tag of a job, or the tags in use, may have changed since its last report.
-              if (due.length > 0 || !hasJobTags(component, tags)) {
+              if (
+                listJobs(component).length > 0 &&
+                (due.length > 0 || !hasJobTags(component, tags))
+              ) {
                 const synced = yield* ignoreMissing(
                   repo.changeComponent(
                     { id: component.id },
@@ -2203,19 +2193,13 @@ export const BlastMeshServiceLive = Layer.effect(
           yield* requireAdmin(user)
           const { graph } = yield* resolveGraph(graphSlug)
           const normalized = slug.trim().toLowerCase()
-          const component = (yield* repo.listComponents(graph.id)).find(
-            (c) => c.slug === normalized,
-          )
-          if (!component) {
-            return yield* new NotFoundError({ entity: 'Component', id: normalized })
-          }
-          yield* repo.deleteComponent(component.id)
+          yield* repo.deleteComponent(graph.id, normalized)
           publishMeshEvent({
             type: 'mesh.updated',
-            reason: `component:deleted:${component.slug}`,
-            componentSlugs: [component.slug],
+            reason: `component:deleted:${normalized}`,
+            componentSlugs: [normalized],
           })
-          return { deleted: component.slug }
+          return { deleted: normalized }
         }),
 
       createEdgeForApi: (user, input) =>
@@ -2297,13 +2281,12 @@ export const BlastMeshServiceLive = Layer.effect(
       getMeshHistory: (input) =>
         Effect.gen(function* () {
           const { graph } = yield* resolveGraph(input.graph)
-          const { components, tags } = yield* repo.getGraphState(graph.id)
-          const componentIds = components.map((c) => c.id)
           // All entries up to now: the past is worked out backwards from the current state.
-          const { entries, recordedFrom } = yield* repo.listHistoryOfComponents(
-            componentIds,
+          const { components, tags, entries, recordedFrom } = yield* repo.getGraphHistory(
+            graph.id,
             input.startMs === null ? null : new Date(input.startMs).toISOString(),
           )
+          const componentIds = components.map((c) => c.id)
           const period = resolvePeriod(input, [...recordedFrom.values()])
           const keys = input.fields.filter(isLatencyKey)
           const series =

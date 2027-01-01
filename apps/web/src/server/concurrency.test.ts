@@ -4,6 +4,7 @@ import type { Store } from '@/db/client'
 import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { flushChecks, listChecks, recordCheck } from './measurements'
+import { subscribeMeshEvents } from './realtime'
 import { BlastMeshRepo, makeRepo } from './repo'
 import {
   BlastMeshService,
@@ -19,6 +20,9 @@ const admin: SessionUser = {
   groups: ['blastmesh-admins'],
   authMode: 'oidc',
 }
+
+const NODE = { name: 'Node', team: 'Core', description: '', tier: 1, tags: [], customFields: {} } as const
+const PATCH = { tags: null, addTags: null, removeTags: null } as const
 
 const opened: Array<TestStore> = []
 afterEach(async () => {
@@ -498,6 +502,49 @@ describe('atomic component and edge updates under concurrency', () => {
     expect(successes).toHaveLength(1)
     expect(conflicts).toHaveLength(2)
     expect(await run((s) => s.listEdgesForApi())).toHaveLength(1)
+  })
+
+  it('deletes a node once and tells the competing request that it is missing', async () => {
+    const { run, runExit } = await setup()
+    await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    const reasons: Array<string> = []
+    const unsubscribe = subscribeMeshEvents((e) => reasons.push(e.reason))
+    const exits = await Promise.all([
+      runExit((s) => s.deleteNode(admin, 'web')),
+      runExit((s) => s.deleteNode(admin, 'web')),
+    ])
+    unsubscribe()
+    expect(exits.filter(Exit.isSuccess)).toHaveLength(1)
+    const failed = exits.find(Exit.isFailure)!
+    expect(Cause.findErrorOption(failed.cause)).toMatchObject({ value: { _tag: 'NotFoundError' } })
+    expect(reasons).toEqual(['component:deleted:web'])
+  })
+
+  it('reads the history of a mesh and its current state from the same moment', async () => {
+    const { run } = await setup()
+    await run((s) =>
+      s.createNodeForApi(admin, { ...NODE, slug: 'web', customFields: { region: 'a' } }),
+    )
+    const [history] = await Promise.all([
+      run((s) =>
+        s.getMeshHistory({ graph: 'default', startMs: null, endMs: null, tags: [], fields: ['region'] }),
+      ),
+      run((s) => s.patchNodeMeta(admin, { ...PATCH, slug: 'web', customFields: { region: 'b' } })),
+    ])
+    const [web] = history.components
+    const sawPatch = web!.entries.some((e) => e.kind === 'fields')
+    expect(web!.fields['region']).toBe(sawPatch ? 'b' : 'a')
+  })
+
+  it('shows a new node together with the entry of its creation', async () => {
+    const { run, store } = await setup()
+    const creating = run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    for (let i = 0; i < 1_000; i++) {
+      if ((await store.db.select().from(store.t.components)).length > 0) break
+    }
+    const entries = await store.db.select().from(store.t.componentHistory)
+    expect(entries.map((e) => [e.kind, e.actor])).toEqual([['created', 'Admin']])
+    await creating
   })
 
   it('keeps at least one graph when two simultaneous deleteGraph calls target both remaining graphs', async () => {

@@ -164,6 +164,12 @@ export interface ChangeDependencyFn {
   ): Effect.Effect<DependencyChangeResult<E> | null, DomainError>
 }
 
+/** Entries of several components, oldest first, and since when each was recorded. */
+export interface HistoryOfComponents {
+  readonly entries: ReadonlyArray<ComponentHistoryEntry>
+  readonly recordedFrom: ReadonlyMap<string, string>
+}
+
 export interface BlastMeshRepoShape {
   readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
   readonly createGraph: (
@@ -212,10 +218,15 @@ export interface BlastMeshRepoShape {
   readonly getComponentById: (
     id: string,
   ) => Effect.Effect<ComponentItem, NotFoundError | DbError>
+  /** Also records that and by whom it was created. */
   readonly createComponent: (
     input: CreateComponentInput,
+    actor: string,
   ) => Effect.Effect<ComponentItem, ConflictError | DbError>
-  readonly deleteComponent: (id: string) => Effect.Effect<void, DbError>
+  readonly deleteComponent: (
+    graphId: string,
+    slug: string,
+  ) => Effect.Effect<void, NotFoundError | DbError>
   readonly saveComponentPositions: (params: {
     readonly graphId: string
     readonly positions: ReadonlyArray<ComponentPositionEntry>
@@ -280,30 +291,25 @@ export interface BlastMeshRepoShape {
     actorName: string,
     graphId?: string,
   ) => Effect.Effect<ImportGraphSummary, DbError>
-  /** Records what changed. Measurements do not count; `recordCheck` keeps those. */
-  readonly recordComponentHistory: (params: {
-    readonly componentId: string
-    readonly kind: ComponentHistoryKind
-    readonly actor: string
-    readonly tagsAdded: ReadonlyArray<string>
-    readonly tagsRemoved: ReadonlyArray<string>
-    readonly fieldChanges: ReadonlyArray<FieldChange>
-  }) => Effect.Effect<void, DbError>
   readonly listComponentHistory: (
     componentId: string,
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DbError>
-  /** Entries of several components, oldest first, and since when each was recorded. */
-  readonly listHistoryOfComponents: (
-    componentIds: ReadonlyArray<string>,
+  /** The components of a graph with their history, all from the same moment. */
+  readonly getGraphHistory: (
+    graphId: string,
     sinceIso: string | null,
   ) => Effect.Effect<
-    {
-      readonly entries: ReadonlyArray<ComponentHistoryEntry>
-      readonly recordedFrom: ReadonlyMap<string, string>
+    HistoryOfComponents & {
+      readonly components: ReadonlyArray<ComponentItem>
+      readonly tags: ReadonlyArray<TagItem>
     },
     DbError
   >
+  readonly listHistoryOfComponents: (
+    componentIds: ReadonlyArray<string>,
+    sinceIso: string | null,
+  ) => Effect.Effect<HistoryOfComponents, DbError>
   /** Keeps a check with its status, whether or not anything changed. */
   readonly recordCheck: (
     check: Parameters<typeof recordCheck>[1],
@@ -562,6 +568,12 @@ async function ensureTagTx(
   input: CreateTagInput,
 ): Promise<TagItem> {
   const graphId = input.graphId ?? schema.DEFAULT_GRAPH_ID
+  const [created] = await tx
+    .insert(t.tags)
+    .values(buildTagRow({ ...input, graphId }, new Date().toISOString()))
+    .onConflictDoNothing()
+    .returning()
+  if (created) return mapTagRow(created)
   const [existing] = await tx
     .select()
     .from(t.tags)
@@ -572,21 +584,77 @@ async function ensureTagTx(
         eq(t.tags.slug, input.slug),
       ),
     )
-  if (existing) return mapTagRow(existing)
+  return mapTagRow(existing!)
+}
 
-  const row = buildTagRow({ ...input, graphId }, new Date().toISOString())
-  await tx.insert(t.tags).values(row).onConflictDoNothing()
-  const [saved] = await tx
+/** Records what changed. Measurements do not count; `recordCheck` keeps those. */
+async function recordHistoryTx(
+  tx: TxDb,
+  t: Tables,
+  change: {
+    readonly componentId: string
+    /** Without one: `tags` if tags changed, else `fields`. */
+    readonly kind?: ComponentHistoryKind
+    readonly actor: string
+    readonly tags: ReadonlyArray<TagItem>
+    readonly before: Pick<ComponentItem, 'tagIds' | 'customFields'>
+    readonly after: Pick<ComponentItem, 'tagIds' | 'customFields'>
+  },
+): Promise<void> {
+  const slugById = new Map(change.tags.map((tag) => [tag.id, tag.slug]))
+  const slugsOf = (ids: ReadonlyArray<string>) =>
+    ids.map((id) => slugById.get(id)).filter((s): s is string => Boolean(s))
+  const { added, removed } = diffTagSlugs(
+    slugsOf(change.before.tagIds),
+    slugsOf(change.after.tagIds),
+  )
+  const fieldChanges = withoutMeasurements(
+    diffCustomFields(change.before.customFields, change.after.customFields),
+  )
+  const tagChanges = added.length + removed.length
+  if (tagChanges + fieldChanges.length === 0 && change.kind !== 'created') return
+  await tx.insert(t.componentHistory).values({
+    id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+    componentId: change.componentId,
+    kind: change.kind ?? (tagChanges > 0 ? 'tags' : 'fields'),
+    actor: change.actor,
+    tagsAddedJson: JSON.stringify(added),
+    tagsRemovedJson: JSON.stringify(removed),
+    fieldChangesJson: JSON.stringify(fieldChanges),
+    createdAt: new Date().toISOString(),
+  })
+}
+
+async function readHistory(
+  db: ReadDb,
+  t: Tables,
+  componentIds: ReadonlyArray<string>,
+  sinceIso: string | null,
+): Promise<HistoryOfComponents> {
+  if (componentIds.length === 0) return { entries: [], recordedFrom: new Map() }
+  const ids = [...componentIds]
+  const rows = await db
+    .select({
+      id: t.components.id,
+      historyFrom: t.components.historyFrom,
+      createdAt: t.components.createdAt,
+    })
+    .from(t.components)
+    .where(inArray(t.components.id, ids))
+  const ofComponents = inArray(t.componentHistory.componentId, ids)
+  const entries = await db
     .select()
-    .from(t.tags)
+    .from(t.componentHistory)
     .where(
-      and(
-        eq(t.tags.graphId, graphId),
-        eq(t.tags.scope, input.scope),
-        eq(t.tags.slug, input.slug),
-      ),
+      sinceIso === null
+        ? ofComponents
+        : and(ofComponents, gte(t.componentHistory.createdAt, sinceIso)),
     )
-  return mapTagRow(saved!)
+    .orderBy(asc(t.componentHistory.createdAt))
+  return {
+    entries: entries.map(mapHistoryRow),
+    recordedFrom: new Map(rows.map((r) => [r.id, r.historyFrom ?? r.createdAt])),
+  }
 }
 
 /** Tag ids by the component or dependency they belong to. */
@@ -819,47 +887,21 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             nextCustomFields = edit.customFields
           }
 
-          if (edit.history) {
-            const tagSlugById = new Map(allTags.map((tag) => [tag.id, tag.slug]))
-            const beforeSlugs = component.tagIds
-              .map((id) => tagSlugById.get(id))
-              .filter((s): s is string => Boolean(s))
-            const afterSlugs = nextTagIds
-              .map((id) => tagSlugById.get(id))
-              .filter((s): s is string => Boolean(s))
-            const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
-            const fieldChanges = withoutMeasurements(
-              diffCustomFields(component.customFields, nextCustomFields),
-            )
-            const kind: ComponentHistoryKind = edit.history.probe
-              ? 'probe'
-              : tagDiff.added.length > 0 || tagDiff.removed.length > 0
-                ? 'tags'
-                : 'fields'
-            if (
-              tagDiff.added.length +
-                tagDiff.removed.length +
-                fieldChanges.length >
-              0
-            ) {
-              await tx.insert(t.componentHistory).values({
-                id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-                componentId: component.id,
-                kind,
-                actor: edit.history.actor,
-                tagsAddedJson: JSON.stringify(tagDiff.added),
-                tagsRemovedJson: JSON.stringify(tagDiff.removed),
-                fieldChangesJson: JSON.stringify(fieldChanges),
-                createdAt: new Date().toISOString(),
-              })
-            }
-          }
-
           const updatedComponent: ComponentItem = {
             ...component,
             tagIds: nextTagIds,
             customFields: nextCustomFields,
             updatedAt: nextUpdatedAt,
+          }
+          if (edit.history) {
+            await recordHistoryTx(tx, t, {
+              componentId: component.id,
+              ...(edit.history.probe ? { kind: 'probe' as const } : {}),
+              actor: edit.history.actor,
+              tags: allTags,
+              before: component,
+              after: updatedComponent,
+            })
           }
           const base: ComponentChangeResult = {
             component: updatedComponent,
@@ -1293,7 +1335,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         ),
       ),
 
-    createComponent: (input) =>
+    createComponent: (input, actor) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
@@ -1326,7 +1368,16 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 })),
               )
             }
-            return mapComponentRow(row, uniqueTags)
+            const created = mapComponentRow(row, uniqueTags)
+            await recordHistoryTx(tx, t, {
+              componentId: id,
+              kind: 'created',
+              actor,
+              tags: await readTags(tx, t, row.graphId),
+              before: { tagIds: [], customFields: {} },
+              after: created,
+            })
+            return created
           }),
         catch: (cause) =>
           dialect.isUniqueViolation(cause)
@@ -1336,16 +1387,26 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             : new DbError({ message: 'Failed to create component', cause }),
       }),
 
-    deleteComponent: (id) =>
+    deleteComponent: (graphId, slug) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
             // Edges, tags, events, history and schedules go with it (ON DELETE CASCADE).
-            await tx.delete(t.components).where(eq(t.components.id, id))
+            const deleted = await tx
+              .delete(t.components)
+              .where(and(eq(t.components.graphId, graphId), eq(t.components.slug, slug)))
+              .returning({ id: t.components.id })
+            return deleted.length > 0
           }),
         catch: (cause) =>
           new DbError({ message: 'Failed to delete component', cause }),
-      }),
+      }).pipe(
+        Effect.flatMap((deleted) =>
+          deleted
+            ? Effect.void
+            : Effect.fail(new NotFoundError({ entity: 'Component', id: slug })),
+        ),
+      ),
 
     saveComponentPositions: (params) =>
       Effect.tryPromise({
@@ -2077,30 +2138,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           new DbError({ message: 'Failed to import graph JSON', cause }),
       }),
 
-    recordComponentHistory: (params) =>
-      Effect.tryPromise({
-        try: async () => {
-          const fieldChanges = withoutMeasurements(params.fieldChanges)
-          const isEmpty =
-            params.tagsAdded.length + params.tagsRemoved.length + fieldChanges.length === 0
-          if (isEmpty && params.kind !== 'created') return
-          await store.transaction(async (tx) => {
-            await tx.insert(t.componentHistory).values({
-              id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-              componentId: params.componentId,
-              kind: params.kind,
-              actor: params.actor,
-              tagsAddedJson: JSON.stringify(params.tagsAdded),
-              tagsRemovedJson: JSON.stringify(params.tagsRemoved),
-              fieldChangesJson: JSON.stringify(fieldChanges),
-              createdAt: new Date().toISOString(),
-            })
-          })
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to record component history', cause }),
-      }),
-
     listComponentHistory: (componentId, limit = 100) =>
       Effect.tryPromise({
         try: async () => {
@@ -2118,41 +2155,21 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           new DbError({ message: 'Failed to list component history', cause }),
       }),
 
+    getGraphHistory: (graphId, sinceIso) =>
+      Effect.tryPromise({
+        try: () =>
+          store.transaction(async (tx) => {
+            const components = await readComponents(tx, t, graphId)
+            const history = await readHistory(tx, t, components.map((c) => c.id), sinceIso)
+            return { ...history, components, tags: await readTags(tx, t, graphId) }
+          }),
+        catch: (cause) =>
+          new DbError({ message: 'Failed to load the history of a graph', cause }),
+      }),
+
     listHistoryOfComponents: (componentIds, sinceIso) =>
       Effect.tryPromise({
-        try: async () => {
-          const ids = [...componentIds]
-          if (ids.length === 0) {
-            return { entries: [], recordedFrom: new Map<string, string>() }
-          }
-          return store.transaction(async (tx) => {
-            const ofComponents = inArray(t.componentHistory.componentId, ids)
-            const recordedFrom = new Map(
-              (
-                await tx
-                  .select({
-                    id: t.components.id,
-                    historyFrom: t.components.historyFrom,
-                    createdAt: t.components.createdAt,
-                  })
-                  .from(t.components)
-                  .where(inArray(t.components.id, ids))
-              ).map((r) => [r.id, r.historyFrom ?? r.createdAt] as const),
-            )
-            const entries = (
-              await tx
-                .select()
-                .from(t.componentHistory)
-                .where(
-                  sinceIso === null
-                    ? ofComponents
-                    : and(ofComponents, gte(t.componentHistory.createdAt, sinceIso)),
-                )
-                .orderBy(asc(t.componentHistory.createdAt))
-            ).map(mapHistoryRow)
-            return { entries, recordedFrom }
-          })
-        },
+        try: () => store.transaction((tx) => readHistory(tx, t, componentIds, sinceIso)),
         catch: (cause) =>
           new DbError({ message: 'Failed to list the history of components', cause }),
       }),

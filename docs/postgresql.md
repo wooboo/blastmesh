@@ -27,7 +27,7 @@ interface Store {
 }
 ```
 
-A prototype with Drizzle 0.45.4 ran the same code on better-sqlite3 and PostgreSQL (PGlite) with equal results: booleans, JSON, upserts, `returning`, rollback, aggregates, and 50 concurrent transactions. A type check proves that both table definitions give the same row types. The query code is typed against the PostgreSQL tables, and one cast in the SQLite `Store` covers the rest.
+A prototype with Drizzle 0.45.4 ran the same code on better-sqlite3 and PostgreSQL (PGlite) with equal results: booleans, JSON, upserts, `returning`, rollback, aggregates, and 50 concurrent transactions. A type check proves that both table definitions give the same row types. From step 3 on the query code is typed against the PostgreSQL tables, and one cast in the SQLite `Store` covers the rest.
 
 Rejected:
 
