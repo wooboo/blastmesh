@@ -364,6 +364,7 @@ describe('@blastmesh/probe', () => {
     let consecutiveErrors = 0
     const health = await createHealthServer('127.0.0.1', 0, () => ({
       status: consecutiveErrors >= 3 ? 'degraded' : 'ok',
+      version: '0.0.0',
       blastmeshUrl: 'http://127.0.0.1:3000',
       endpointField: 'endpoint',
       pingField: 'ping_host',
