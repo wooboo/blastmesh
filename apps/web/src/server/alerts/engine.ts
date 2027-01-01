@@ -174,7 +174,9 @@ async function evaluateOnce(store: Store, config: AlertConfig, nowMs: number): P
       const svc = yield* BlastMeshService
       yield* svc.markOverdueCheckins(nowMs)
       const all = yield* svc.listGraphs()
-      return yield* Effect.all(all.map((g) => svc.getMeshSnapshot(null, g.slug)))
+      const snapshots = yield* Effect.all(all.map((g) => svc.getMeshSnapshot(null, g.slug)))
+      // A graph deleted since it was listed comes back as another one.
+      return snapshots.filter((s, i) => s.graph.id === all[i]!.id)
     }),
   )
   const [previous, prevIncidents, allRecipients] = await Promise.all([

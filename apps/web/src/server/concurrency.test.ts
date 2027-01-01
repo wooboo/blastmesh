@@ -543,8 +543,57 @@ describe('atomic component and edge updates under concurrency', () => {
       if ((await store.db.select().from(store.t.components)).length > 0) break
     }
     const entries = await store.db.select().from(store.t.componentHistory)
-    expect(entries.map((e) => [e.kind, e.actor])).toEqual([['created', 'Admin']])
     await creating
+    expect(entries.map((e) => [e.kind, e.actor])).toEqual([['created', 'Admin']])
+  })
+
+  it('reads a graph and its contents from the same moment', async () => {
+    const { run } = await setup()
+    const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    await run((s) =>
+      s.saveComponentPositions(admin, { positions: [{ componentId: id, x: 1, y: 2 }], clearAll: false }),
+    )
+    const [snapshot] = await Promise.all([
+      run((s) => s.getMeshSnapshot(admin, 'default')),
+      run((s) => s.saveComponentPositions(admin, { positions: [], clearAll: true, layoutMode: 'grid' })),
+    ])
+    expect([
+      ['dagre-lr', 1],
+      ['grid', null],
+    ]).toContainEqual([snapshot.graph.layoutMode, snapshot.components[0]!.posX])
+
+    const second = await run((s) =>
+      s.createGraph(admin, { name: 'Second', slug: 'second', description: '' }),
+    )
+    await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'worker', graphSlug: 'second' }))
+    const [exported, nodes] = await Promise.all([
+      run((s) => s.exportGraph({ graphSlug: 'second' })),
+      run((s) => s.listNodesForApi('second')),
+      run((s) => s.deleteGraph(admin, second.id)),
+    ])
+    // The graph as it was, or the default one once it is gone; never an empty one.
+    expect(['worker', 'web']).toContain(exported.components[0]?.slug)
+    expect(['worker', 'web']).toContain(nodes[0]?.slug)
+  })
+
+  it('never answers with an empty history for a node that is being deleted', async () => {
+    const { run, runExit } = await setup()
+    for (const read of [
+      (s: BlastMeshServiceShape, id: string) =>
+        Effect.map(s.getNodeHistory({ componentId: id, startMs: null, endMs: null }), (h) => h.entries),
+      (s: BlastMeshServiceShape) => s.listNodeHistoryBySlug('web'),
+    ]) {
+      const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+      const [history] = await Promise.all([
+        runExit((s) => read(s, id)),
+        run((s) => s.deleteNode(admin, 'web')),
+      ])
+      if (Exit.isSuccess(history)) {
+        expect(history.value.map((e) => e.kind)).toEqual(['created'])
+      } else {
+        expect(Cause.findErrorOption(history.cause)).toMatchObject({ value: { _tag: 'NotFoundError' } })
+      }
+    }
   })
 
   it('keeps at least one graph when two simultaneous deleteGraph calls target both remaining graphs', async () => {

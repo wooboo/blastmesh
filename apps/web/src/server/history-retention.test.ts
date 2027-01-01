@@ -349,7 +349,7 @@ it('keeps changes by age and remembers since when it knows', async () => {
     )
   await record(KEY)
   await record('probe.result.checked_at')
-  expect(await run(repo.listComponentHistory(id))).toEqual([])
+  expect(await run(repo.listComponentHistory({ id }))).toEqual([])
 
   await record('probe.result.http_status')
   const old = new Date(Date.now() - 400 * DAY).toISOString()

@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from 'effect'
-import { DEFAULT_GRAPH_ID, DEFAULT_GRAPH_SLUG } from '@/db/schema'
+import { DEFAULT_GRAPH_ID } from '@/db/schema'
 import {
   ConflictError,
   ForbiddenError,
@@ -111,6 +111,7 @@ import {
 import { publishMeshEvent } from './realtime'
 import {
   BlastMeshRepo,
+  pickGraph,
   type ComponentChangeResult,
   type ComponentEdit,
 } from './repo'
@@ -581,22 +582,15 @@ export const BlastMeshServiceLive = Layer.effect(
   Effect.gen(function* () {
     const repo = yield* BlastMeshRepo
 
+    /** For changes, which then name the graph by id. Reads pick it in their own transaction. */
     const resolveGraph = (graphSlug?: string) =>
       Effect.gen(function* () {
-        const allGraphs = yield* repo.listGraphs()
-        const normalized = graphSlug?.trim().toLowerCase()
-        const found =
-          (normalized
-            ? allGraphs.find((g) => g.slug === normalized || g.id === normalized)
-            : allGraphs.find((g) => g.slug === DEFAULT_GRAPH_SLUG)) ??
-          allGraphs[0]
-        if (!found) {
-          return yield* new NotFoundError({
-            entity: 'Graph',
-            id: normalized ?? DEFAULT_GRAPH_SLUG,
-          })
+        const graphs = yield* repo.listGraphs()
+        try {
+          return pickGraph(graphs, graphSlug)
+        } catch (err) {
+          return yield* err as NotFoundError
         }
-        return { graph: found, graphs: allGraphs }
       })
 
     const filterValidTagsForScope = (
@@ -803,8 +797,9 @@ export const BlastMeshServiceLive = Layer.effect(
 
       getMeshSnapshot: (user, graphSlug) =>
         Effect.gen(function* () {
-          const { graph, graphs } = yield* resolveGraph(graphSlug)
           const {
+            graph,
+            graphs,
             tags,
             customFields,
             components,
@@ -812,7 +807,7 @@ export const BlastMeshServiceLive = Layer.effect(
             events,
             tagSchedules,
             subscriptions,
-          } = yield* repo.getGraphState(graph.id, user?.sub)
+          } = yield* repo.getGraphState(graphSlug, user?.sub)
 
           const nowMs = Date.now()
           const tagScheduleEval = evaluateTagSchedules(tagSchedules, nowMs)
@@ -1419,7 +1414,6 @@ export const BlastMeshServiceLive = Layer.effect(
 
       exportGraph: (options) =>
         Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(options?.graphSlug)
           const {
             tags,
             customFields,
@@ -1427,7 +1421,7 @@ export const BlastMeshServiceLive = Layer.effect(
             dependencies,
             events,
             tagSchedules,
-          } = yield* repo.getGraphState(graph.id)
+          } = yield* repo.getGraphState(options?.graphSlug)
           return buildGraphExport({
             tags,
             customFields,
@@ -1468,7 +1462,6 @@ export const BlastMeshServiceLive = Layer.effect(
 
       listNodesForApi: (graphSlug) =>
         Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(graphSlug)
           const {
             tags,
             customFields: customFieldDefs,
@@ -1476,7 +1469,7 @@ export const BlastMeshServiceLive = Layer.effect(
             dependencies,
             events,
             tagSchedules,
-          } = yield* repo.getGraphState(graph.id)
+          } = yield* repo.getGraphState(graphSlug)
           const nowMs = Date.now()
           const scheduleEval = evaluateTagSchedules(tagSchedules, nowMs)
           const computedTags = evaluateComputedTags({
@@ -1537,7 +1530,6 @@ export const BlastMeshServiceLive = Layer.effect(
 
       getNodeForApi: (slug, graphSlug) =>
         Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(graphSlug)
           const normalized = slug.trim().toLowerCase()
           const {
             tags,
@@ -1546,7 +1538,7 @@ export const BlastMeshServiceLive = Layer.effect(
             dependencies,
             events,
             tagSchedules,
-          } = yield* repo.getGraphState(graph.id)
+          } = yield* repo.getGraphState(graphSlug)
           const component = components.find((c) => c.slug === normalized)
           if (!component) {
             return yield* new NotFoundError({
@@ -1757,14 +1749,13 @@ export const BlastMeshServiceLive = Layer.effect(
 
       listEdgesForApi: (graphSlug) =>
         Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(graphSlug)
           const {
             tags,
             components,
             dependencies,
             events,
             tagSchedules,
-          } = yield* repo.getGraphState(graph.id)
+          } = yield* repo.getGraphState(graphSlug)
           const computedTags = evaluateComputedTags({
             components,
             dependencies,
@@ -2273,17 +2264,13 @@ export const BlastMeshServiceLive = Layer.effect(
         }),
 
       listComponentHistory: (componentId, limit = 100) =>
-        Effect.gen(function* () {
-          yield* repo.getComponentById(componentId)
-          return yield* repo.listComponentHistory(componentId, limit)
-        }),
+        repo.listComponentHistory({ id: componentId }, limit),
 
       getMeshHistory: (input) =>
         Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(input.graph)
           // All entries up to now: the past is worked out backwards from the current state.
           const { components, tags, entries, recordedFrom } = yield* repo.getGraphHistory(
-            graph.id,
+            input.graph,
             input.startMs === null ? null : new Date(input.startMs).toISOString(),
           )
           const componentIds = components.map((c) => c.id)
@@ -2305,48 +2292,37 @@ export const BlastMeshServiceLive = Layer.effect(
 
       getNodeHistory: (input) =>
         Effect.gen(function* () {
-          const component = yield* repo.getComponentById(input.componentId)
-          const all = yield* repo.listHistoryOfComponents(
-            [component.id],
+          const { componentId } = input
+          const { entries: all, recordedFrom } = yield* repo.listHistoryOfComponents(
+            [componentId],
             input.startMs === null ? null : new Date(input.startMs).toISOString(),
           )
-          const { recordedFrom } = all
-          const { entries, completeFromMs } = limitChanges(all.entries)
-          const from = recordedFrom.get(component.id)
+          const from = recordedFrom.get(componentId)
+          if (from === undefined) {
+            return yield* new NotFoundError({ entity: 'Component', id: componentId })
+          }
+          const { entries, completeFromMs } = limitChanges(all)
           const period = resolvePeriod(input, [...recordedFrom.values()])
           const series = yield* repo.readSeries({
             ...period,
-            componentIds: [component.id],
+            componentIds: [componentId],
             keys: null,
           })
           return {
             ...period,
             entries: [...entries].reverse(),
-            recordedFromMs:
-              from === undefined ? completeFromMs : Math.max(Date.parse(from), completeFromMs ?? 0),
-            series: series.get(component.id) ?? {},
+            recordedFromMs: Math.max(Date.parse(from), completeFromMs ?? 0),
+            series: series.get(componentId) ?? {},
             checks: yield* repo.listChecks({
               ...period,
-              componentId: component.id,
+              componentId,
               limit: LISTED_CHECKS,
             }),
           }
         }),
 
       listNodeHistoryBySlug: (slug, limit = 100, graphSlug) =>
-        Effect.gen(function* () {
-          const { graph } = yield* resolveGraph(graphSlug)
-          const normalized = slug.trim().toLowerCase()
-          const components = yield* repo.listComponents(graph.id)
-          const component = components.find((c) => c.slug === normalized)
-          if (!component) {
-            return yield* new NotFoundError({
-              entity: 'Component',
-              id: normalized,
-            })
-          }
-          return yield* repo.listComponentHistory(component.id, limit)
-        }),
+        repo.listComponentHistory({ graph: graphSlug, slug: slug.trim().toLowerCase() }, limit),
     }
     return service
   }),

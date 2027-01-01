@@ -60,6 +60,11 @@ import {
 } from '@/domain/schema'
 import { listChecks, readSeries, recordCheck } from './measurements'
 
+export interface SelectedGraph {
+  readonly graph: GraphItem
+  readonly graphs: ReadonlyArray<GraphItem>
+}
+
 export interface GraphState {
   readonly tags: ReadonlyArray<TagItem>
   readonly customFields: ReadonlyArray<CustomFieldDef>
@@ -181,11 +186,11 @@ export interface BlastMeshRepoShape {
   readonly deleteGraph: (
     id: string,
   ) => Effect.Effect<void, ValidationError | NotFoundError | DbError>
-  /** Reads all entities of one graph consistently in a single transaction. */
+  /** The graph that `pickGraph` finds with all its entities, from the same moment. */
   readonly getGraphState: (
-    graphId?: string,
+    graph?: string,
     userSub?: string,
-  ) => Effect.Effect<GraphState, DbError>
+  ) => Effect.Effect<GraphState & SelectedGraph, NotFoundError | DbError>
   readonly listTags: (
     graphId?: string,
   ) => Effect.Effect<ReadonlyArray<TagItem>, DbError>
@@ -291,20 +296,21 @@ export interface BlastMeshRepoShape {
     actorName: string,
     graphId?: string,
   ) => Effect.Effect<ImportGraphSummary, DbError>
+  /** The latest entries of one component, newest first. */
   readonly listComponentHistory: (
-    componentId: string,
+    target: { readonly id: string } | { readonly graph: string | undefined; readonly slug: string },
     limit?: number,
-  ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DbError>
-  /** The components of a graph with their history, all from the same moment. */
+  ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, NotFoundError | DbError>
+  /** The components of the graph that `pickGraph` finds with their history, from the same moment. */
   readonly getGraphHistory: (
-    graphId: string,
+    graph: string,
     sinceIso: string | null,
   ) => Effect.Effect<
     HistoryOfComponents & {
       readonly components: ReadonlyArray<ComponentItem>
       readonly tags: ReadonlyArray<TagItem>
     },
-    DbError
+    NotFoundError | DbError
   >
   readonly listHistoryOfComponents: (
     componentIds: ReadonlyArray<string>,
@@ -727,6 +733,27 @@ async function readComponentById(
   )
 }
 
+async function readGraphs(db: ReadDb, t: Tables): Promise<ReadonlyArray<GraphItem>> {
+  const rows = await db.select().from(t.graphs).orderBy(asc(t.graphs.createdAt), asc(t.graphs.name))
+  return rows.map(mapGraphRow)
+}
+
+/** The graph with this slug or id, or else the default one, or else the oldest. */
+export function pickGraph(graphs: ReadonlyArray<GraphItem>, slugOrId?: string): SelectedGraph {
+  const wanted = slugOrId?.trim().toLowerCase()
+  const graph =
+    (wanted
+      ? graphs.find((g) => g.slug === wanted || g.id === wanted)
+      : graphs.find((g) => g.slug === schema.DEFAULT_GRAPH_SLUG)) ?? graphs[0]
+  if (!graph) {
+    throw new NotFoundError({ entity: 'Graph', id: wanted ?? schema.DEFAULT_GRAPH_SLUG })
+  }
+  return { graph, graphs }
+}
+
+const notFoundOr = (message: string) => (cause: unknown) =>
+  cause instanceof NotFoundError ? cause : new DbError({ message, cause })
+
 async function readGraphState(
   db: ReadDb,
   t: Tables,
@@ -1021,9 +1048,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
   return {
     listGraphs: () =>
       Effect.tryPromise({
-        try: async () =>
-          (await db.select().from(t.graphs).orderBy(asc(t.graphs.createdAt), asc(t.graphs.name)))
-            .map(mapGraphRow),
+        try: () => readGraphs(db, t),
         catch: (cause) =>
           new DbError({ message: 'Failed to list graphs', cause }),
       }),
@@ -1116,13 +1141,15 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             : new DbError({ message: 'Failed to delete graph', cause }),
       }),
 
-    getGraphState: (graphId = schema.DEFAULT_GRAPH_ID, userSub) =>
+    getGraphState: (slugOrId, userSub) =>
       Effect.tryPromise({
         try: () =>
           // Uses the writer queue so a concurrent replaceGraph cannot commit halfway through the reads.
-          store.transaction((tx) => readGraphState(tx, t, graphId, userSub)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to load graph state', cause }),
+          store.transaction(async (tx) => {
+            const selected = pickGraph(await readGraphs(tx, t), slugOrId)
+            return { ...selected, ...(await readGraphState(tx, t, selected.graph.id, userSub)) }
+          }),
+        catch: notFoundOr('Failed to load graph state'),
       }),
 
     listTags: (graphId = schema.DEFAULT_GRAPH_ID) =>
@@ -2138,33 +2165,51 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           new DbError({ message: 'Failed to import graph JSON', cause }),
       }),
 
-    listComponentHistory: (componentId, limit = 100) =>
-      Effect.tryPromise({
-        try: async () => {
-          const clamped = Math.max(1, Math.min(MAX_CHANGES_PER_COMPONENT, Math.round(limit)))
-          return (
-            await db
-              .select()
-              .from(t.componentHistory)
-              .where(eq(t.componentHistory.componentId, componentId))
-              .orderBy(desc(t.componentHistory.createdAt))
-              .limit(clamped)
-          ).map(mapHistoryRow)
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list component history', cause }),
-      }),
-
-    getGraphHistory: (graphId, sinceIso) =>
+    listComponentHistory: (target, limit = 100) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
-            const components = await readComponents(tx, t, graphId)
-            const history = await readHistory(tx, t, components.map((c) => c.id), sinceIso)
-            return { ...history, components, tags: await readTags(tx, t, graphId) }
+            const [component] = await tx
+              .select({ id: t.components.id })
+              .from(t.components)
+              .where(
+                'id' in target
+                  ? eq(t.components.id, target.id)
+                  : and(
+                      eq(
+                        t.components.graphId,
+                        pickGraph(await readGraphs(tx, t), target.graph).graph.id,
+                      ),
+                      eq(t.components.slug, target.slug),
+                    ),
+              )
+            if (!component) {
+              throw new NotFoundError({
+                entity: 'Component',
+                id: 'id' in target ? target.id : target.slug,
+              })
+            }
+            const rows = await tx
+              .select()
+              .from(t.componentHistory)
+              .where(eq(t.componentHistory.componentId, component.id))
+              .orderBy(desc(t.componentHistory.createdAt))
+              .limit(Math.max(1, Math.min(MAX_CHANGES_PER_COMPONENT, Math.round(limit))))
+            return rows.map(mapHistoryRow)
           }),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to load the history of a graph', cause }),
+        catch: notFoundOr('Failed to list component history'),
+      }),
+
+    getGraphHistory: (slugOrId, sinceIso) =>
+      Effect.tryPromise({
+        try: () =>
+          store.transaction(async (tx) => {
+            const { graph } = pickGraph(await readGraphs(tx, t), slugOrId)
+            const components = await readComponents(tx, t, graph.id)
+            const history = await readHistory(tx, t, components.map((c) => c.id), sinceIso)
+            return { ...history, components, tags: await readTags(tx, t, graph.id) }
+          }),
+        catch: notFoundOr('Failed to load the history of a graph'),
       }),
 
     listHistoryOfComponents: (componentIds, sinceIso) =>
