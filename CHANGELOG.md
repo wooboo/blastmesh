@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/wooboo/blastmesh/compare/v0.2.0...v0.2.1) (2027-01-01)
+
+
+### Bug fixes
+
+* **web:** claim background jobs and alerts so that two servers do not repeat them ([#6](https://github.com/wooboo/blastmesh/issues/6)) ([df061e1](https://github.com/wooboo/blastmesh/commit/df061e1215896d39b903dee75be0d4ebe2201441))
+
 ## [0.2.0](https://github.com/wooboo/blastmesh/compare/v0.1.0...v0.2.0) (2027-01-01)
 
 
