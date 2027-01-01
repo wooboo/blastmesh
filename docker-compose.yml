@@ -1,5 +1,6 @@
 services:
   web:
+    image: ghcr.io/wooboo/blastmesh-web:${BLASTMESH_VERSION:-latest}
     build:
       context: .
       dockerfile: apps/web/Dockerfile
@@ -20,6 +21,7 @@ services:
       retries: 3
 
   probe:
+    image: ghcr.io/wooboo/blastmesh-probe:${BLASTMESH_VERSION:-latest}
     build:
       context: .
       dockerfile: packages/probe/Dockerfile
@@ -31,7 +33,6 @@ services:
     environment:
       BLASTMESH_URL: http://web:3000
       BLASTMESH_API_TOKEN: ${BLASTMESH_API_TOKEN:-change-me-probe-token}
-      PROBE_ENDPOINT_FIELD: endpoint
       PROBE_INTERVAL_MS: "30000"
       PROBE_TIMEOUT_MS: "5000"
       PROBE_DEGRADED_MS: "1500"
