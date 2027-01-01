@@ -31,7 +31,10 @@ export async function changeRetention(
   })
 }
 
-/** Flushes pending checks, then reads retention, rolls up, and optionally prunes in one transaction. */
+/**
+ * Averages finished periods and optionally deletes old rows. The checks are written before, in a
+ * transaction of their own, so that a failure here does not keep them in memory.
+ */
 export async function runMaintenanceTick(
   store: Store,
   nowMs: number,
