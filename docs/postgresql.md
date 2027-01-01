@@ -43,6 +43,7 @@ Rejected:
 - `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, `CAST(x AS INTEGER)` gets a `floor` (PostgreSQL rounds), counts and sums are cast to numbers, and `changes` becomes `returning`.
 - PostgreSQL columns: `double precision` for `real`, `bigint` for Unix seconds, `boolean`, `jsonb` for the columns already in JSON mode. Times stay ISO text, with collation `C` so that they sort by character.
 - Migrations live in `drizzle/sqlite` and `drizzle/pg`. PostgreSQL starts with one migration of the current schema. CI fails when one schema changes without the other.
+- The released SQLite migrations never created the foreign keys from components, tags, custom fields and dependencies to their graph, although the schema declares them. PostgreSQL will have them. Writes check the graph themselves (`requireGraphTx`), so both answer a deleted graph the same way.
 
 ## Several replicas
 

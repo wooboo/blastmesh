@@ -789,7 +789,10 @@ export function pickGraph(graphs: ReadonlyArray<GraphItem>, slugOrId?: string): 
   return { graph, graphs }
 }
 
-/** The tables have no foreign key to their graph, so a write into a deleted one would stay unseen. */
+/**
+ * The SQLite migrations never created the foreign keys to `graphs` that the schema declares, so
+ * rows written into a deleted graph would stay there unseen.
+ */
 async function requireGraphTx(tx: TxDb, t: Tables, graphId: string): Promise<void> {
   const [graph] = await tx
     .select({ id: t.graphs.id })
