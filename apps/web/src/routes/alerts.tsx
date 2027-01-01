@@ -75,6 +75,7 @@ const ENGINE_LABELS = {
   starting: 'Starting',
   stalled: 'Stalled: no alerts are being sent',
   disabled: 'Switched off by ALERTS_ENABLED',
+  unknown: 'Status unknown',
 } as const
 
 function formatDateTime(iso: string): string {
@@ -150,10 +151,10 @@ function Deliveries({ items }: { readonly items: Notification['deliveries'] }) {
             </>
           ) : d.status === 'failed' ? (
             `failed (${d.lastError ?? 'unknown error'})`
-          ) : d.attempts === 0 ? (
+          ) : d.lastError === null ? (
             'sending'
           ) : (
-            `retrying after ${d.attempts} ${d.attempts === 1 ? 'attempt' : 'attempts'} (${d.lastError ?? 'unknown error'})`
+            `retrying after ${d.attempts} ${d.attempts === 1 ? 'attempt' : 'attempts'} (${d.lastError})`
           )}
         </li>
       ))}
@@ -487,7 +488,7 @@ function AlertsPage() {
         <h1 className="text-xl font-semibold tracking-tight">Alerts</h1>
         <p
           className={
-            engine.status === 'stalled'
+            engine.status === 'stalled' || engine.status === 'unknown'
               ? 'text-sm text-destructive'
               : 'text-sm text-muted-foreground'
           }
