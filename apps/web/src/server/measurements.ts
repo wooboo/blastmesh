@@ -266,16 +266,7 @@ export async function rollUpTx(
   }
 }
 
-export async function rollUp(
-  store: Store,
-  retention: HistoryRetention,
-  nowMs: number,
-): Promise<void> {
-  await flushChecks(store)
-  await store.transaction((tx) => rollUpTx(tx, store.t, retention, nowMs))
-}
-
-/** Deletes what has expired. Call it after `rollUp`, which still needs the old rows. */
+/** Deletes what has expired. Call it after `rollUpTx`, which still needs the old rows. */
 export async function pruneHistoryTx(
   tx: TxDb,
   t: Tables,
@@ -334,14 +325,6 @@ export async function pruneHistoryTx(
       .offset(MAX_CHANGES_PER_COMPONENT - 1)
     if (oldestKept) await forgetBefore(oldestKept.createdAt, id)
   }
-}
-
-export async function pruneHistory(
-  store: Store,
-  retention: HistoryRetention,
-  nowMs: number,
-): Promise<void> {
-  await store.transaction((tx) => pruneHistoryTx(tx, store.t, retention, nowMs))
 }
 
 /** Points of a chart. */

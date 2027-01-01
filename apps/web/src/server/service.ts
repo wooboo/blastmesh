@@ -2038,6 +2038,8 @@ export const BlastMeshServiceLive = Layer.effect(
       markOverdueCheckins: (nowMs) =>
         Effect.gen(function* () {
           const marked: Array<string> = []
+          // Most rounds find nothing, so the lists decide whether a change is worth trying.
+          // The change decides again, because a check-in may have arrived since.
           const isDue = (job: ComponentJob) =>
             !isJobFailing(job) &&
             ((job.lastAt === null && job.expectedSince === null) || isJobOverdue(job, nowMs))
@@ -2046,8 +2048,7 @@ export const BlastMeshServiceLive = Layer.effect(
             // A failed job is down already; keep its own message.
             return status !== 'overdue' && status !== 'fail' && isCheckinOverdue(c, nowMs)
           }
-          // Most rounds find nothing, so the lists decide whether a change is worth trying.
-          // The change decides again, because a check-in may have arrived since.
+          // A component can be deleted between the list and the change.
           const ignoreMissing = <A>(
             effect: Effect.Effect<A | null, DomainError>,
           ) =>
@@ -2243,9 +2244,12 @@ export const BlastMeshServiceLive = Layer.effect(
             },
             `Edge ${source.slug} -> ${target.slug} already exists.`,
           )
-          return (yield* service.listEdgesForApi(graph.slug)).find(
+          const edge = (yield* service.listEdgesForApi(graph.slug)).find(
             (e) => e.id === created.id,
-          )!
+          )
+          // Deleted again before it could be read back.
+          if (!edge) return yield* new NotFoundError({ entity: 'Dependency', id: created.id })
+          return edge
         }),
 
       setAlertsMuted: (user, input) =>
@@ -2262,28 +2266,13 @@ export const BlastMeshServiceLive = Layer.effect(
               const existing = tags.find(
                 (t) => t.scope === 'node' && t.slug === ALERTS_MUTED_TAG,
               )
-              if (input.muted) {
-                if (existing) {
-                  return {
-                    tagIds: assertValidTagIdsForScope(
-                      [...component.tagIds, existing.id],
-                      'node',
-                      tags,
-                    ),
-                    history: { actor: user?.name ?? 'system' },
-                  }
-                }
-                return {
-                  newTags: [{ ...MUTED_TAG_INPUT, graphId: component.graphId }],
-                  tagIds: assertValidTagIdsForScope(component.tagIds, 'node', tags),
-                  history: { actor: user?.name ?? 'system' },
-                }
-              }
+              const otherTagIds = component.tagIds.filter((id) => id !== existing?.id)
               return {
+                ...(input.muted && !existing
+                  ? { newTags: [{ ...MUTED_TAG_INPUT, graphId: component.graphId }] }
+                  : {}),
                 tagIds: assertValidTagIdsForScope(
-                  existing
-                    ? component.tagIds.filter((id) => id !== existing.id)
-                    : component.tagIds,
+                  input.muted && existing ? [...otherTagIds, existing.id] : otherTagIds,
                   'node',
                   tags,
                 ),

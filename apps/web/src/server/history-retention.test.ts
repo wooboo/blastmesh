@@ -14,10 +14,10 @@ import {
   flushChecks,
   getRetention,
   listChecks,
-  pruneHistory,
+  pruneHistoryTx,
   readSeries,
   recordCheck,
-  rollUp,
+  rollUpTx,
 } from './measurements'
 import { makeRepo } from './repo'
 
@@ -57,9 +57,16 @@ async function check(
   await flushChecks(store)
 }
 
-async function compact(nowMs: number, retention: HistoryRetention = DEFAULT_RETENTION) {
-  await rollUp(store, retention, nowMs)
-  await pruneHistory(store, retention, nowMs)
+async function compact(
+  nowMs: number,
+  retention: HistoryRetention = DEFAULT_RETENTION,
+  target: Store = store,
+) {
+  await flushChecks(target)
+  await target.transaction(async (tx) => {
+    await rollUpTx(tx, target.t, retention, nowMs)
+    await pruneHistoryTx(tx, target.t, retention, nowMs)
+  })
 }
 
 let clock = START
@@ -301,14 +308,12 @@ describe('history of checks', () => {
             ms,
           )
         }
-        await flushChecks(fileStore)
         const retention = {
           ...DEFAULT_RETENTION,
           checksDays: 2,
           tiers: [{ stepMinutes: 5, keepDays: 3 }],
         }
-        await rollUp(fileStore, retention, START + (day + 1) * DAY)
-        await pruneHistory(fileStore, retention, START + (day + 1) * DAY)
+        await compact(START + (day + 1) * DAY, retention, fileStore)
         sizes.push(size())
       }
       expect(sizes.at(-1)! - sizes[4]!).toBeLessThanOrEqual(2)
@@ -345,7 +350,7 @@ it('keeps changes by age and remembers since when it knows', async () => {
     await tx.update(components).set({ historyFrom: old }).where(eq(components.id, id))
   })
   await record(KEY, ['probe-down'])
-  await pruneHistory(store, DEFAULT_RETENTION, Date.now())
+  await store.transaction((tx) => pruneHistoryTx(tx, store.t, DEFAULT_RETENTION, Date.now()))
 
   const { entries, recordedFrom } = await run(repo.listHistoryOfComponents([id], null))
   expect(entries.map((e) => [e.tagsAdded, e.fieldChanges])).toEqual([[['probe-down'], []]])
