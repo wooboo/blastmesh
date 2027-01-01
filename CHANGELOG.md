@@ -2,18 +2,23 @@
 
 ## 0.1.0 (2027-01-01)
 
+The first numbered version. Until now every installation was built from a commit, and it can move to these images with its database: migrations run on start.
 
-### Features
+BlastMesh is alpha software: versions 0.x.y may change without backward compatibility. Breaking changes and deprecations are always listed here.
 
-* show the version and commit in the header ([b371971](https://github.com/wooboo/blastmesh/commit/b371971e1fdb6b6fb18e83df101d6d7f8f4d193a))
-* show the version in settings and health checks ([a9086fb](https://github.com/wooboo/blastmesh/commit/a9086fbf6be4f55c11061523d1f7f92eec11505b))
+### Highlights
 
+* **Dependency map** of components with typed dependencies, where outages and planned downtimes show their way to everything they affect. Search, filters and the neighbourhood of a component keep large graphs readable.
+* **Alerts** through ntfy, email and Telegram, grouped by cause, with a level for every tag.
+* **Checks** by the probe over HTTP, TCP and ping, and check-ins of jobs such as backups.
+* **History** of tags and properties for many components at once, with settings for how long each level of detail is kept.
+* **Images** for `amd64` and `arm64`: `ghcr.io/wooboo/blastmesh-web` and `ghcr.io/wooboo/blastmesh-probe`.
+* The version and commit are shown in the header, in Settings and in `/healthz`.
 
 ### Deprecations
 
-* **probe:** old custom fields "endpoint", "ping_host" and "probe_*", and the tag "probe-down" ([3386ee7](https://github.com/wooboo/blastmesh/commit/3386ee7892fc0dec2c373f86985fa4725197af97))
+These stop working in 0.3.0. The probe logs which components still use the fields.
 
-
-### CI
-
-* release versions with a changelog and container images ([2d6f587](https://github.com/wooboo/blastmesh/commit/2d6f58765969015c4307e8b1bace36e9dc621068))
+* The custom fields `endpoint` and `ping_host`: use `probe.http.url`, `probe.tcp.address` or `probe.icmp.host`.
+* The custom fields `probe_expected_status` and `probe_timeout_ms`: use `probe.http.expected_status` and `probe.http.timeout_ms`, `probe.icmp.timeout_ms` or `probe.tcp.timeout_ms`.
+* The tag `probe-down` as a sign of an outage: use `probe.status.down`.
