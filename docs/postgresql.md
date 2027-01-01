@@ -65,7 +65,7 @@ UPDATE background_jobs SET finished = true WHERE name = 'alerts' AND run = :mine
 
 A replica that dies is replaced in the next round after 60 s. One that was only slow finds another number and discards its result. The time always comes from the database, so clocks of the nodes do not matter.
 
-**2. One sender per message.** The outbox exists already (`alert_deliveries`). A sender claims a message for 2 minutes (one attempt is capped at 90 s; PostgreSQL adds `FOR UPDATE SKIP LOCKED`), sends it, and marks it. Messages for one recipient and channel go out one at a time, oldest first: nothing is claimed while another pending message for that recipient and channel is claimed. A message that failed waits for its retry and does not block newer ones, so one refused message cannot hold up later alerts for three days. Marking a message as delivered always wins (any status, whoever holds the claim), whereas a late failure is ignored once the claim has moved on or the message was sent.
+**2. One sender per message.** The outbox exists already (`alert_deliveries`). A sender claims a message for 2 minutes (one attempt ends after 90 s at the latest; PostgreSQL adds `FOR UPDATE SKIP LOCKED`), sends it, and marks it. Messages for one recipient and channel go out one at a time, oldest first: nothing is claimed while another pending message for that recipient and channel is claimed. A message that failed waits for its retry and does not block newer ones, so one refused message cannot hold up later alerts for three days. Marking a message as delivered always wins (any status, whoever holds the claim), whereas a late failure is ignored once the claim has moved on or the message was sent.
 
 **3. What remains.** If a replica dies after the service accepted a message and before it is marked, nobody can know whether it went out. BlastMesh sends it again, because a repeated alert is better than a lost one. The repetition is made harmless where the channel allows it:
 
@@ -114,4 +114,4 @@ Each is a pull request that leaves `main` releasable.
 - A test in CI starts two replicas, a PostgreSQL server and a fake ntfy. It takes components down, kills the replica that evaluates, and expects every alert once. A second case kills a sender between sending and marking, and expects the same `sequence_id` twice.
 - A hundred simultaneous check-ins through two replicas lose no result.
 - A change made through one replica appears in a browser connected to the other.
-- On SQLite the image, the configuration and the amount written to disk stay as they are.
+- On SQLite the image and the configuration stay as they are, and the amount written to disk stays about the same (the rounds add about a tenth).

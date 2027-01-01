@@ -108,8 +108,6 @@ interface EngineState {
   ticking: boolean
   /** Channels with a delivery run in progress. */
   readonly delivering: Set<string>
-  /** Channels asked to deliver again during a run, which may have missed the newest message. */
-  readonly rerun: Set<string>
   channelSet: AlertChannelSet | null
 }
 
@@ -123,7 +121,6 @@ function engine(): EngineState {
     startedAt: null,
     ticking: false,
     delivering: new Set<string>(),
-    rerun: new Set<string>(),
     channelSet: null,
   } satisfies EngineState
   return g[GLOBAL_KEY] as EngineState
@@ -305,19 +302,13 @@ export async function deliverChannel(store: Store, channel: AlertChannel): Promi
 
 /** Runs every channel on its own, so a slow or broken one cannot hold up the others. */
 export async function deliverDue(store: Store): Promise<void> {
-  const { delivering, rerun } = engine()
+  const { delivering } = engine()
   await Promise.all(
     channelSet().channels.map(async (channel) => {
-      if (delivering.has(channel.id)) {
-        rerun.add(channel.id)
-        return
-      }
+      if (delivering.has(channel.id)) return
       delivering.add(channel.id)
       try {
-        do {
-          rerun.delete(channel.id)
-          await deliverChannel(store, channel)
-        } while (rerun.has(channel.id))
+        await deliverChannel(store, channel)
       } finally {
         delivering.delete(channel.id)
       }
