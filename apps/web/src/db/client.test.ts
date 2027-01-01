@@ -1,9 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import Database from 'better-sqlite3'
 import { eq } from 'drizzle-orm'
 import { Cause, Effect, Exit } from 'effect'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { finishRoundTx, startRoundTx } from '@/server/jobs'
 import { makeRepo } from '@/server/repo'
 import { createStore } from './client'
 import { DEFAULT_GRAPH_ID } from './schema'
@@ -254,6 +256,92 @@ describe('SQLite Store', () => {
 
       expect(countBefore).toBeGreaterThan(0)
       expect(countAfter).toBe(countBefore)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('migrates a database built from released migrations 0000-0007 and preserves its rows', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-mig0008-'))
+    const oldMigrationsDir = path.join(dir, 'drizzle-0007')
+    const dbPath = path.join(dir, 'legacy.db')
+    try {
+      const realDrizzleDir = path.resolve(process.cwd(), 'drizzle')
+      fs.mkdirSync(path.join(oldMigrationsDir, 'meta'), { recursive: true })
+      const journal = JSON.parse(
+        fs.readFileSync(path.join(realDrizzleDir, 'meta', '_journal.json'), 'utf8'),
+      ) as {
+        version: string
+        dialect: string
+        entries: Array<{ idx: number; tag: string; version: string; when: number; breakpoints: boolean }>
+      }
+      const releasedEntries = journal.entries.filter((e) => e.idx <= 7)
+      expect(releasedEntries).toHaveLength(8)
+      for (const entry of releasedEntries) {
+        fs.copyFileSync(
+          path.join(realDrizzleDir, `${entry.tag}.sql`),
+          path.join(oldMigrationsDir, `${entry.tag}.sql`),
+        )
+      }
+      fs.writeFileSync(
+        path.join(oldMigrationsDir, 'meta', '_journal.json'),
+        JSON.stringify({ ...journal, entries: releasedEntries }, null, 2),
+      )
+
+      // Build and populate a database on schema 0007.
+      const legacy = await createStore(dbPath, {
+        runSeed: true,
+        migrationsFolder: oldMigrationsDir,
+      })
+      const seededComponents = (await legacy.db.select().from(legacy.t.components)).length
+      expect(seededComponents).toBeGreaterThan(0)
+      legacy.close()
+
+      // Insert alert_notifications and alert_deliveries directly against the 0007 schema.
+      const raw = new Database(dbPath)
+      const createdAt = '2026-06-01T12:00:00.000Z'
+      raw
+        .prepare(
+          `INSERT INTO alert_notifications (id, kind, recipient_id, recipient_name, title, body, priority, created_at)
+           VALUES (?, 'alert', 'default', 'Default', 'Down', 'Body', 'critical', ?)`,
+        )
+        .run('ntf-legacy', createdAt)
+      raw
+        .prepare(
+          `INSERT INTO alert_deliveries (id, notification_id, channel, status, attempts, next_attempt_at, last_error, delivered_at)
+           VALUES (?, 'ntf-legacy', 'ntfy', 'pending', 1, ?, 'ntfy: HTTP 500', NULL)`,
+        )
+        .run('dlv-legacy', createdAt)
+      raw.close()
+
+      // Apply the full migration set including 0008.
+      const upgraded = await createStore(dbPath, { runSeed: false })
+      try {
+        expect((await upgraded.db.select().from(upgraded.t.components)).length).toBe(
+          seededComponents,
+        )
+        const [delivery] = await upgraded.db
+          .select()
+          .from(upgraded.t.alertDeliveries)
+          .where(eq(upgraded.t.alertDeliveries.id, 'dlv-legacy'))
+        expect(delivery).toMatchObject({
+          id: 'dlv-legacy',
+          notificationId: 'ntf-legacy',
+          channel: 'ntfy',
+          status: 'pending',
+          attempts: 1,
+          claimedUntil: null,
+          lastError: 'ntfy: HTTP 500',
+        })
+        const round = await upgraded.transaction(async (tx) => {
+          const r = await startRoundTx(tx, upgraded, 'alerts', 15_000)
+          if (r) await finishRoundTx(tx, upgraded, r)
+          return r
+        })
+        expect(round?.run).toBe(1)
+      } finally {
+        upgraded.close()
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

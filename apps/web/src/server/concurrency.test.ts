@@ -36,8 +36,8 @@ afterEach(async () => {
   }
 })
 
-async function setup() {
-  const testStore = await createTestStore({ runSeed: false })
+async function setup(options?: { readonly now?: () => number }) {
+  const testStore = await createTestStore({ runSeed: false, now: options?.now })
   opened.push(testStore)
   const layer = BlastMeshServiceLive.pipe(
     Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))),
@@ -775,7 +775,7 @@ describe('atomic component and edge updates under concurrency', () => {
         changesDays: days,
         tiers: [{ stepMinutes: 60, keepDays: days + 1 }],
       })
-      await changeRetention(store, keepDays(30), now)
+      await changeRetention(store, keepDays(30))
 
       const [mesh] = await Promise.all([
         run((s) =>
@@ -790,7 +790,7 @@ describe('atomic component and edge updates under concurrency', () => {
         // Keeps less a little later each time.
         (async () => {
           for (let n = 0; n < i; n++) await Promise.resolve()
-          await changeRetention(store, keepDays(7), now)
+          await changeRetention(store, keepDays(7))
         })(),
       ])
       const past = mesh.components[0]
@@ -925,20 +925,20 @@ describe('async flushChecks', () => {
   })
 
   it.each([
-    ['maintenance', (store: Store, nowMs: number) => runMaintenanceTick(store, nowMs, true)],
-    [
-      'a change of the retention',
-      (store: Store, nowMs: number) => changeRetention(store, DEFAULT_RETENTION, nowMs),
-    ],
+    ['maintenance', runMaintenanceTick],
+    ['a change of the retention', (store: Store) => changeRetention(store, DEFAULT_RETENTION)],
   ])('averages every waiting check when a history read fails during %s', async (_, maintain) => {
-    const { run, runExit, store } = await setup()
-    const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
     const now = Math.floor(Date.now() / 300_000) * 300_000
+    let clock = now
+    const { run, runExit, store } = await setup({ now: () => clock })
+    const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
     const check = (value: number) =>
       ({ componentId: id, values: [[LATENCY, value]], statusSlugs: [] }) as const
     for (let i = 1; i <= 10; i++) {
       // Another period each time, because a period is averaged only once.
       const end = now + i * 300_000
+      // Maintenance averages up to clock - 2 min, so advance 2 min past the period end.
+      clock = end + 120_000
       queueCheck(check(10), end - 90_000)
       await flushChecks(store)
       queueCheck(check(20), end - 30_000)
@@ -947,7 +947,7 @@ describe('async flushChecks', () => {
         // A little later each time.
         (async () => {
           for (let n = 0; n < i * 2; n++) await Promise.resolve()
-          await maintain(store, end)
+          await maintain(store)
         })(),
       ])
       expect(Exit.isFailure(missing)).toBe(true)

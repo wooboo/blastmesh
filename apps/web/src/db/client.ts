@@ -19,6 +19,8 @@ export type TxDb = Pick<
 export type ReadDb = Pick<TxDb, 'select' | 'selectDistinct'>
 
 export interface Dialect {
+  /** The clock that every process on this database shares, in milliseconds. */
+  readonly now: (db: ReadDb) => Promise<number>
   readonly usedBytes: () => Promise<number>
   readonly isUniqueViolation: (err: unknown) => boolean
 }
@@ -121,6 +123,8 @@ export async function createStore(
         return run
       },
       dialect: {
+        // SQLite has no server; its clock is this machine's.
+        now: async () => Date.now(),
         usedBytes: async () => {
           const pragma = (name: string) =>
             (readerConn.pragma(name, { simple: true }) as number) ?? 0

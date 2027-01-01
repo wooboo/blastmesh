@@ -1,6 +1,6 @@
 # Plan: PostgreSQL and several replicas
 
-Status: in progress — step 1 (asynchronous data access on SQLite) is built; job rounds, delivery claims, PostgreSQL and multi-replica steps remain planned.
+Status: in progress — steps 1 (asynchronous data access on SQLite) and 2 (job rounds and delivery claims on SQLite) are built; PostgreSQL and multi-replica steps remain planned.
 
 ## Goal
 
@@ -22,7 +22,7 @@ interface Store {
   db: ReadDb                                     // read-only Drizzle query builder
   t: Tables                                      // sqliteTable definitions (pgTable added in step 3)
   transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
-  dialect: { usedBytes; isUniqueViolation }      // what SQL cannot express the same way (lockRow added with PostgreSQL)
+  dialect: { now; usedBytes; isUniqueViolation } // what SQL cannot express the same way (lockRow added with PostgreSQL)
   close: () => void                              // also runs on exit, so that the database file is complete
 }
 ```
@@ -52,7 +52,7 @@ Every replica runs the same code; there is no fixed leader.
 
 ### Alerts without duplicates
 
-Two places can duplicate a message today: each replica would evaluate the alerts, and each would send what is waiting.
+Without coordination, two places would duplicate a message: each replica would evaluate the alerts, and each would send what is waiting.
 
 **1. One evaluation per round.** A row in `background_jobs` holds the number of the round. A replica starts a round with one conditional `UPDATE`, which only one can win. It saves the new states and the messages in one transaction, which succeeds only if the round still has its number:
 
@@ -65,7 +65,7 @@ UPDATE background_jobs SET finished = true WHERE name = 'alerts' AND run = :mine
 
 A replica that dies is replaced in the next round after 60 s. One that was only slow finds another number and discards its result. The time always comes from the database, so clocks of the nodes do not matter.
 
-**2. One sender per message.** The outbox exists already (`alert_deliveries`). A sender claims a message for 2 minutes (one attempt takes at most 15 s per network step) with `FOR UPDATE SKIP LOCKED`, sends it, and marks it as sent. Messages for one recipient and channel go out in order: nothing is claimed while an older one is claimed.
+**2. One sender per message.** The outbox exists already (`alert_deliveries`). A sender claims a message for 2 minutes (an attempt that takes longer than 90 s counts as failed), sends it, and marks it. SQLite lets one writer in at a time; PostgreSQL also needs a lock, because two senders could otherwise claim two messages for the same recipient at once. Messages for one recipient and channel go out one at a time, oldest first: nothing is claimed while another pending message for that recipient and channel is claimed. A message that failed waits for its retry and does not block newer ones, so one refused message cannot hold up later alerts for three days. Marking a message as delivered always wins (any status, whoever holds the claim), whereas a late failure is ignored once the claim has moved on or the message was sent.
 
 **3. What remains.** If a replica dies after the service accepted a message and before it is marked, nobody can know whether it went out. BlastMesh sends it again, because a repeated alert is better than a lost one. The repetition is made harmless where the channel allows it:
 
@@ -82,12 +82,12 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 | Today | With several replicas |
 | --- | --- |
 | Live updates reach only browsers of the same process | `NOTIFY` in the transaction of the change, `LISTEN` on one connection per replica. After a reconnect, browsers reload. |
-| Checks wait in memory for up to a minute | Each replica writes its own, every 5 s on PostgreSQL. Averages wait until a period has been over for 2 minutes, so late checks count. |
-| Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts |
+| Checks wait in memory for up to a minute | Averages wait 2 minutes so late checks count (done); with PostgreSQL each replica also writes its checks every 5 s. |
+| Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts (done) |
 | The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, before the connections close |
 | One-time codes for Telegram | A table, since any replica can be asked |
 | `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it |
-| State of the alert engine in `/healthz` | From `background_jobs`, so each replica knows about the last round of any |
+| State of the alert engine in `/healthz` | Read from `background_jobs`, so each replica knows about the last round of any (done) |
 | Migrations and sample data on start | Under an advisory lock, so replicas starting together wait |
 
 ### Kubernetes
@@ -103,7 +103,7 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 Each is a pull request that leaves `main` releasable.
 
 1. **Asynchronous data access, still SQLite only (done).** `Store`, `changeComponent`, `changeDependency`, and coherent graph reads. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
-2. **Job rounds and delivery claims, still SQLite only.** `background_jobs` rounds and outbox claims.
+2. **Job rounds and delivery claims, still SQLite only (done).** `background_jobs` rounds, outbox claims, history maintenance rounds and database-backed alert health.
 3. **PostgreSQL with one replica.** Tables, `lockRow`, migration, `DATABASE_URL`. All tests run on both databases (PGlite locally, a real server in CI). The smoke test of the image runs on both.
 4. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
 5. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
@@ -114,4 +114,4 @@ Each is a pull request that leaves `main` releasable.
 - A test in CI starts two replicas, a PostgreSQL server and a fake ntfy. It takes components down, kills the replica that evaluates, and expects every alert once. A second case kills a sender between sending and marking, and expects the same `sequence_id` twice.
 - A hundred simultaneous check-ins through two replicas lose no result.
 - A change made through one replica appears in a browser connected to the other.
-- On SQLite the image, the configuration and the amount written to disk stay as they are.
+- On SQLite the image and the configuration stay as they are, and the amount written to disk stays about the same (the rounds add about a tenth).

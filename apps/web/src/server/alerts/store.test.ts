@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestStore, type TestStore } from '@/db/test-store'
+import { startRoundTx } from '../jobs'
 import {
+  claimDelivery,
   commitEvaluation,
   failDeliveriesOfOtherChannels,
-  listAlertStates,
-  listDueDeliveries,
-  listIncidents,
   listNotifications,
   listRecipientRows,
   markDelivered,
   markFailedAttempt,
   pruneNotifications,
+  readAlertSnapshot,
   retryDelayMs,
   saveRecipientRow,
 } from './store'
@@ -24,53 +24,75 @@ afterEach(() => {
 })
 
 async function setup() {
-  const testStore = await createTestStore({ runSeed: false })
+  let clock = T0
+  const testStore = await createTestStore({ runSeed: false, now: () => clock })
   opened.push(testStore)
   const { store } = testStore
-  const send = (recipientId: string) =>
-    commitEvaluation(
-      store,
-      {
-        states: [],
-        incidents: [{ id: 'inc-1', startedAt: new Date(T0).toISOString(), told: [] }],
-        notifications: [
-          {
-            recipient: { id: recipientId, name: recipientId },
-            message: { title: 't', body: 'b', severity: 'critical' },
-            channels: ['ntfy', 'email'],
-          },
-        ],
-      },
-      T0,
-    )
-  return { store, send }
+  const send = async (...recipientIds: Array<string>) => {
+    const round = await store.transaction((tx) => startRoundTx(tx, store, 'alerts', 1_000))
+    expect(round).not.toBeNull()
+    const saved = await commitEvaluation(store, round!, {
+      states: [],
+      incidents: [{ id: 'inc-1', startedAt: new Date(clock).toISOString(), told: [] }],
+      notifications: recipientIds.map((recipientId) => ({
+        recipient: { id: recipientId, name: recipientId },
+        message: { title: 't', body: 'b', severity: 'critical' },
+        channels: ['ntfy', 'email'],
+      })),
+    })
+    expect(saved).toBe(true)
+    clock += 1_000
+  }
+  return {
+    store,
+    send,
+    setClock: (ms: number) => {
+      clock = ms
+    },
+    getClock: () => clock,
+  }
 }
 
 describe('alert outbox', () => {
   it('tracks each recipient and channel on its own', async () => {
-    const { store, send } = await setup()
-    await send('anna')
-    await send('ben')
-    const ntfy = await listDueDeliveries(store, 'ntfy', T0)
-    expect(ntfy.map((d) => d.recipientId).sort()).toEqual(['anna', 'ben'])
-    await markDelivered(store, ntfy[0]!.id, 1, T0)
-    await markFailedAttempt(store, ntfy[1]!, 1, 'ntfy: HTTP 500', T0)
+    const { store, send, setClock, getClock } = await setup()
+    await send('anna', 'ben')
 
-    expect(await listDueDeliveries(store, 'ntfy', T0)).toEqual([])
-    expect(await listDueDeliveries(store, 'email', T0)).toHaveLength(2)
-    expect((await listDueDeliveries(store, 'ntfy', T0 + retryDelayMs(1))).map((d) => d.id)).toEqual(
-      [ntfy[1]!.id],
-    )
-    expect(await listIncidents(store)).toHaveLength(1)
+    const first = await claimDelivery(store, 'ntfy')
+    const second = await claimDelivery(store, 'ntfy')
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+    expect([first!.recipientId, second!.recipientId].sort()).toEqual(['anna', 'ben'])
+    expect(await claimDelivery(store, 'ntfy')).toBeNull()
+
+    await markDelivered(store, first!.id)
+    const failedAt = getClock()
+    await markFailedAttempt(store, second!, 'ntfy: HTTP 500')
+
+    expect(await claimDelivery(store, 'ntfy')).toBeNull()
+    expect(await claimDelivery(store, 'email')).not.toBeNull()
+    expect(await claimDelivery(store, 'email')).not.toBeNull()
+    expect(await claimDelivery(store, 'email')).toBeNull()
+
+    setClock(failedAt + retryDelayMs(1))
+    const retry = await claimDelivery(store, 'ntfy')
+    expect(retry?.id).toBe(second!.id)
+    expect(retry?.attempts).toBe(2)
+
+    const snapshot = await readAlertSnapshot(store)
+    expect(snapshot.incidents).toHaveLength(1)
   })
 
   it('backs off, then gives up after three days', async () => {
-    const { store, send } = await setup()
+    const { store, send, setClock } = await setup()
     expect([1, 2, 3, 20].map(retryDelayMs)).toEqual([30_000, 60_000, 120_000, 3_600_000])
     await send('anna')
-    const [d] = await listDueDeliveries(store, 'ntfy', T0)
-    await markFailedAttempt(store, d!, 90, 'ntfy: timed out', T0 + 4 * DAY)
-    expect(await listDueDeliveries(store, 'ntfy', T0 + 30 * DAY)).toEqual([])
+    const d = await claimDelivery(store, 'ntfy')
+    expect(d).not.toBeNull()
+    setClock(T0 + 4 * DAY)
+    await markFailedAttempt(store, d!, 'ntfy: timed out')
+    setClock(T0 + 30 * DAY)
+    expect(await claimDelivery(store, 'ntfy')).toBeNull()
     const [n] = await listNotifications(store)
     expect(n!.deliveries.map((x) => [x.channel, x.status])).toEqual([
       ['email', 'pending'],
@@ -79,13 +101,17 @@ describe('alert outbox', () => {
   })
 
   it('closes deliveries of a channel that was switched off, and prunes old messages', async () => {
-    const { store, send } = await setup()
+    const { store, send, setClock } = await setup()
     await send('anna')
     await failDeliveriesOfOtherChannels(store, ['ntfy'])
-    expect(await listDueDeliveries(store, 'email', T0)).toEqual([])
-    expect(await listDueDeliveries(store, 'ntfy', T0)).toHaveLength(1)
-    await pruneNotifications(store, T0 + 91 * DAY)
+    expect(await claimDelivery(store, 'email')).toBeNull()
+    expect(await claimDelivery(store, 'ntfy')).not.toBeNull()
+    setClock(T0 + 91 * DAY)
+    expect(await pruneNotifications(store)).toBe(true)
     expect(await listNotifications(store)).toEqual([])
+    // Second prune within 24 h does not start a new round.
+    setClock(T0 + 91 * DAY + 3_600_000)
+    expect(await pruneNotifications(store)).toBe(false)
   })
 
   it('stores recipients and refuses to edit a missing one', async () => {
@@ -98,12 +124,12 @@ describe('alert outbox', () => {
       email: null,
       telegramChatId: null,
     }
-    const id = await saveRecipientRow(store, { id: null, ...input }, T0)
-    await saveRecipientRow(store, { id, ...input, enabled: false }, T0)
+    const id = await saveRecipientRow(store, { id: null, ...input })
+    await saveRecipientRow(store, { id, ...input, enabled: false })
     expect(await listRecipientRows(store)).toMatchObject([
       { id, groups: ['team-a'], enabled: false },
     ])
-    await expect(saveRecipientRow(store, { id: 'nope', ...input }, T0)).rejects.toThrow(
+    await expect(saveRecipientRow(store, { id: 'nope', ...input })).rejects.toThrow(
       'no longer exists',
     )
   })
@@ -125,15 +151,16 @@ describe('alert outbox', () => {
       incidentId: 'inc-big',
       root: true,
     }))
-    await commitEvaluation(
-      store,
-      {
+    const round = await store.transaction((tx) => startRoundTx(tx, store, 'alerts', 15_000))
+    expect(round).not.toBeNull()
+    expect(
+      await commitEvaluation(store, round!, {
         states,
         incidents: [{ id: 'inc-big', startedAt: iso, told: [] }],
         notifications: [],
-      },
-      T0,
-    )
-    expect(await listAlertStates(store)).toHaveLength(2731)
+      }),
+    ).toBe(true)
+    const snapshot = await readAlertSnapshot(store)
+    expect(snapshot.states).toHaveLength(2731)
   })
 })

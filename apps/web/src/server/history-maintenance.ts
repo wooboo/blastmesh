@@ -1,5 +1,6 @@
 import { getStore, type Store } from '@/db/client'
 import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
+import { finishRoundTx, startRoundTx } from './jobs'
 import {
   flushChecks,
   getRetentionTx,
@@ -11,42 +12,49 @@ import {
 
 const FLUSH_MS = 60_000
 const PRUNE_MS = 60 * 60_000
+/** A period is averaged only once, and other processes write their checks up to a minute late. */
+const ROLLUP_LAG_MS = 2 * 60_000
+const HISTORY_JOB = 'history'
+const HISTORY_PRUNE_JOB = 'history-prune'
 const GLOBAL_KEY = '__blastmesh_history_maintenance__'
 
 /** New levels are averaged from the old ones before those are deleted, all up to the same time. */
 export async function changeRetention(
   store: Store,
   retention: HistoryRetention,
-  nowMs: number = Date.now(),
 ): Promise<void> {
   const problem = findRetentionProblem(retention)
   if (problem) throw new Error(problem)
   await flushChecks(store)
   await store.transaction(async (tx) => {
+    const upToMs = (await store.dialect.now(tx)) - ROLLUP_LAG_MS
     const previous = await getRetentionTx(tx, store.t)
-    await rollUpTx(tx, store.t, previous, nowMs)
-    await rollUpTx(tx, store.t, retention, nowMs)
+    await rollUpTx(tx, store.t, previous, upToMs)
+    await rollUpTx(tx, store.t, retention, upToMs)
     await saveRetentionTx(tx, store.t, retention)
-    await pruneHistoryTx(tx, store.t, retention, nowMs)
+    await pruneHistoryTx(tx, store.t, retention, upToMs)
   })
 }
 
 /**
- * Averages finished periods and optionally deletes old rows. The checks are written before, in a
- * transaction of their own, so that a failure here does not keep them in memory.
+ * Averages finished periods and once an hour deletes old rows, in one process at a time. Each
+ * process writes its own checks before, in a transaction of their own, so that a failure here does
+ * not keep them in memory. A failure also undoes the start of the round, so the next tick retries.
  */
-export async function runMaintenanceTick(
-  store: Store,
-  nowMs: number,
-  shouldPrune: boolean,
-): Promise<void> {
+export async function runMaintenanceTick(store: Store): Promise<void> {
   await flushChecks(store)
   await store.transaction(async (tx) => {
+    const historyRound = await startRoundTx(tx, store, HISTORY_JOB, FLUSH_MS)
+    if (!historyRound) return
+    const upToMs = historyRound.nowMs - ROLLUP_LAG_MS
     const retention = await getRetentionTx(tx, store.t)
-    await rollUpTx(tx, store.t, retention, nowMs)
-    if (shouldPrune) {
-      await pruneHistoryTx(tx, store.t, retention, nowMs)
+    await rollUpTx(tx, store.t, retention, upToMs)
+    const pruneRound = await startRoundTx(tx, store, HISTORY_PRUNE_JOB, PRUNE_MS)
+    if (pruneRound) {
+      await pruneHistoryTx(tx, store.t, retention, upToMs)
+      await finishRoundTx(tx, store, pruneRound)
     }
+    await finishRoundTx(tx, store, historyRound)
   })
 }
 
@@ -54,17 +62,12 @@ export async function runMaintenanceTick(
 export function startHistoryMaintenance(): void {
   const g = globalThis as Record<string, unknown>
   if (g[GLOBAL_KEY]) return
-  let prunedAt = 0
   let running = false
   const tick = async () => {
     if (running) return
     running = true
     try {
-      const store = await getStore()
-      const nowMs = Date.now()
-      const shouldPrune = nowMs - prunedAt >= PRUNE_MS
-      await runMaintenanceTick(store, nowMs, shouldPrune)
-      if (shouldPrune) prunedAt = nowMs
+      await runMaintenanceTick(await getStore())
     } catch (err) {
       console.error('[history] maintenance failed', err)
     } finally {

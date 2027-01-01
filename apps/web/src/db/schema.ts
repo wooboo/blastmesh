@@ -414,6 +414,7 @@ export const alertDeliveries = sqliteTable(
     status: text('status', { enum: ['pending', 'sent', 'failed'] }).notNull(),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: text('next_attempt_at').notNull(),
+    claimedUntil: text('claimed_until'),
     lastError: text('last_error'),
     deliveredAt: text('delivered_at'),
   },
@@ -425,3 +426,12 @@ export const alertDeliveries = sqliteTable(
     index('alert_deliveries_due_idx').on(table.status, table.nextAttemptAt),
   ],
 )
+
+/** Rounds of background jobs so that several replicas do each job once. */
+export const backgroundJobs = sqliteTable('background_jobs', {
+  name: text('name').primaryKey(),
+  run: integer('run').notNull().default(0),
+  startedAt: text('started_at'),
+  finished: integer('finished', { mode: 'boolean' }).notNull().default(true),
+  succeededAt: text('succeeded_at'),
+})

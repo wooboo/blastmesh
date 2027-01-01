@@ -6,8 +6,8 @@ import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createStore, type Store } from '@/db/client'
-import { checkAverages, componentHistory, components } from '@/db/schema'
-import { createTestStore, type TestStore } from '@/db/test-store'
+import { backgroundJobs, checkAverages, componentHistory, components } from '@/db/schema'
+import { createStorePair, createTestStore, withClock, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
 import { changeRetention, runMaintenanceTick } from './history-maintenance'
 import {
@@ -141,7 +141,7 @@ describe('history of checks', () => {
       )
     }
     const retention = { ...DEFAULT_RETENTION, checksDays, statusesDays }
-    await changeRetention(store, retention, now)
+    await changeRetention(withClock(store, () => now + 2 * MIN), retention)
     const kept = await listChecks({ componentId: id, startMs: START, endMs: now, limit: 999 }, now)
     expect(kept).toHaveLength(3 * 24)
     // Expired, but not deleted yet.
@@ -224,7 +224,7 @@ describe('history of checks', () => {
       ],
       changesDays: 30,
     }
-    await changeRetention(store, next)
+    await changeRetention(withClock(store, () => now + 2 * MIN), next)
     expect(await getRetention(store)).toEqual(next)
     expect(
       await store.db
@@ -241,50 +241,170 @@ describe('history of checks', () => {
 
   it('does not lose new averages when maintenance tick overlaps with changeRetention', async () => {
     const now = START + 3 * DAY
-    await check(START, now, () => 7)
-    await compact(now)
+    const clocked = await createTestStore({ runSeed: true, now: () => now + 2 * MIN })
+    try {
+      const s = clocked.store
+      const [first] = await s.db.select().from(components).limit(1)
+      const compId = first!.id
+      for (let ms = START; ms < now; ms += MIN / 2) {
+        queueCheck(
+          { componentId: compId, values: [[KEY, 7]], statusSlugs: ['probe.status.up'] },
+          ms,
+        )
+      }
+      await compact(now, DEFAULT_RETENTION, s)
 
-    const next: HistoryRetention = {
-      checksDays: 1,
-      statusesDays: 1,
-      tiers: [
-        { stepMinutes: 10, keepDays: 30 },
-        { stepMinutes: 120, keepDays: 200 },
-      ],
-      changesDays: 30,
+      const next: HistoryRetention = {
+        checksDays: 1,
+        statusesDays: 1,
+        tiers: [
+          { stepMinutes: 10, keepDays: 30 },
+          { stepMinutes: 120, keepDays: 200 },
+        ],
+        changesDays: 30,
+      }
+
+      // Hold the writer queue while both tick and changeRetention start so any retention read
+      // performed outside the transaction sees the old setting before changeRetention commits.
+      let releaseHold!: () => void
+      const holdGate = new Promise<void>((r) => {
+        releaseHold = r
+      })
+      let holdStarted!: () => void
+      const started = new Promise<void>((r) => {
+        holdStarted = r
+      })
+      const hold = s.transaction(async () => {
+        holdStarted()
+        await holdGate
+      })
+      await started
+
+      const changePromise = changeRetention(s, next)
+      // The change is queued first, so a tick that read the setting too early would prune its averages.
+      await new Promise((r) => setTimeout(r, 10))
+      const tickPromise = runMaintenanceTick(s)
+      releaseHold()
+      await Promise.all([hold, tickPromise, changePromise])
+
+      expect(await getRetention(s)).toEqual(next)
+      expect(
+        await s.db
+          .selectDistinct({ step: checkAverages.step })
+          .from(checkAverages)
+          .orderBy(asc(checkAverages.step)),
+      ).toEqual([{ step: 600 }, { step: 7200 }])
+      expect(
+        (
+          await s.db
+            .select()
+            .from(checkAverages)
+            .where(eq(checkAverages.step, 600))
+        ).length,
+      ).toBeGreaterThanOrEqual(432)
+    } finally {
+      clocked.cleanup()
     }
+  })
 
-    // Hold the writer queue while both tick and changeRetention start so any retention read
-    // performed outside the transaction sees the old setting before changeRetention commits.
-    let releaseHold!: () => void
-    const holdGate = new Promise<void>((r) => {
-      releaseHold = r
-    })
-    let holdStarted!: () => void
-    const started = new Promise<void>((r) => {
-      holdStarted = r
-    })
-    const hold = store.transaction(async () => {
-      holdStarted()
-      await holdGate
-    })
-    await started
+  it('waits two minutes before averaging, includes late checks, runs once across processes, and rolls back failures', async () => {
+    let now = START + 6 * MIN
+    const { storeA, storeB, cleanup } = await createStorePair(() => now, { runSeed: true })
+    try {
+      const [first] = await storeA.db.select().from(components).limit(1)
+      const compId = first!.id
 
-    const changePromise = changeRetention(store, next, now)
-    // The change is queued first, so a tick that read the setting too early would prune its averages.
-    await new Promise((r) => setTimeout(r, 10))
-    const tickPromise = runMaintenanceTick(store, now, true)
-    releaseHold()
-    await Promise.all([hold, tickPromise, changePromise])
+      // Earlier finished periods so 5-minute averages already exist (proves readSeriesTx bridges the lag).
+      for (let ms = START - 10 * MIN; ms < START; ms += MIN / 2) {
+        queueCheck(
+          { componentId: compId, values: [[KEY, 5]], statusSlugs: ['probe.status.up'] },
+          ms,
+        )
+      }
+      await flushChecks(storeA)
+      await storeA.transaction((tx) => rollUpTx(tx, storeA.t, DEFAULT_RETENTION, START))
 
-    expect(await getRetention(store)).toEqual(next)
-    expect(
-      await store.db
-        .selectDistinct({ step: checkAverages.step })
+      // Process A writes checks in [START, START + 4 min).
+      for (let ms = START; ms < START + 4 * MIN; ms += MIN / 2) {
+        queueCheck(
+          { componentId: compId, values: [[KEY, 10]], statusSlugs: ['probe.status.up'] },
+          ms,
+        )
+      }
+      await flushChecks(storeA)
+
+      // At START + 6 min, [START, START + 5 min) ended only 1 min ago: must NOT be averaged yet.
+      await runMaintenanceTick(storeA)
+      await changeRetention(storeA, DEFAULT_RETENTION)
+      const beforeLag = await storeA.db
+        .select()
         .from(checkAverages)
-        .orderBy(asc(checkAverages.step)),
-    ).toEqual([{ step: 600 }, { step: 7200 }])
-    expect((await rowsOf(600)).length).toBeGreaterThanOrEqual(432)
+        .where(eq(checkAverages.step, 300))
+        .orderBy(asc(checkAverages.t))
+      expect(beforeLag.map((r) => r.t)).toEqual([START / 1000 - 600, START / 1000 - 300])
+
+      // Meanwhile, reading history across the lag window has no gap.
+      const readGapless = await withAllChecks(storeA, (tx) =>
+        readSeriesTx(
+          tx,
+          storeA.t,
+          {
+            componentIds: [compId],
+            keys: [KEY],
+            startMs: START - 10 * MIN,
+            endMs: START + 6 * MIN,
+          },
+          now,
+        ),
+      )
+      const pts = readGapless.get(compId)?.[KEY] ?? []
+      expect(pts.some(([, v]) => v === null)).toBe(false)
+      expect(pts.some(([at]) => at >= START && at < START + 5 * MIN)).toBe(true)
+
+      // Process B writes a late check inside [START, START + 5 min) at 4m30s.
+      queueCheck(
+        { componentId: compId, values: [[KEY, 90]], statusSlugs: ['probe.status.up'] },
+        START + 4.5 * MIN,
+      )
+      await flushChecks(storeB)
+
+      // Advance to START + 7 min (2 min past period end).
+      now = START + 7 * MIN
+
+      // A failing maintenance transaction rolls back its round so it stays due.
+      const failingStore: Store = {
+        ...storeA,
+        transaction: (f) =>
+          storeA.transaction(async (tx) => {
+            await f(tx)
+            throw new Error('disk full')
+          }),
+      }
+      await expect(runMaintenanceTick(failingStore)).rejects.toThrow('disk full')
+      const [jobAfterFail] = await storeA.db
+        .select()
+        .from(backgroundJobs)
+        .where(eq(backgroundJobs.name, 'history'))
+      expect(jobAfterFail?.run).toBe(1)
+
+      // Now both processes tick together at START + 7 min: only one wins the round, and the
+      // averaged period includes Process B's late check (8 checks of 10 + 1 late check of 90).
+      await Promise.all([runMaintenanceTick(storeA), runMaintenanceTick(storeB)])
+      const jobs = await storeA.db.select().from(backgroundJobs).orderBy(asc(backgroundJobs.name))
+      expect(jobs.find((j) => j.name === 'history')?.run).toBe(2)
+      expect(jobs.find((j) => j.name === 'history-prune')?.run).toBe(1)
+
+      const avg = (
+        await storeA.db
+          .select()
+          .from(checkAverages)
+          .where(eq(checkAverages.step, 300))
+          .orderBy(asc(checkAverages.t))
+      ).find((r) => r.t === START / 1000)
+      expect(avg).toMatchObject({ n: 9, sum: 170, min: 10, max: 90 })
+    } finally {
+      cleanup()
+    }
   })
 
   it('uses the freed space again instead of growing', async () => {
