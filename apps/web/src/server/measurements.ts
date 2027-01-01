@@ -349,7 +349,7 @@ export async function readSeriesTx(
   },
   nowMs: number,
 ): Promise<ReadonlyMap<string, Readonly<Record<string, ReadonlyArray<SeriesPoint>>>>> {
-  if (params.componentIds.length === 0) return new Map()
+  if (params.componentIds.length === 0 || params.keys?.length === 0) return new Map()
 
   const wanted = params.keys
   const series = (

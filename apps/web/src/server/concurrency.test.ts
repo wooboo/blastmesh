@@ -24,7 +24,6 @@ const admin: SessionUser = {
 
 const NODE = { name: 'Node', team: 'Core', description: '', tier: 1, tags: [], customFields: {} } as const
 const LATENCY = 'probe.result.latency_ms'
-const UP = 'probe.status.up'
 const PATCH = { tags: null, addTags: null, removeTags: null } as const
 
 const opened: Array<TestStore> = []
@@ -684,44 +683,77 @@ describe('atomic component and edge updates under concurrency', () => {
     }
   })
 
-  it.each(['status first', 'history first'])(
-    'shows a status together with its check in the history of a node: %s',
-    async (order) => {
-      const { run } = await setup()
-      for (let i = 0; i < 10; i++) {
-        const slug = `node-${i}`
-        const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug }))
-        const report = () =>
-          run((s) =>
-            s.applyNodeProbeStatus(admin, {
-              slug,
-              statusTag: UP,
-              managedTags: [UP, 'probe.status.down'],
-              customFields: { [LATENCY]: 25 },
-              autoCreateTag: {
-                name: 'Probe Up',
-                description: 'Healthy',
-                color: '#16a34a',
-                lineWidth: null,
-                lineStyle: null,
-              },
-            }),
-          )
-        const read = () =>
-          run((s) => s.getNodeHistory({ componentId: id, startMs: null, endMs: null }))
-        const history =
-          order === 'status first'
-            ? (await Promise.all([report(), read()]))[1]
-            : (await Promise.all([read(), report()]))[0]
-        const seen = [
-          history.entries.some((e) => e.tagsAdded.includes(UP)),
-          history.checks.length === 1,
-          history.series[LATENCY]?.length === 1,
+  it('shows a status together with its check in every history', async () => {
+    const { run, store } = await setup()
+    const repo = makeRepo(store)
+    const period = { startMs: null, endMs: null }
+    for (let i = 0; i < 12; i++) {
+      const slug = `node-${i}`
+      const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug }))
+      const report = () =>
+        Effect.runPromise(
+          repo.changeComponent({ id }, () => ({
+            customFields: { [LATENCY]: 25, 'probe.result.http_status': 200 },
+            history: { actor: 'probe', probe: true },
+            check: { values: [[LATENCY, 25]], statusSlugs: [] },
+          })),
+        )
+      const read = async () => {
+        const node = await run((s) => s.getNodeHistory({ componentId: id, ...period }))
+        return [
+          node.entries.some((e) => e.kind === 'probe'),
+          node.checks.length === 1,
+          node.series[LATENCY]?.length === 1,
         ]
+      }
+      const readMesh = async () => {
+        const mesh = await run((s) =>
+          s.getMeshHistory({ graph: 'default', ...period, tags: [], fields: [LATENCY] }),
+        )
+        const node = mesh.components.find((c) => c.slug === slug)
+        return [node?.fields[LATENCY] === 25, node?.series[LATENCY]?.length === 1]
+      }
+      const later = async <A>(steps: number, f: () => Promise<A>) => {
+        for (let n = 0; n < steps; n++) await Promise.resolve()
+        return f()
+      }
+      // First the history starts a little later each time, then the report.
+      const [, node, mesh] = await Promise.all([
+        later(Math.max(0, 6 - i) * 3, report),
+        later(Math.max(0, i - 6) * 3, read),
+        later(Math.max(0, i - 6) * 3, readMesh),
+      ])
+      for (const seen of [node, mesh]) {
         expect(new Set(seen).size, JSON.stringify(seen)).toBe(1)
       }
-    },
-  )
+      expect(await read()).toEqual([true, true, true])
+      expect(await readMesh()).toEqual([true, true])
+    }
+  })
+
+  it('shows the checks that still wait to be written', async () => {
+    const { run } = await setup()
+    const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    queueCheck({ componentId: id, values: [[LATENCY, 25]], statusSlugs: [] })
+    const mesh = await run((s) =>
+      s.getMeshHistory({
+        graph: 'default',
+        startMs: null,
+        endMs: null,
+        tags: [],
+        fields: [LATENCY],
+      }),
+    )
+    expect(mesh.components[0]?.series[LATENCY]).toHaveLength(1)
+    queueCheck(
+      { componentId: id, values: [[LATENCY, 30]], statusSlugs: [] },
+      Date.now() - 10_000,
+    )
+    const node = await run((s) =>
+      s.getNodeHistory({ componentId: id, startMs: null, endMs: null }),
+    )
+    expect(node.checks.map((c) => c.value)).toEqual([25, 30])
+  })
 
   it('shows changes and measurements of the same age while less history is being kept', async () => {
     for (let i = 0; i < 10; i++) {

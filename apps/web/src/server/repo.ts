@@ -2270,10 +2270,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               tags: await readTags(tx, t, graph.id),
               entries,
               recordedFrom,
-              series:
-                keys.length === 0
-                  ? new Map()
-                  : await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
+              series: await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
             }
           }
           return keys.length === 0 ? store.transaction(read) : withAllChecks(store, read)
