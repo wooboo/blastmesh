@@ -404,7 +404,8 @@ export async function getAlertEngineHealth(): Promise<AlertEngineHealth> {
     const { startedAt } = engine()
     const uptimeMs = startedAt === null ? null : performance.now() - startedAt
     return describeEngine(config, succeededAt, nowMs, uptimeMs)
-  } catch {
+  } catch (err) {
+    console.error('[alerts] cannot read the last round', err)
     return { status: 'unknown', lastEvaluatedAt: null }
   }
 }
@@ -501,12 +502,12 @@ export async function sendTestNotification(
   })
   const deadline = performance.now() + TEST_WAIT_MS
   for (;;) {
-    // Not awaited: a run may be busy with other messages, and another process may send this one.
-    // Repeated, because a run in progress can pass over this message.
-    void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
     const deliveries = await listDeliveries(store, id)
     const settled = deliveries.every((d) => d.status !== 'pending' || d.lastError !== null)
     if (settled || performance.now() >= deadline) return { id, kind: 'test' as const, deliveries }
+    // Not awaited: a run may be busy with other messages, and another process may send this one.
+    // Repeated, because a run in progress can pass over this message.
+    void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
     await new Promise((r) => setTimeout(r, TEST_POLL_MS))
   }
 }

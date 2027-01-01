@@ -52,7 +52,7 @@ Every replica runs the same code; there is no fixed leader.
 
 ### Alerts without duplicates
 
-Two places can duplicate a message today: each replica would evaluate the alerts, and each would send what is waiting.
+Without coordination, two places would duplicate a message: each replica would evaluate the alerts, and each would send what is waiting.
 
 **1. One evaluation per round.** A row in `background_jobs` holds the number of the round. A replica starts a round with one conditional `UPDATE`, which only one can win. It saves the new states and the messages in one transaction, which succeeds only if the round still has its number:
 

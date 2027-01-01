@@ -224,7 +224,7 @@ describe('history of checks', () => {
       ],
       changesDays: 30,
     }
-    await changeRetention(store, next)
+    await changeRetention(withClock(store, () => now + 2 * MIN), next)
     expect(await getRetention(store)).toEqual(next)
     expect(
       await store.db
