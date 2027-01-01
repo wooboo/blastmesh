@@ -56,24 +56,26 @@ export async function createStore(
     fs.mkdirSync(dir, { recursive: true })
   }
 
-  let cleaned = false
-  const removeTemp = () => {
-    if (!tempDir || cleaned) return
-    cleaned = true
-    fs.rmSync(tempDir, { recursive: true, force: true })
-  }
-  const onExit = () => removeTemp()
-  if (tempDir) process.once('exit', onExit)
-
-  const writer = new Database(actualPath)
+  let writer: Database.Database | null = null
   let reader: Database.Database | null = null
+  // The writer closes last: only then does SQLite move the WAL into the database file, so that a
+  // copy of that one file made after a stop is complete.
+  const close = () => {
+    process.off('exit', close)
+    reader?.close()
+    writer?.close()
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+  process.once('exit', close)
 
   try {
-    writer.pragma('journal_mode = WAL')
-    writer.pragma('foreign_keys = ON')
-    writer.pragma('busy_timeout = 5000')
+    const writerConn = new Database(actualPath)
+    writer = writerConn
+    writerConn.pragma('journal_mode = WAL')
+    writerConn.pragma('foreign_keys = ON')
+    writerConn.pragma('busy_timeout = 5000')
 
-    const writerDrizzle = drizzle(writer, { schema })
+    const writerDrizzle = drizzle(writerConn, { schema })
     const migrationsFolder =
       options?.migrationsFolder ?? path.resolve(process.cwd(), 'drizzle')
 
@@ -81,16 +83,16 @@ export async function createStore(
       migrate(writerDrizzle, { migrationsFolder })
     }
 
-    reader = new Database(actualPath, { readonly: true })
-    reader.pragma('busy_timeout = 5000')
-    const readerDrizzle = drizzle(reader, { schema })
+    const readerConn = new Database(actualPath, { readonly: true })
+    reader = readerConn
+    readerConn.pragma('busy_timeout = 5000')
+    const readerDrizzle = drizzle(readerConn, { schema })
 
     const inTx = new AsyncLocalStorage<{ active: boolean }>()
     let tail: Promise<unknown> = Promise.resolve()
 
     const writerDb = writerDrizzle as unknown as TxDb
     const readerDb = readerDrizzle as unknown as ReadDb
-    const readerConn = reader
 
     const store: Store = {
       db: readerDb,
@@ -103,13 +105,13 @@ export async function createStore(
         }
         const run = tail.then(async () => {
           const scope = { active: true }
-          writer.exec('BEGIN IMMEDIATE')
+          writerConn.exec('BEGIN IMMEDIATE')
           try {
             const result = await inTx.run(scope, () => f(writerDb))
-            writer.exec('COMMIT')
+            writerConn.exec('COMMIT')
             return result
           } catch (err) {
-            if (writer.inTransaction) writer.exec('ROLLBACK')
+            if (writerConn.inTransaction) writerConn.exec('ROLLBACK')
             throw err
           } finally {
             scope.active = false
@@ -127,12 +129,7 @@ export async function createStore(
         isUniqueViolation: (err: unknown) =>
           err instanceof Error && err.message.includes('UNIQUE constraint failed'),
       },
-      close: () => {
-        readerConn.close()
-        writer.close()
-        if (tempDir) process.off('exit', onExit)
-        removeTemp()
-      },
+      close,
     }
 
     if (options?.runSeed !== false) {
@@ -141,10 +138,7 @@ export async function createStore(
 
     return store
   } catch (err) {
-    reader?.close()
-    writer.close()
-    if (tempDir) process.off('exit', onExit)
-    removeTemp()
+    close()
     throw err
   }
 }

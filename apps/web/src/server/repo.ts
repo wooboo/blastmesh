@@ -119,59 +119,48 @@ export interface DependencyChangeWithGraphResult<E extends DependencyEdit = Depe
   readonly graphState: GraphState
 }
 
+/** What a change decides from, read inside its transaction. */
+export interface CurrentComponent {
+  readonly component: ComponentItem
+  readonly tags: ReadonlyArray<TagItem>
+}
+
+export interface CurrentDependency {
+  readonly dependency: DependencyItem
+  readonly source: ComponentItem
+  readonly target: ComponentItem
+  readonly tags: ReadonlyArray<TagItem>
+}
+
 export interface ChangeComponentFn {
   <E extends ComponentEdit>(
     target: ComponentTarget,
-    change: (current: {
-      readonly component: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E,
+    change: (current: CurrentComponent) => E,
     options: { readonly includeGraph: true },
   ): Effect.Effect<ComponentChangeWithGraphResult<E>, DomainError>
   <E extends ComponentEdit>(
     target: ComponentTarget,
-    change: (current: {
-      readonly component: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E,
+    change: (current: CurrentComponent) => E,
   ): Effect.Effect<ComponentChangeResult<E>, DomainError>
   <E extends ComponentEdit>(
     target: ComponentTarget,
-    change: (current: {
-      readonly component: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E | null,
+    change: (current: CurrentComponent) => E | null,
   ): Effect.Effect<ComponentChangeResult<E> | null, DomainError>
 }
 
 export interface ChangeDependencyFn {
   <E extends DependencyEdit>(
     id: string,
-    change: (current: {
-      readonly dependency: DependencyItem
-      readonly source: ComponentItem
-      readonly target: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E,
+    change: (current: CurrentDependency) => E,
     options: { readonly includeGraph: true },
   ): Effect.Effect<DependencyChangeWithGraphResult<E>, DomainError>
   <E extends DependencyEdit>(
     id: string,
-    change: (current: {
-      readonly dependency: DependencyItem
-      readonly source: ComponentItem
-      readonly target: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E,
+    change: (current: CurrentDependency) => E,
   ): Effect.Effect<DependencyChangeResult<E>, DomainError>
   <E extends DependencyEdit>(
     id: string,
-    change: (current: {
-      readonly dependency: DependencyItem
-      readonly source: ComponentItem
-      readonly target: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => E | null,
+    change: (current: CurrentDependency) => E | null,
   ): Effect.Effect<DependencyChangeResult<E> | null, DomainError>
 }
 
@@ -235,9 +224,6 @@ export interface BlastMeshRepoShape {
   }) => Effect.Effect<void, DbError>
   /** Atomically reads, decides, and saves tags, fields, and history for one component. */
   readonly changeComponent: ChangeComponentFn
-  readonly listDependencies: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<DependencyItem>, DbError>
   readonly getDependencyById: (
     id: string,
   ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
@@ -733,10 +719,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
 
   const changeComponentImpl = (
     target: ComponentTarget,
-    change: (current: {
-      readonly component: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => ComponentEdit | null,
+    change: (current: CurrentComponent) => ComponentEdit | null,
     options?: { readonly includeGraph?: boolean },
   ) =>
     Effect.tryPromise({
@@ -900,12 +883,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
 
   const changeDependencyImpl = (
     id: string,
-    change: (current: {
-      readonly dependency: DependencyItem
-      readonly source: ComponentItem
-      readonly target: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => DependencyEdit | null,
+    change: (current: CurrentDependency) => DependencyEdit | null,
     options?: { readonly includeGraph?: boolean },
   ) =>
     Effect.tryPromise({
@@ -1406,12 +1384,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       }),
 
     changeComponent: changeComponentImpl as ChangeComponentFn,
-
-    listDependencies: (graphId = schema.DEFAULT_GRAPH_ID) =>
-      Effect.tryPromise({
-        try: () => readDependencies(db, t, graphId),
-        catch: (cause) => new DbError({ message: 'Failed to list dependencies', cause }),
-      }),
 
     getDependencyById: (id) =>
       Effect.tryPromise({

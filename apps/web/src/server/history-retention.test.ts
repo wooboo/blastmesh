@@ -269,10 +269,10 @@ describe('history of checks', () => {
     })
     await started
 
-    const tickPromise = runMaintenanceTick(store, now, true)
-    // Let tick reach its first await before changeRetention queues.
-    await new Promise((r) => setTimeout(r, 10))
     const changePromise = changeRetention(store, next, now)
+    // The change is queued first, so a tick that read the setting too early would prune its averages.
+    await new Promise((r) => setTimeout(r, 10))
+    const tickPromise = runMaintenanceTick(store, now, true)
     releaseHold()
     await Promise.all([hold, tickPromise, changePromise])
 

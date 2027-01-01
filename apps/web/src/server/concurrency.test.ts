@@ -21,8 +21,12 @@ const admin: SessionUser = {
 }
 
 const opened: Array<TestStore> = []
-afterEach(() => {
-  while (opened.length > 0) opened.pop()!.cleanup()
+afterEach(async () => {
+  for (const { store, cleanup } of opened.splice(0)) {
+    // The waiting checks are global and must not reach the next test.
+    await flushChecks(store)
+    cleanup()
+  }
 })
 
 async function setup() {

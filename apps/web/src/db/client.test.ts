@@ -222,6 +222,22 @@ describe('SQLite Store', () => {
     }
   })
 
+  it('leaves a complete database file when the process exits without closing the store', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-exit-'))
+    try {
+      const before = process.listeners('exit')
+      await createStore(path.join(dir, 'blastmesh.db'), { runSeed: true })
+      const added = process.listeners('exit').filter((l) => !before.includes(l))
+      expect(added).toHaveLength(1)
+
+      added[0]!(0)
+      expect(fs.readdirSync(dir)).toEqual(['blastmesh.db'])
+      expect(process.listeners('exit')).toEqual(before)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('opens an existing database without losing data', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-reopen-'))
     const dbPath = path.join(dir, 'existing.db')

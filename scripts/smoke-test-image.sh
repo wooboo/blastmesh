@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts an image, waits until its health check passes and compares the version.
-# For web, also verifies that pending checks are flushed to SQLite on SIGTERM.
+# For web, also verifies that a stop leaves the last checks in the database file.
 # Usage: scripts/smoke-test-image.sh <web|probe> <image> <expected version> [<commit, web only>]
 set -euo pipefail
 
@@ -14,27 +14,23 @@ esac
 
 run_args=(--detach --health-interval=2s)
 if [[ $kind == web ]]; then
-  run_args+=(-e BLASTMESH_API_TOKEN=smoke-test-token)
+  run_args+=(--env BLASTMESH_API_TOKEN=smoke-test-token --volume /data)
 fi
 container=$(docker run "${run_args[@]}" "$image")
 trap 'docker rm --force --volumes "$container" >/dev/null' EXIT
 
-wait_healthy() {
-  local health=starting running=true
-  for _ in $(seq 60); do
-    health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
-    running=$(docker inspect --format '{{.State.Running}}' "$container")
-    [[ $health == healthy || $running == false ]] && break
-    sleep 1
-  done
-  if [[ $health != healthy ]]; then
-    echo "$kind did not become healthy ($health)" >&2
-    docker logs "$container" >&2
-    exit 1
-  fi
-}
-
-wait_healthy
+health=starting
+for _ in $(seq 60); do
+  health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
+  running=$(docker inspect --format '{{.State.Running}}' "$container")
+  [[ $health == healthy || $running == false ]] && break
+  sleep 1
+done
+if [[ $health != healthy ]]; then
+  echo "$kind did not become healthy ($health)" >&2
+  docker logs "$container" >&2
+  exit 1
+fi
 
 actual=$(docker exec "$container" node -e \
   "fetch('http://127.0.0.1:$port/healthz').then(r => r.json()).then(b => console.log([b.version, b.commit].filter(Boolean).join(' ')))")
@@ -64,15 +60,12 @@ if [[ $kind == web ]]; then
     });
   "
   docker stop "$container" >/dev/null
-  docker start "$container" >/dev/null
-  wait_healthy
-  docker exec "$container" node --input-type=module -e "
-    import Database from 'better-sqlite3';
-    const db = new Database('/data/blastmesh.db', { readonly: true });
-    const row = db.prepare('SELECT value FROM checks WHERE value = 42 LIMIT 1').get();
-    db.close();
-    if (!row) {
-      console.error('expected check row to be flushed on shutdown, found none');
+  # Reads a copy of the database file alone, as a backup of a stopped container would.
+  docker run --rm --volumes-from "$container" "$image" node -e "
+    require('fs').copyFileSync('/data/blastmesh.db', '/tmp/copy.db');
+    const db = require('better-sqlite3')('/tmp/copy.db');
+    if (!db.prepare('SELECT 1 FROM checks WHERE value = 42').get()) {
+      console.error('the last check is missing from the database file after a stop');
       process.exit(1);
     }
   "
