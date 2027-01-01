@@ -1,4 +1,4 @@
-import { Effect, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Store } from '@/db/client'
 import { createTestStore, type TestStore } from '@/db/test-store'
@@ -35,6 +35,12 @@ async function setup() {
     store: testStore.store,
     run: <A, E>(fn: (svc: BlastMeshServiceShape) => Effect.Effect<A, E>) =>
       Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* fn(yield* BlastMeshService)
+        }).pipe(Effect.provide(layer)),
+      ),
+    runExit: <A, E>(fn: (svc: BlastMeshServiceShape) => Effect.Effect<A, E>) =>
+      Effect.runPromiseExit(
         Effect.gen(function* () {
           return yield* fn(yield* BlastMeshService)
         }).pipe(Effect.provide(layer)),
@@ -366,6 +372,151 @@ describe('atomic component and edge updates under concurrency', () => {
         'checkin.sync.last_status': 'ok',
       })
     }
+  })
+
+  it('returns each patchNodeMeta its own committed state and never crashes against a concurrent delete', async () => {
+    const { run, runExit } = await setup()
+    await run((s) =>
+      s.createNodeForApi(admin, {
+        slug: 'patched-node',
+        name: 'Patched',
+        team: 'Core',
+        description: '',
+        tier: 1,
+        tags: [],
+        customFields: {},
+      }),
+    )
+
+    const [r1, r2] = await Promise.all([
+      run((s) =>
+        s.patchNodeMeta(admin, {
+          slug: 'patched-node',
+          tags: null,
+          addTags: null,
+          removeTags: null,
+          customFields: { step: 1 },
+        }),
+      ),
+      run((s) =>
+        s.patchNodeMeta(admin, {
+          slug: 'patched-node',
+          tags: null,
+          addTags: null,
+          removeTags: null,
+          customFields: { step: 2 },
+        }),
+      ),
+    ])
+    expect([r1.customFields['step'], r2.customFields['step']].sort()).toEqual([1, 2])
+
+    // Concurrent patch + delete across several nodes: patch either returns the node or NotFoundError.
+    for (let i = 0; i < 10; i++) {
+      const slug = `race-del-${i}`
+      await run((s) =>
+        s.createNodeForApi(admin, {
+          slug,
+          name: slug,
+          team: 'Core',
+          description: '',
+          tier: 1,
+          tags: [],
+          customFields: {},
+        }),
+      )
+      const [patchExit] = await Promise.all([
+        runExit((s) =>
+          s.patchNodeMeta(admin, {
+            slug,
+            tags: null,
+            addTags: null,
+            removeTags: null,
+            customFields: { v: i },
+          }),
+        ),
+        runExit((s) => s.deleteNode(admin, slug)),
+      ])
+      if (Exit.isFailure(patchExit)) {
+        const err = Cause.findErrorOption(patchExit.cause)
+        expect(err._tag).toBe('Some')
+        if (err._tag === 'Some') expect(err.value._tag).toBe('NotFoundError')
+      } else {
+        expect(patchExit.value.slug).toBe(slug)
+      }
+    }
+  })
+
+  it('rejects duplicate edges when three identical createEdgeForApi calls arrive at once', async () => {
+    const { run, runExit } = await setup()
+    await run((s) =>
+      s.createNodeForApi(admin, {
+        slug: 'a',
+        name: 'A',
+        team: 'T',
+        description: '',
+        tier: 0,
+        tags: [],
+        customFields: {},
+      }),
+    )
+    await run((s) =>
+      s.createNodeForApi(admin, {
+        slug: 'b',
+        name: 'B',
+        team: 'T',
+        description: '',
+        tier: 1,
+        tags: [],
+        customFields: {},
+      }),
+    )
+
+    const exits = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        runExit((s) =>
+          s.createEdgeForApi(admin, {
+            source: 'a',
+            target: 'b',
+            type: 'hard',
+            impactDescription: 'breaks',
+            tags: [],
+          }),
+        ),
+      ),
+    )
+
+    const successes = exits.filter(Exit.isSuccess)
+    const conflicts = exits.filter((e) => {
+      if (!Exit.isFailure(e)) return false
+      const err = Cause.findErrorOption(e.cause)
+      return err._tag === 'Some' && err.value._tag === 'ConflictError'
+    })
+    expect(successes).toHaveLength(1)
+    expect(conflicts).toHaveLength(2)
+    expect(await run((s) => s.listEdgesForApi())).toHaveLength(1)
+  })
+
+  it('keeps at least one graph when two simultaneous deleteGraph calls target both remaining graphs', async () => {
+    const { run, runExit } = await setup()
+    const [defaultGraph] = await run((s) => s.listGraphs())
+    const second = await run((s) =>
+      s.createGraph(admin, { name: 'Second', slug: 'second', description: '' }),
+    )
+
+    const exits = await Promise.all([
+      runExit((s) => s.deleteGraph(admin, defaultGraph!.id)),
+      runExit((s) => s.deleteGraph(admin, second.id)),
+    ])
+
+    const successes = exits.filter(Exit.isSuccess)
+    const validations = exits.filter((e) => {
+      if (!Exit.isFailure(e)) return false
+      const err = Cause.findErrorOption(e.cause)
+      return err._tag === 'Some' && err.value._tag === 'ValidationError'
+    })
+    expect(successes).toHaveLength(1)
+    expect(validations).toHaveLength(1)
+    expect(await run((s) => s.listGraphs())).toHaveLength(1)
   })
 })
 

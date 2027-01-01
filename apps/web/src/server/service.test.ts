@@ -1,4 +1,4 @@
-import { Effect, Exit, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
@@ -547,5 +547,29 @@ describe('OIDC role mapping & BlastMeshService', () => {
         ).toBe(true)
       }).pipe(Effect.provide(layer)),
     )
+  })
+
+  it('validates statusTag format before checking whether the node exists', async () => {
+    const layer = await makeTestLayer()
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.applyNodeProbeStatus(adminUser, {
+          slug: 'does-not-exist',
+          statusTag: 'INVALID TAG!',
+          managedTags: [],
+          autoCreateTag: null,
+          customFields: null,
+        })
+      }).pipe(Effect.provide(layer)),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const err = Cause.findErrorOption(exit.cause)
+      expect(err._tag).toBe('Some')
+      if (err._tag === 'Some') {
+        expect(err.value._tag).toBe('ValidationError')
+      }
+    }
   })
 })

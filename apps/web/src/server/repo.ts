@@ -4,7 +4,14 @@ import { Context, Effect, Layer, Schema } from 'effect'
 import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/client'
 import * as schema from '@/db/schema'
 import { defaultAlertLevel } from '@/domain/alert-tags'
-import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
+import {
+  ConflictError,
+  DbError,
+  isDomainError,
+  NotFoundError,
+  ValidationError,
+  type DomainError,
+} from '@/domain/errors'
 import {
   diffCustomFields,
   diffTagSlugs,
@@ -67,57 +74,106 @@ export type ComponentTarget =
   | { readonly id: string }
   | { readonly graphId: string; readonly slug: string }
 
-export interface ComponentHistorySpec {
-  readonly kind:
-    | ComponentHistoryKind
-    | ((diff: {
-        readonly tagsAdded: ReadonlyArray<string>
-        readonly tagsRemoved: ReadonlyArray<string>
-        readonly fieldChanges: ReadonlyArray<FieldChange>
-      }) => ComponentHistoryKind)
-  readonly actor: string
-}
-
-export interface ComponentChangeSpec<A> {
-  /** Missing tags to create inside the transaction before assigning tags. */
-  readonly createTags?: ReadonlyArray<CreateTagInput>
-  /** Next tag IDs (defaults to keeping current tags). */
+export interface ComponentEdit {
+  /** Missing tags to create inside the transaction and assign to the component. */
+  readonly newTags?: ReadonlyArray<CreateTagInput>
+  /** Next tag IDs (defaults to keeping current tags); `newTags` are added on top. */
   readonly tagIds?: ReadonlyArray<string>
-  /** Additional node tag slugs (resolved after `createTags`) to include in `tagIds`. */
-  readonly addTagSlugs?: ReadonlyArray<string>
   /** Next custom fields map; omit to leave customFields and updatedAt untouched. */
   readonly customFields?: CustomFieldsMap
-  /** History entry to record if anything changed (or when kind is 'created'). */
-  readonly history?: ComponentHistorySpec
-  readonly result:
-    | A
-    | ((after: {
-        readonly component: ComponentItem
-        readonly tags: ReadonlyArray<TagItem>
-        readonly tagChanged: boolean
-      }) => A)
+  /** When set, records a history entry if anything changed. */
+  readonly history?: {
+    readonly actor: string
+    /** Uses 'probe' when true; otherwise 'tags' if tags changed, else 'fields'. */
+    readonly probe?: boolean
+  }
 }
 
-export type ComponentChangeDecision<A, E> =
-  | { readonly ok: true; readonly spec: ComponentChangeSpec<A> | null }
-  | { readonly ok: false; readonly error: E }
+export interface ComponentChangeResult<E extends ComponentEdit = ComponentEdit> {
+  readonly component: ComponentItem
+  readonly tags: ReadonlyArray<TagItem>
+  readonly tagChanged: boolean
+  readonly edit: E
+}
 
-export interface DependencyChangeSpec<A> {
+export interface ComponentChangeWithGraphResult<E extends ComponentEdit = ComponentEdit>
+  extends ComponentChangeResult<E> {
+  readonly graphState: GraphState
+}
+
+export interface DependencyEdit {
   readonly tagIds?: ReadonlyArray<string>
   readonly customFields?: CustomFieldsMap
-  readonly result:
-    | A
-    | ((after: {
-        readonly dependency: DependencyItem
-        readonly source: ComponentItem
-        readonly target: ComponentItem
-        readonly tags: ReadonlyArray<TagItem>
-      }) => A)
 }
 
-export type DependencyChangeDecision<A, E> =
-  | { readonly ok: true; readonly spec: DependencyChangeSpec<A> | null }
-  | { readonly ok: false; readonly error: E }
+export interface DependencyChangeResult<E extends DependencyEdit = DependencyEdit> {
+  readonly dependency: DependencyItem
+  readonly source: ComponentItem
+  readonly target: ComponentItem
+  readonly tags: ReadonlyArray<TagItem>
+  readonly edit: E
+}
+
+export interface DependencyChangeWithGraphResult<E extends DependencyEdit = DependencyEdit>
+  extends DependencyChangeResult<E> {
+  readonly graphState: GraphState
+}
+
+export interface ChangeComponentFn {
+  <E extends ComponentEdit>(
+    target: ComponentTarget,
+    change: (current: {
+      readonly component: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E,
+    options: { readonly includeGraph: true },
+  ): Effect.Effect<ComponentChangeWithGraphResult<E>, DomainError>
+  <E extends ComponentEdit>(
+    target: ComponentTarget,
+    change: (current: {
+      readonly component: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E,
+  ): Effect.Effect<ComponentChangeResult<E>, DomainError>
+  <E extends ComponentEdit>(
+    target: ComponentTarget,
+    change: (current: {
+      readonly component: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E | null,
+  ): Effect.Effect<ComponentChangeResult<E> | null, DomainError>
+}
+
+export interface ChangeDependencyFn {
+  <E extends DependencyEdit>(
+    id: string,
+    change: (current: {
+      readonly dependency: DependencyItem
+      readonly source: ComponentItem
+      readonly target: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E,
+    options: { readonly includeGraph: true },
+  ): Effect.Effect<DependencyChangeWithGraphResult<E>, DomainError>
+  <E extends DependencyEdit>(
+    id: string,
+    change: (current: {
+      readonly dependency: DependencyItem
+      readonly source: ComponentItem
+      readonly target: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E,
+  ): Effect.Effect<DependencyChangeResult<E>, DomainError>
+  <E extends DependencyEdit>(
+    id: string,
+    change: (current: {
+      readonly dependency: DependencyItem
+      readonly source: ComponentItem
+      readonly target: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => E | null,
+  ): Effect.Effect<DependencyChangeResult<E> | null, DomainError>
+}
 
 export interface BlastMeshRepoShape {
   readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
@@ -129,7 +185,7 @@ export interface BlastMeshRepoShape {
   ) => Effect.Effect<GraphItem, NotFoundError | DbError>
   readonly deleteGraph: (
     id: string,
-  ) => Effect.Effect<void, NotFoundError | DbError>
+  ) => Effect.Effect<void, ValidationError | NotFoundError | DbError>
   /** Reads all entities of one graph consistently in a single transaction. */
   readonly getGraphState: (
     graphId?: string,
@@ -178,13 +234,7 @@ export interface BlastMeshRepoShape {
     readonly layoutMode?: GraphLayoutMode
   }) => Effect.Effect<void, DbError>
   /** Atomically reads, decides, and saves tags, fields, and history for one component. */
-  readonly changeComponent: <A, E = never>(
-    target: ComponentTarget,
-    change: (current: {
-      readonly component: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => ComponentChangeDecision<A, E>,
-  ) => Effect.Effect<A | null, E | NotFoundError | DbError>
+  readonly changeComponent: ChangeComponentFn
   readonly listDependencies: (
     graphId?: string,
   ) => Effect.Effect<ReadonlyArray<DependencyItem>, DbError>
@@ -192,8 +242,11 @@ export interface BlastMeshRepoShape {
     id: string,
   ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
   readonly createDependency: (
-    input: CreateDependencyInput & { readonly graphId?: string },
-  ) => Effect.Effect<DependencyItem, DbError>
+    input: CreateDependencyInput & {
+      readonly graphId?: string
+      readonly rejectDuplicateMessage?: string
+    },
+  ) => Effect.Effect<DependencyItem, ConflictError | DbError>
   readonly updateDependency: (
     input: UpdateDependencyInput,
   ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
@@ -201,15 +254,7 @@ export interface BlastMeshRepoShape {
     id: string,
   ) => Effect.Effect<void, NotFoundError | DbError>
   /** Atomically reads, decides, and saves tags and fields for one dependency. */
-  readonly changeDependency: <A, E = never>(
-    id: string,
-    change: (current: {
-      readonly dependency: DependencyItem
-      readonly source: ComponentItem
-      readonly target: ComponentItem
-      readonly tags: ReadonlyArray<TagItem>
-    }) => DependencyChangeDecision<A, E>,
-  ) => Effect.Effect<A | null, E | NotFoundError | DbError>
+  readonly changeDependency: ChangeDependencyFn
   readonly getEventById: (
     id: string,
   ) => Effect.Effect<DowntimeEventItem, NotFoundError | DbError>
@@ -628,8 +673,330 @@ async function readComponentById(
   )
 }
 
+async function readGraphState(
+  db: ReadDb,
+  t: Tables,
+  graphId: string,
+  userSub?: string,
+): Promise<GraphState> {
+  const tags = await readTags(db, t, graphId)
+  const fieldRows = await db
+    .select()
+    .from(t.customFields)
+    .where(eq(t.customFields.graphId, graphId))
+    .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
+  const components = await readComponents(db, t, graphId)
+  const dependencies = await readDependencies(db, t, graphId)
+  const compIds = components.map((c) => c.id)
+  const eventRows =
+    compIds.length > 0
+      ? await db
+          .select()
+          .from(t.downtimeEvents)
+          .where(inArray(t.downtimeEvents.componentId, compIds))
+          .orderBy(desc(t.downtimeEvents.startsAt))
+      : []
+  const scheduleRows =
+    compIds.length > 0
+      ? await db
+          .select()
+          .from(t.tagSchedules)
+          .where(inArray(t.tagSchedules.componentId, compIds))
+          .orderBy(asc(t.tagSchedules.startsAt))
+      : []
+  const subRows =
+    userSub !== undefined && compIds.length > 0
+      ? await db
+          .select()
+          .from(t.subscriptions)
+          .where(
+            and(
+              eq(t.subscriptions.userSub, userSub),
+              inArray(t.subscriptions.componentId, compIds),
+            ),
+          )
+      : []
+
+  return {
+    tags,
+    customFields: fieldRows.map(mapCustomFieldRow),
+    components,
+    dependencies,
+    events: eventRows.map(mapEventRow),
+    tagSchedules: scheduleRows.map(mapTagScheduleRow),
+    subscriptions: subRows.map(mapSubscriptionRow),
+  }
+}
+
 export function makeRepo(store: Store): BlastMeshRepoShape {
   const { db, t, dialect } = store
+
+  const changeComponentImpl = (
+    target: ComponentTarget,
+    change: (current: {
+      readonly component: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => ComponentEdit | null,
+    options?: { readonly includeGraph?: boolean },
+  ) =>
+    Effect.tryPromise({
+      try: () =>
+        store.transaction(async (tx) => {
+          const [row] =
+            'id' in target
+              ? await tx
+                  .select()
+                  .from(t.components)
+                  .where(eq(t.components.id, target.id))
+              : await tx
+                  .select()
+                  .from(t.components)
+                  .where(
+                    and(
+                      eq(t.components.graphId, target.graphId),
+                      eq(t.components.slug, target.slug),
+                    ),
+                  )
+          if (!row) {
+            throw new NotFoundError({
+              entity: 'Component',
+              id: 'id' in target ? target.id : target.slug,
+            })
+          }
+
+          const joinRows = await tx
+            .select({ tagId: t.componentTags.tagId })
+            .from(t.componentTags)
+            .where(eq(t.componentTags.componentId, row.id))
+          const component = mapComponentRow(
+            row,
+            joinRows.map((j) => j.tagId),
+          )
+          const tags = await readTags(tx, t, row.graphId)
+
+          const edit = change({ component, tags })
+          if (edit === null) return null
+
+          const allTags = [...tags]
+          const rawNextTagIds =
+            edit.tagIds !== undefined ? [...edit.tagIds] : [...component.tagIds]
+
+          if (edit.newTags && edit.newTags.length > 0) {
+            for (const tagInput of edit.newTags) {
+              let resolved = allTags.find(
+                (existing) =>
+                  existing.scope === tagInput.scope &&
+                  existing.slug === tagInput.slug,
+              )
+              if (!resolved) {
+                resolved = await ensureTagTx(tx, t, {
+                  ...tagInput,
+                  graphId: row.graphId,
+                })
+                allTags.push(resolved)
+              }
+              rawNextTagIds.push(resolved.id)
+            }
+          }
+
+          const nextTagIds = Array.from(new Set(rawNextTagIds))
+          const prevSorted = [...new Set(component.tagIds)].sort().join(',')
+          const nextSorted = [...nextTagIds].sort().join(',')
+          const tagChanged = prevSorted !== nextSorted
+
+          if (tagChanged) {
+            await tx
+              .delete(t.componentTags)
+              .where(eq(t.componentTags.componentId, component.id))
+            if (nextTagIds.length > 0) {
+              await tx.insert(t.componentTags).values(
+                nextTagIds.map((tagId) => ({
+                  id: `ct-${crypto.randomUUID().slice(0, 8)}`,
+                  componentId: component.id,
+                  tagId,
+                })),
+              )
+            }
+          }
+
+          let nextCustomFields = component.customFields
+          let nextUpdatedAt = component.updatedAt
+          if (edit.customFields !== undefined) {
+            const nextJson = JSON.stringify(edit.customFields)
+            if (nextJson !== row.customFieldsJson) {
+              nextUpdatedAt = new Date().toISOString()
+              await tx
+                .update(t.components)
+                .set({
+                  customFieldsJson: nextJson,
+                  updatedAt: nextUpdatedAt,
+                })
+                .where(eq(t.components.id, component.id))
+            }
+            nextCustomFields = edit.customFields
+          }
+
+          if (edit.history) {
+            const tagSlugById = new Map(allTags.map((tag) => [tag.id, tag.slug]))
+            const beforeSlugs = component.tagIds
+              .map((id) => tagSlugById.get(id))
+              .filter((s): s is string => Boolean(s))
+            const afterSlugs = nextTagIds
+              .map((id) => tagSlugById.get(id))
+              .filter((s): s is string => Boolean(s))
+            const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
+            const fieldChanges = withoutMeasurements(
+              diffCustomFields(component.customFields, nextCustomFields),
+            )
+            const kind: ComponentHistoryKind = edit.history.probe
+              ? 'probe'
+              : tagDiff.added.length > 0 || tagDiff.removed.length > 0
+                ? 'tags'
+                : 'fields'
+            if (
+              tagDiff.added.length +
+                tagDiff.removed.length +
+                fieldChanges.length >
+              0
+            ) {
+              await tx.insert(t.componentHistory).values({
+                id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+                componentId: component.id,
+                kind,
+                actor: edit.history.actor,
+                tagsAddedJson: JSON.stringify(tagDiff.added),
+                tagsRemovedJson: JSON.stringify(tagDiff.removed),
+                fieldChangesJson: JSON.stringify(fieldChanges),
+                createdAt: new Date().toISOString(),
+              })
+            }
+          }
+
+          const updatedComponent: ComponentItem = {
+            ...component,
+            tagIds: nextTagIds,
+            customFields: nextCustomFields,
+            updatedAt: nextUpdatedAt,
+          }
+          const base: ComponentChangeResult = {
+            component: updatedComponent,
+            tags: allTags,
+            tagChanged,
+            edit,
+          }
+          if (options?.includeGraph) {
+            return {
+              ...base,
+              graphState: await readGraphState(tx, t, row.graphId),
+            }
+          }
+          return base
+        }),
+      catch: (cause): DomainError =>
+        isDomainError(cause)
+          ? cause
+          : new DbError({ message: 'Failed to update component', cause }),
+    })
+
+  const changeDependencyImpl = (
+    id: string,
+    change: (current: {
+      readonly dependency: DependencyItem
+      readonly source: ComponentItem
+      readonly target: ComponentItem
+      readonly tags: ReadonlyArray<TagItem>
+    }) => DependencyEdit | null,
+    options?: { readonly includeGraph?: boolean },
+  ) =>
+    Effect.tryPromise({
+      try: () =>
+        store.transaction(async (tx) => {
+          const [depRow] = await tx
+            .select()
+            .from(t.dependencies)
+            .where(eq(t.dependencies.id, id))
+          if (!depRow) {
+            throw new NotFoundError({ entity: 'Dependency', id })
+          }
+          const depTagRows = await tx
+            .select({ tagId: t.dependencyTags.tagId })
+            .from(t.dependencyTags)
+            .where(eq(t.dependencyTags.dependencyId, id))
+          const dependency = mapDependencyRow(
+            depRow,
+            depTagRows.map((j) => j.tagId),
+          )
+          const source = await readComponentById(tx, t, depRow.sourceId)
+          if (!source) {
+            throw new NotFoundError({ entity: 'Component', id: depRow.sourceId })
+          }
+          const target = await readComponentById(tx, t, depRow.targetId)
+          if (!target) {
+            throw new NotFoundError({ entity: 'Component', id: depRow.targetId })
+          }
+          const graphId = source.graphId ?? schema.DEFAULT_GRAPH_ID
+          const tags = await readTags(tx, t, graphId)
+
+          const edit = change({ dependency, source, target, tags })
+          if (edit === null) return null
+
+          const nextTagIds = Array.from(
+            new Set(edit.tagIds !== undefined ? edit.tagIds : dependency.tagIds),
+          )
+          const prevSorted = [...new Set(dependency.tagIds)].sort().join(',')
+          const nextSorted = [...nextTagIds].sort().join(',')
+          if (prevSorted !== nextSorted) {
+            await tx
+              .delete(t.dependencyTags)
+              .where(eq(t.dependencyTags.dependencyId, dependency.id))
+            if (nextTagIds.length > 0) {
+              await tx.insert(t.dependencyTags).values(
+                nextTagIds.map((tagId) => ({
+                  id: `dt-${crypto.randomUUID().slice(0, 8)}`,
+                  dependencyId: dependency.id,
+                  tagId,
+                })),
+              )
+            }
+          }
+
+          let nextCustomFields = dependency.customFields
+          if (edit.customFields !== undefined) {
+            const nextJson = JSON.stringify(edit.customFields)
+            if (nextJson !== depRow.customFieldsJson) {
+              await tx
+                .update(t.dependencies)
+                .set({ customFieldsJson: nextJson })
+                .where(eq(t.dependencies.id, dependency.id))
+            }
+            nextCustomFields = edit.customFields
+          }
+
+          const updatedDependency: DependencyItem = {
+            ...dependency,
+            tagIds: nextTagIds,
+            customFields: nextCustomFields,
+          }
+          const base: DependencyChangeResult = {
+            dependency: updatedDependency,
+            source,
+            target,
+            tags,
+            edit,
+          }
+          if (options?.includeGraph) {
+            return {
+              ...base,
+              graphState: await readGraphState(tx, t, graphId),
+            }
+          }
+          return base
+        }),
+      catch: (cause): DomainError =>
+        isDomainError(cause)
+          ? cause
+          : new DbError({ message: 'Failed to update dependency', cause }),
+    })
 
   return {
     listGraphs: () =>
@@ -708,80 +1075,32 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
-            const [existing] = await tx
-              .select({ id: t.graphs.id })
-              .from(t.graphs)
-              .where(eq(t.graphs.id, id))
-            if (!existing) return false
+            const all = await tx.select({ id: t.graphs.id }).from(t.graphs)
+            if (all.length <= 1) {
+              throw new ValidationError({
+                message: 'Cannot delete the last remaining graph.',
+              })
+            }
+            if (!all.some((g) => g.id === id)) {
+              throw new NotFoundError({ entity: 'Graph', id })
+            }
             await tx.delete(t.dependencies).where(eq(t.dependencies.graphId, id))
             await tx.delete(t.components).where(eq(t.components.graphId, id))
             await tx.delete(t.tags).where(eq(t.tags.graphId, id))
             await tx.delete(t.customFields).where(eq(t.customFields.graphId, id))
             await tx.delete(t.graphs).where(eq(t.graphs.id, id))
-            return true
           }),
         catch: (cause) =>
-          new DbError({ message: 'Failed to delete graph', cause }),
-      }).pipe(
-        Effect.flatMap((deleted) =>
-          deleted
-            ? Effect.void
-            : Effect.fail(new NotFoundError({ entity: 'Graph', id })),
-        ),
-      ),
+          cause instanceof ValidationError || cause instanceof NotFoundError
+            ? cause
+            : new DbError({ message: 'Failed to delete graph', cause }),
+      }),
 
     getGraphState: (graphId = schema.DEFAULT_GRAPH_ID, userSub) =>
       Effect.tryPromise({
         try: () =>
-          store.transaction(async (tx) => {
-            const tags = await readTags(tx, t, graphId)
-            const fieldRows = await tx
-              .select()
-              .from(t.customFields)
-              .where(eq(t.customFields.graphId, graphId))
-              .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
-            const components = await readComponents(tx, t, graphId)
-            const dependencies = await readDependencies(tx, t, graphId)
-            const compIds = components.map((c) => c.id)
-            const eventRows =
-              compIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.downtimeEvents)
-                    .where(inArray(t.downtimeEvents.componentId, compIds))
-                    .orderBy(desc(t.downtimeEvents.startsAt))
-                : []
-            const scheduleRows =
-              compIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.tagSchedules)
-                    .where(inArray(t.tagSchedules.componentId, compIds))
-                    .orderBy(asc(t.tagSchedules.startsAt))
-                : []
-            const subRows =
-              userSub !== undefined && compIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.subscriptions)
-                    .where(
-                      and(
-                        eq(t.subscriptions.userSub, userSub),
-                        inArray(t.subscriptions.componentId, compIds),
-                      ),
-                    )
-                : []
-
-            return {
-              tags,
-              customFields: fieldRows.map(mapCustomFieldRow),
-              components,
-              dependencies,
-              events: eventRows.map(mapEventRow),
-              tagSchedules: scheduleRows.map(mapTagScheduleRow),
-              subscriptions: subRows.map(mapSubscriptionRow),
-            }
-          }),
+          // Uses the writer queue so a concurrent replaceGraph cannot commit halfway through the reads.
+          store.transaction((tx) => readGraphState(tx, t, graphId, userSub)),
         catch: (cause) =>
           new DbError({ message: 'Failed to load graph state', cause }),
       }),
@@ -1086,215 +1405,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           }),
       }),
 
-    changeComponent: <A, E = never>(
-      target: ComponentTarget,
-      change: (current: {
-        readonly component: ComponentItem
-        readonly tags: ReadonlyArray<TagItem>
-      }) => ComponentChangeDecision<A, E>,
-    ) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(
-            async (
-              tx,
-            ): Promise<
-              | { readonly kind: 'ok'; readonly value: A }
-              | { readonly kind: 'noop' }
-              | { readonly kind: 'not_found'; readonly id: string }
-              | { readonly kind: 'error'; readonly error: E }
-            > => {
-              const [row] =
-                'id' in target
-                  ? await tx
-                      .select()
-                      .from(t.components)
-                      .where(eq(t.components.id, target.id))
-                  : await tx
-                      .select()
-                      .from(t.components)
-                      .where(
-                        and(
-                          eq(t.components.graphId, target.graphId),
-                          eq(t.components.slug, target.slug),
-                        ),
-                      )
-              if (!row) {
-                return {
-                  kind: 'not_found',
-                  id: 'id' in target ? target.id : target.slug,
-                }
-              }
-
-              const joinRows = await tx
-                .select({ tagId: t.componentTags.tagId })
-                .from(t.componentTags)
-                .where(eq(t.componentTags.componentId, row.id))
-              const component = mapComponentRow(
-                row,
-                joinRows.map((j) => j.tagId),
-              )
-              const tags = await readTags(tx, t, row.graphId)
-
-              const decision = change({ component, tags })
-              if (!decision.ok) {
-                return { kind: 'error', error: decision.error }
-              }
-              if (decision.spec === null) {
-                return { kind: 'noop' }
-              }
-
-              const spec = decision.spec
-              const allTags = [...tags]
-              if (spec.createTags && spec.createTags.length > 0) {
-                for (const tagInput of spec.createTags) {
-                  if (
-                    !allTags.some(
-                      (existing) =>
-                        existing.scope === tagInput.scope &&
-                        existing.slug === tagInput.slug,
-                    )
-                  ) {
-                    const created = await ensureTagTx(tx, t, {
-                      ...tagInput,
-                      graphId: row.graphId,
-                    })
-                    allTags.push(created)
-                  }
-                }
-              }
-
-              const rawNextTagIds =
-                spec.tagIds !== undefined ? [...spec.tagIds] : [...component.tagIds]
-              if (spec.addTagSlugs && spec.addTagSlugs.length > 0) {
-                const nodeTagIdBySlug = new Map(
-                  allTags
-                    .filter((tag) => tag.scope === 'node')
-                    .map((tag) => [tag.slug, tag.id]),
-                )
-                for (const slug of spec.addTagSlugs) {
-                  const tagId = nodeTagIdBySlug.get(slug)
-                  if (tagId) rawNextTagIds.push(tagId)
-                }
-              }
-
-              const nextTagIds = Array.from(new Set(rawNextTagIds))
-              const prevSorted = [...new Set(component.tagIds)].sort().join(',')
-              const nextSorted = [...nextTagIds].sort().join(',')
-              const tagChanged = prevSorted !== nextSorted
-
-              if (tagChanged) {
-                await tx
-                  .delete(t.componentTags)
-                  .where(eq(t.componentTags.componentId, component.id))
-                if (nextTagIds.length > 0) {
-                  await tx.insert(t.componentTags).values(
-                    nextTagIds.map((tagId) => ({
-                      id: `ct-${crypto.randomUUID().slice(0, 8)}`,
-                      componentId: component.id,
-                      tagId,
-                    })),
-                  )
-                }
-              }
-
-              let nextCustomFields = component.customFields
-              let nextUpdatedAt = component.updatedAt
-              if (spec.customFields !== undefined) {
-                const nextJson = JSON.stringify(spec.customFields)
-                if (nextJson !== row.customFieldsJson) {
-                  nextUpdatedAt = new Date().toISOString()
-                  await tx
-                    .update(t.components)
-                    .set({
-                      customFieldsJson: nextJson,
-                      updatedAt: nextUpdatedAt,
-                    })
-                    .where(eq(t.components.id, component.id))
-                }
-                nextCustomFields = spec.customFields
-              }
-
-              if (spec.history) {
-                const tagSlugById = new Map(allTags.map((tag) => [tag.id, tag.slug]))
-                const beforeSlugs = component.tagIds
-                  .map((id) => tagSlugById.get(id))
-                  .filter((s): s is string => Boolean(s))
-                const afterSlugs = nextTagIds
-                  .map((id) => tagSlugById.get(id))
-                  .filter((s): s is string => Boolean(s))
-                const tagDiff = diffTagSlugs(beforeSlugs, afterSlugs)
-                const fieldChanges = withoutMeasurements(
-                  diffCustomFields(component.customFields, nextCustomFields),
-                )
-                const kind =
-                  typeof spec.history.kind === 'function'
-                    ? spec.history.kind({
-                        tagsAdded: tagDiff.added,
-                        tagsRemoved: tagDiff.removed,
-                        fieldChanges,
-                      })
-                    : spec.history.kind
-                const isEmpty =
-                  tagDiff.added.length +
-                    tagDiff.removed.length +
-                    fieldChanges.length ===
-                  0
-                if (!isEmpty || kind === 'created') {
-                  await tx.insert(t.componentHistory).values({
-                    id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-                    componentId: component.id,
-                    kind,
-                    actor: spec.history.actor,
-                    tagsAddedJson: JSON.stringify(tagDiff.added),
-                    tagsRemovedJson: JSON.stringify(tagDiff.removed),
-                    fieldChangesJson: JSON.stringify(fieldChanges),
-                    createdAt: new Date().toISOString(),
-                  })
-                }
-              }
-
-              const updatedComponent: ComponentItem = {
-                ...component,
-                tagIds: nextTagIds,
-                customFields: nextCustomFields,
-                updatedAt: nextUpdatedAt,
-              }
-              const value =
-                typeof spec.result === 'function'
-                  ? (
-                      spec.result as (after: {
-                        readonly component: ComponentItem
-                        readonly tags: ReadonlyArray<TagItem>
-                        readonly tagChanged: boolean
-                      }) => A
-                    )({
-                      component: updatedComponent,
-                      tags: allTags,
-                      tagChanged,
-                    })
-                  : spec.result
-              return { kind: 'ok', value }
-            },
-          ),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to update component', cause }),
-      }).pipe(
-        Effect.flatMap((outcome): Effect.Effect<A | null, E | NotFoundError> => {
-          switch (outcome.kind) {
-            case 'ok':
-              return Effect.succeed(outcome.value)
-            case 'noop':
-              return Effect.succeed(null)
-            case 'not_found':
-              return Effect.fail(
-                new NotFoundError({ entity: 'Component', id: outcome.id }),
-              )
-            case 'error':
-              return Effect.fail(outcome.error)
-          }
-        }),
-      ),
+    changeComponent: changeComponentImpl as ChangeComponentFn,
 
     listDependencies: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.tryPromise({
@@ -1333,11 +1444,28 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
+            const graphId = input.graphId ?? schema.DEFAULT_GRAPH_ID
+            if (input.rejectDuplicateMessage) {
+              const [existing] = await tx
+                .select({ id: t.dependencies.id })
+                .from(t.dependencies)
+                .where(
+                  and(
+                    eq(t.dependencies.graphId, graphId),
+                    eq(t.dependencies.sourceId, input.sourceId),
+                    eq(t.dependencies.targetId, input.targetId),
+                  ),
+                )
+                .limit(1)
+              if (existing) {
+                throw new ConflictError({ message: input.rejectDuplicateMessage })
+              }
+            }
             const now = new Date().toISOString()
             const id = `dep-${crypto.randomUUID().slice(0, 8)}`
             const row = {
               id,
-              graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
+              graphId,
               sourceId: input.sourceId,
               targetId: input.targetId,
               type: input.type,
@@ -1359,7 +1487,9 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             return mapDependencyRow(row, uniqueTags)
           }),
         catch: (cause) =>
-          new DbError({ message: 'Failed to create dependency', cause }),
+          cause instanceof ConflictError
+            ? cause
+            : new DbError({ message: 'Failed to create dependency', cause }),
       }),
 
     updateDependency: (input) =>
@@ -1414,135 +1544,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         ),
       ),
 
-    changeDependency: <A, E = never>(
-      id: string,
-      change: (current: {
-        readonly dependency: DependencyItem
-        readonly source: ComponentItem
-        readonly target: ComponentItem
-        readonly tags: ReadonlyArray<TagItem>
-      }) => DependencyChangeDecision<A, E>,
-    ) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(
-            async (
-              tx,
-            ): Promise<
-              | { readonly kind: 'ok'; readonly value: A }
-              | { readonly kind: 'noop' }
-              | { readonly kind: 'not_found'; readonly entity: string; readonly id: string }
-              | { readonly kind: 'error'; readonly error: E }
-            > => {
-              const [depRow] = await tx
-                .select()
-                .from(t.dependencies)
-                .where(eq(t.dependencies.id, id))
-              if (!depRow) {
-                return { kind: 'not_found', entity: 'Dependency', id }
-              }
-              const depTagRows = await tx
-                .select({ tagId: t.dependencyTags.tagId })
-                .from(t.dependencyTags)
-                .where(eq(t.dependencyTags.dependencyId, id))
-              const dependency = mapDependencyRow(
-                depRow,
-                depTagRows.map((j) => j.tagId),
-              )
-              const source = await readComponentById(tx, t, depRow.sourceId)
-              if (!source) {
-                return { kind: 'not_found', entity: 'Component', id: depRow.sourceId }
-              }
-              const target = await readComponentById(tx, t, depRow.targetId)
-              if (!target) {
-                return { kind: 'not_found', entity: 'Component', id: depRow.targetId }
-              }
-              const graphId = source.graphId ?? schema.DEFAULT_GRAPH_ID
-              const tags = await readTags(tx, t, graphId)
-
-              const decision = change({ dependency, source, target, tags })
-              if (!decision.ok) {
-                return { kind: 'error', error: decision.error }
-              }
-              if (decision.spec === null) {
-                return { kind: 'noop' }
-              }
-
-              const spec = decision.spec
-              const nextTagIds = Array.from(
-                new Set(spec.tagIds !== undefined ? spec.tagIds : dependency.tagIds),
-              )
-              const prevSorted = [...new Set(dependency.tagIds)].sort().join(',')
-              const nextSorted = [...nextTagIds].sort().join(',')
-              if (prevSorted !== nextSorted) {
-                await tx
-                  .delete(t.dependencyTags)
-                  .where(eq(t.dependencyTags.dependencyId, dependency.id))
-                if (nextTagIds.length > 0) {
-                  await tx.insert(t.dependencyTags).values(
-                    nextTagIds.map((tagId) => ({
-                      id: `dt-${crypto.randomUUID().slice(0, 8)}`,
-                      dependencyId: dependency.id,
-                      tagId,
-                    })),
-                  )
-                }
-              }
-
-              let nextCustomFields = dependency.customFields
-              if (spec.customFields !== undefined) {
-                const nextJson = JSON.stringify(spec.customFields)
-                if (nextJson !== depRow.customFieldsJson) {
-                  await tx
-                    .update(t.dependencies)
-                    .set({ customFieldsJson: nextJson })
-                    .where(eq(t.dependencies.id, dependency.id))
-                }
-                nextCustomFields = spec.customFields
-              }
-
-              const updatedDependency: DependencyItem = {
-                ...dependency,
-                tagIds: nextTagIds,
-                customFields: nextCustomFields,
-              }
-              const value =
-                typeof spec.result === 'function'
-                  ? (
-                      spec.result as (after: {
-                        readonly dependency: DependencyItem
-                        readonly source: ComponentItem
-                        readonly target: ComponentItem
-                        readonly tags: ReadonlyArray<TagItem>
-                      }) => A
-                    )({
-                      dependency: updatedDependency,
-                      source,
-                      target,
-                      tags,
-                    })
-                  : spec.result
-              return { kind: 'ok', value }
-            },
-          ),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to update dependency', cause }),
-      }).pipe(
-        Effect.flatMap((outcome): Effect.Effect<A | null, E | NotFoundError> => {
-          switch (outcome.kind) {
-            case 'ok':
-              return Effect.succeed(outcome.value)
-            case 'noop':
-              return Effect.succeed(null)
-            case 'not_found':
-              return Effect.fail(
-                new NotFoundError({ entity: outcome.entity, id: outcome.id }),
-              )
-            case 'error':
-              return Effect.fail(outcome.error)
-          }
-        }),
-      ),
+    changeDependency: changeDependencyImpl as ChangeDependencyFn,
 
     getEventById: (id) =>
       Effect.tryPromise({

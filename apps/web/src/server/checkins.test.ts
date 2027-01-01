@@ -1,8 +1,9 @@
-import { Effect, Exit, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { canReportCheckin, resolveSessionFromHeaders } from './auth'
+import { subscribeMeshEvents, type MeshRealtimeEvent } from './realtime'
 import { BlastMeshRepo, makeRepo } from './repo'
 import { BlastMeshService, BlastMeshServiceLive, type BlastMeshServiceShape } from './service'
 
@@ -153,7 +154,14 @@ describe('jobs of a component', () => {
     const report = (job: string, status: 'ok' | 'fail', tag?: string) =>
       run((s) => s.recordCheckin({ slug: 'cloud', job, status, ...(tag && { tag }) }))
     await report('backup', 'fail')
-    await report('updates', 'fail', 'vulnerability.exploited')
+    const events: Array<MeshRealtimeEvent> = []
+    const unsub = subscribeMeshEvents((e) => events.push(e))
+    try {
+      await report('updates', 'fail', 'vulnerability.exploited')
+    } finally {
+      unsub()
+    }
+    expect(events.at(-1)?.reason).toBe('probe:cloud:backup.failing+vulnerability.exploited')
     expect(await tags()).toEqual(['backup.failing', 'vulnerability.exploited'])
     await report('updates', 'fail', 'vulnerability.likely')
     expect(await tags()).toEqual(['backup.failing', 'vulnerability.likely'])
@@ -239,6 +247,51 @@ describe('managing nodes and edges through the API', () => {
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual(['alerts-muted'])
     await run((s) => s.setAlertsMuted(admin, { componentId: created.id, muted: false }))
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual([])
+  })
+
+  it('refuses setAlertsMuted when alerts-muted is a computed tag', async () => {
+    const testStore = await createTestStore({ runSeed: false })
+    opened.push(testStore)
+    const layer = BlastMeshServiceLive.pipe(
+      Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))),
+    )
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        yield* svc.createTag(admin, {
+          scope: 'node',
+          slug: 'alerts-muted',
+          name: 'Computed mute',
+          description: '',
+          color: null,
+          lineWidth: null,
+          lineStyle: null,
+          animationType: null,
+          computedRule: {
+            source: { kind: 'active_outage', key: null, equals: null },
+            direction: 'downstream',
+            allowedDepTagSlugs: [],
+            depTagWeights: {},
+            minDistance: 1,
+            maxDistance: 1,
+            flagAsAlert: false,
+          },
+        })
+        const created = yield* svc.createNodeForApi(admin, node('web'))
+        return yield* svc.setAlertsMuted(admin, { componentId: created.id, muted: true })
+      }).pipe(Effect.provide(layer)),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const err = Cause.findErrorOption(exit.cause)
+      expect(err._tag).toBe('Some')
+      if (err._tag === 'Some') {
+        expect(err.value._tag).toBe('ValidationError')
+        expect('message' in err.value && err.value.message).toContain(
+          'Invalid or computed node tag ID(s)',
+        )
+      }
+    }
   })
 })
 
