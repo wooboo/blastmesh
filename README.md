@@ -154,7 +154,7 @@ Each channel is optional, and several can be active at once. Every channel retri
 
 **Telegram**: admins find step-by-step instructions under "Set up Telegram" on `/alerts`: creating the bot with @BotFather, then connecting a person or a group. A one-time link (valid for 15 minutes) finds the chat ID, so nobody has to call the bot API by hand. BlastMesh reads the bot's messages with `getUpdates`, so give it a bot of its own, without a webhook.
 
-`GET /healthz` reports `alerts.status` and answers 503 when the alert loop has stalled.
+`GET /healthz` reports `alerts.status` (`ok`, `starting`, `stalled`, `disabled`, or `unknown` when the database cannot be read) and answers 503 when the alert loop has stalled or cannot be read.
 
 ## Scripts
 
