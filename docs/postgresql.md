@@ -23,6 +23,7 @@ interface Store {
   t: Tables                                      // sqliteTable definitions (pgTable added in step 3)
   transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
   dialect: { usedBytes; isUniqueViolation }      // what SQL cannot express the same way (lockRow added with PostgreSQL)
+  close: () => void                              // also runs on exit, so that the database file is complete
 }
 ```
 

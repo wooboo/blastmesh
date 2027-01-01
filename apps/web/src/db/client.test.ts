@@ -226,7 +226,9 @@ describe('SQLite Store', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-exit-'))
     try {
       const before = process.listeners('exit')
-      await createStore(path.join(dir, 'blastmesh.db'), { runSeed: true })
+      const store = await createStore(path.join(dir, 'blastmesh.db'), { runSeed: true })
+      // The reader holds the WAL only once it has read something.
+      await store.db.select().from(store.t.components)
       const added = process.listeners('exit').filter((l) => !before.includes(l))
       expect(added).toHaveLength(1)
 

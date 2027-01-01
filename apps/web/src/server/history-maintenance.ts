@@ -77,8 +77,8 @@ export function startHistoryMaintenance(): void {
     if (!hasPendingChecks()) return
     void getStore()
       .then((store) => flushChecks(store))
-      .catch(() => {
-        // The last minute of checks is lost.
+      .catch((err) => {
+        console.error('[history] the last minute of checks is lost', err)
       })
   })
   void tick()
