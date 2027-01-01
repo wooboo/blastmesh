@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, max, min, notInArray, or, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, lt, max, min, notInArray, or, sql } from 'drizzle-orm'
 import type { AppDatabase } from '@/db/client'
 import {
   appSettings,
@@ -12,7 +12,6 @@ import {
 import { MAX_CHANGES_PER_COMPONENT } from '@/domain/history'
 import {
   DEFAULT_RETENTION,
-  findRetentionProblem,
   type HistoryRetention,
   type HistoryUsage,
 } from '@/domain/retention'
@@ -116,8 +115,6 @@ export function getRetention(db: AppDatabase): HistoryRetention {
 }
 
 export function saveRetention(db: AppDatabase, retention: HistoryRetention): void {
-  const problem = findRetentionProblem(retention)
-  if (problem) throw new Error(problem)
   const row = { value: retention, updatedAt: new Date().toISOString() }
   db.insert(appSettings)
     .values({ key: RETENTION_KEY, ...row })
@@ -213,7 +210,7 @@ export function pruneHistory(db: AppDatabase, retention: HistoryRetention, nowMs
         .set({ historyFrom: iso })
         .where(
           and(
-            or(isNull(components.historyFrom), lt(components.historyFrom, iso)),
+            sql`coalesce(${components.historyFrom}, ${components.createdAt}) < ${iso}`,
             componentId === undefined ? undefined : eq(components.id, componentId),
           ),
         )
@@ -300,7 +297,7 @@ export function readSeries(
 
   const ids = sql.join(series.map((s) => sql`${s.id}`), sql`, `)
   const points = new Map<number, Array<SeriesPoint>>(series.map((s) => [s.id, []]))
-  const lastAt = new Map<number, number>()
+  const lastOf = new Map<number, { readonly at: number; readonly slot: number }>()
   for (const { step, from, to } of parts) {
     const slot = Math.max(1, Math.ceil(slotSize / Math.max(1, step))) * Math.max(1, step)
     // Numbers are bound as REAL, and a REAL division would not group anything.
@@ -316,12 +313,13 @@ export function readSeries(
     )
     for (const row of rows) {
       const list = points.get(row.series)!
-      const last = lastAt.get(row.series)
-      if (last !== undefined && row.at - last > Math.max(MIN_BREAK, 3 * slot)) {
-        list.push([(last + 1) * 1000, null, null, null])
+      const last = lastOf.get(row.series)
+      // The last point stands for its whole slot, which is longer in a coarser level.
+      if (last && row.at - last.at > Math.max(MIN_BREAK, last.slot + 2 * slot)) {
+        list.push([(last.at + 1) * 1000, null, null, null])
       }
       list.push([row.at * 1000, round(row.avg), round(row.min), round(row.max)])
-      lastAt.set(row.series, row.at)
+      lastOf.set(row.series, { at: row.at, slot })
     }
   }
 
@@ -347,7 +345,8 @@ export function listChecks(
 ): ReadonlyArray<CheckItem> {
   flushChecks(db)
   const { checksDays, statusesDays } = getRetention(db)
-  const isKept = (t: number, days: number) => t >= seconds(nowMs) - days * DAY
+  const valuesFrom = seconds(nowMs) - checksDays * DAY
+  const statusesFrom = seconds(nowMs) - statusesDays * DAY
   return db
     .select({
       t: checks.t,
@@ -362,6 +361,10 @@ export function listChecks(
       and(
         eq(historySeries.componentId, params.componentId),
         sql`${checks.t} BETWEEN ${seconds(params.startMs)} AND ${seconds(params.endMs)}`,
+        or(
+          and(gte(checks.t, valuesFrom), isNotNull(checks.value)),
+          and(gte(checks.t, statusesFrom), isNotNull(checks.status)),
+        ),
       ),
     )
     .orderBy(sql`${checks.t} DESC`)
@@ -370,8 +373,8 @@ export function listChecks(
     .map((r) => ({
       at: r.t * 1000,
       key: r.key,
-      value: isKept(r.t, checksDays) ? r.value : null,
-      statusTags: isKept(r.t, statusesDays) ? (r.status?.split('+') ?? []) : [],
+      value: r.t >= valuesFrom ? r.value : null,
+      statusTags: r.t >= statusesFrom ? (r.status?.split('+') ?? []) : [],
     }))
 }
 
@@ -387,12 +390,6 @@ export function readUsage(db: AppDatabase, nowMs: number): HistoryUsage {
   const recentDays = recent.first ? (nowMs - Date.parse(recent.first)) / (DAY * 1000) : 1
   return {
     usedBytes: (pragma('page_count') - pragma('freelist_count')) * pragma('page_size'),
-    checks: countOf(sql`SELECT count(*) AS n FROM checks`),
-    averages: listSteps(db).map((step) => ({
-      stepMinutes: step / 60,
-      rows: countOf(sql`SELECT count(*) AS n FROM check_averages WHERE step = ${step}`),
-    })),
-    changes: countOf(sql`SELECT count(*) AS n FROM component_history`),
     // As in the last hour.
     checksPerDay: 24 * countOf(sql`SELECT count(*) AS n FROM checks WHERE t >= ${seconds(nowMs) - 3600}`),
     changesPerDay: Math.ceil(recent.n / Math.max(1, recentDays)),

@@ -112,9 +112,6 @@ export const BYTES_PER_ROW = { check: 24, average: 26, change: 400 }
 export interface HistoryUsage {
   /** Size of the whole database without free pages. */
   readonly usedBytes: number
-  readonly checks: number
-  readonly averages: ReadonlyArray<{ readonly stepMinutes: number; readonly rows: number }>
-  readonly changes: number
   readonly checksPerDay: number
   readonly changesPerDay: number
   /** Measurements with their own average. */

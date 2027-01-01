@@ -1,22 +1,20 @@
 import { getDb, type AppDatabase } from '@/db/client'
-import type { HistoryRetention } from '@/domain/retention'
+import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
 import { flushChecks, getRetention, pruneHistory, rollUp, saveRetention } from './measurements'
 
 const FLUSH_MS = 60_000
 const PRUNE_MS = 60 * 60_000
 const GLOBAL_KEY = '__blastmesh_history_maintenance__'
 
-function compactHistory(db: AppDatabase, retention: HistoryRetention): void {
-  const nowMs = Date.now()
-  rollUp(db, retention, nowMs)
-  pruneHistory(db, retention, nowMs)
-}
-
-/** New levels are averaged from the old ones before those are deleted. */
+/** New levels are averaged from the old ones before those are deleted, all up to the same time. */
 export function changeRetention(db: AppDatabase, retention: HistoryRetention): void {
-  rollUp(db, getRetention(db), Date.now())
+  const problem = findRetentionProblem(retention)
+  if (problem) throw new Error(problem)
+  const nowMs = Date.now()
+  rollUp(db, getRetention(db), nowMs)
+  rollUp(db, retention, nowMs)
   saveRetention(db, retention)
-  compactHistory(db, retention)
+  pruneHistory(db, retention, nowMs)
 }
 
 /** Writes the checks once a minute, averages finished periods, and deletes old rows once an hour. */
@@ -28,11 +26,11 @@ export function startHistoryMaintenance(): void {
     try {
       const db = getDb()
       const nowMs = Date.now()
+      const retention = getRetention(db)
+      rollUp(db, retention, nowMs)
       if (nowMs - prunedAt >= PRUNE_MS) {
-        compactHistory(db, getRetention(db))
+        pruneHistory(db, retention, nowMs)
         prunedAt = nowMs
-      } else {
-        rollUp(db, getRetention(db), nowMs)
       }
     } catch (err) {
       console.error('[history] maintenance failed', err)

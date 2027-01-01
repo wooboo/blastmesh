@@ -11,7 +11,6 @@ import {
   listChecks,
   pruneHistory,
   readSeries,
-  readUsage,
   recordCheck,
   rollUp,
   saveRetention,
@@ -94,6 +93,10 @@ describe('history of checks', () => {
     compact(now, retention)
     const kept = listChecks(db, { componentId: id, startMs: START, endMs: now, limit: 999 }, now)
     expect(kept).toHaveLength(3 * 24)
+    // Expired, but not deleted yet.
+    const later = now + 2 * DAY + 60 * MIN
+    const range = { componentId: id, startMs: START, endMs: later, limit: 999 }
+    expect(listChecks(db, range, later)).toHaveLength(23)
     expect(kept.filter((c) => c.value !== null)).toHaveLength(checksDays * 24)
     expect(kept.filter((c) => c.statusTags.length > 0)).toHaveLength(statusesDays * 24)
     expect(rowsOf(3600)).toHaveLength(5 * 24)
@@ -130,18 +133,21 @@ describe('history of checks', () => {
 
     const day = series(now - 6 * 60 * MIN, now)
     expect(day.filter(([, v]) => v === null)).toHaveLength(1)
+    // No break where hours pass into 5 minutes.
+    const seam = START + 6 * DAY + 180 * MIN
+    expect(series(seam - DAY / 2, seam + DAY / 2).filter(([, v]) => v === null)).toEqual([])
     // Long ago only the hours are left.
     expect(series(START + DAY, START + DAY + 180 * MIN).map(([, v]) => v)).toEqual([24, 25, 26, 27])
   })
 
   it('keeps a failed check without counting it as a measurement', () => {
     recordCheck(db, { componentId: id, values: [[KEY, null]], statusSlugs: ['probe.status.down'] }, START)
-    recordCheck(db, { componentId: id, values: [], statusSlugs: [] }, START + 1000)
+    recordCheck(db, { componentId: id, values: [], statusSlugs: ['probe.status.up'] }, START + 1000)
     compact(START + 10 * MIN)
     expect(rowsOf(300)).toEqual([])
     const listed = listChecks(db, { componentId: id, startMs: START, endMs: START + MIN, limit: 9 }, START)
     expect(listed.map((c) => [c.key, c.value, c.statusTags])).toEqual([
-      ['', null, []],
+      ['', null, ['probe.status.up']],
       [KEY, null, ['probe.status.down']],
     ])
   })
@@ -161,7 +167,7 @@ describe('history of checks', () => {
     }
     changeRetention(db, next)
     expect(getRetention(db)).toEqual(next)
-    expect(readUsage(db, now).averages.map((a) => a.stepMinutes)).toEqual([10, 120])
+    expect(db.all(sql`SELECT DISTINCT step FROM check_averages`)).toEqual([{ step: 600 }, { step: 7200 }])
     // Checks reach back two days; the averages of 5 minutes reach back all ten.
     expect(rowsOf(600).length).toBeGreaterThanOrEqual(1440)
     expect(rowsOf(600).every((r) => r.n === 20)).toBe(true)
@@ -211,6 +217,8 @@ it('keeps changes by age and remembers since when it knows', async () => {
 
   const { entries, recordedFrom } = await run(repo.listHistoryOfComponents([id], null))
   expect(entries.map((e) => [e.tagsAdded, e.fieldChanges])).toEqual([[['probe-down'], []]])
+  const unchanged = db.select().from(components).all().find((c) => c.id !== id)!
+  expect((await run(repo.listHistoryOfComponents([unchanged.id], null))).recordedFrom.get(unchanged.id)).toBe(unchanged.createdAt)
   const knownDays = (Date.now() - Date.parse(recordedFrom.get(id)!)) / DAY
   expect(Math.round(knownDays)).toBe(DEFAULT_RETENTION.changesDays)
 })
