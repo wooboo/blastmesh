@@ -2,9 +2,10 @@ import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Store } from '@/db/client'
 import { createTestStore, type TestStore } from '@/db/test-store'
+import { DEFAULT_RETENTION } from '@/domain/retention'
 import type { SessionUser } from '@/domain/schema'
-import { changeRetention } from './history-maintenance'
-import { flushChecks, listChecksTx, queueCheck, withAllChecks } from './measurements'
+import { changeRetention, runMaintenanceTick } from './history-maintenance'
+import { flushChecks, hasPendingChecks, listChecksTx, queueCheck } from './measurements'
 import { subscribeMeshEvents } from './realtime'
 import { BlastMeshRepo, makeRepo } from './repo'
 import {
@@ -914,9 +915,45 @@ describe('async flushChecks', () => {
       endMs: baseMs + 60_000,
       limit: 10,
     }
-    const rows = await withAllChecks(store, (tx) =>
+    expect(hasPendingChecks()).toBe(false)
+    const rows = await store.transaction((tx) =>
       listChecksTx(tx, store.t, params, baseMs + 60_000),
     )
     expect(rows.map((r) => r.value)).toEqual([33, 22, 11])
+  })
+
+  it.each([
+    ['maintenance', (store: Store, nowMs: number) => runMaintenanceTick(store, nowMs, true)],
+    [
+      'a change of the retention',
+      (store: Store, nowMs: number) => changeRetention(store, DEFAULT_RETENTION, nowMs),
+    ],
+  ])('averages every waiting check when a history read fails during %s', async (_, maintain) => {
+    const { run, runExit, store } = await setup()
+    const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    const now = Math.floor(Date.now() / 300_000) * 300_000
+    const check = (value: number) =>
+      ({ componentId: id, values: [[LATENCY, value]], statusSlugs: [] }) as const
+    for (let i = 1; i <= 10; i++) {
+      // Another period each time, because a period is averaged only once.
+      const end = now + i * 300_000
+      queueCheck(check(10), end - 90_000)
+      await flushChecks(store)
+      queueCheck(check(20), end - 30_000)
+      const [missing] = await Promise.all([
+        runExit((s) => s.getNodeHistory({ componentId: 'deleted', startMs: null, endMs: null })),
+        // A little later each time.
+        (async () => {
+          for (let n = 0; n < i * 2; n++) await Promise.resolve()
+          await maintain(store, end)
+        })(),
+      ])
+      expect(Exit.isFailure(missing)).toBe(true)
+      const averages = await store.db.select().from(store.t.checkAverages)
+      expect(averages.find((a) => a.step === 300 && a.t === end / 1000 - 300)).toMatchObject({
+        n: 2,
+        sum: 30,
+      })
+    }
   })
 })

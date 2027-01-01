@@ -61,19 +61,16 @@ export function queueCheck(check: CheckToQueue, nowMs: number = Date.now()): voi
 /** Runs `f` in a transaction that first writes the waiting checks, so `f` sees all of them. */
 export async function withAllChecks<A>(store: Store, f: (tx: TxDb) => Promise<A>): Promise<A> {
   const state = pendingState()
-  let batch: Array<PendingCheck> = []
-  try {
-    return await store.transaction(async (tx) => {
-      batch = state.queue
-      state.queue = []
-      await writeChecksTx(tx, store.t, batch)
-      return f(tx)
-    })
-  } catch (error) {
-    // Not saved, so they wait again, before any that came later.
-    state.queue = [...batch, ...state.queue]
-    throw error
-  }
+  let batch: ReadonlyArray<PendingCheck> = []
+  const result = await store.transaction(async (tx) => {
+    batch = [...state.queue]
+    await writeChecksTx(tx, store.t, batch)
+    return f(tx)
+  })
+  // They wait until the commit, so that a failure loses none and everyone can see them waiting.
+  const written = new Set(batch)
+  state.queue = state.queue.filter((check) => !written.has(check))
+  return result
 }
 
 export async function flushChecks(store: Store): Promise<void> {
