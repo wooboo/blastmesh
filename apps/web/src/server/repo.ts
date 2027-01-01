@@ -20,6 +20,7 @@ import {
 } from '@/domain/history'
 import type {
   CheckItem,
+  SeriesPoint,
   ComponentHistoryEntry,
   ComponentHistoryKind,
   ComponentItem,
@@ -58,7 +59,14 @@ import {
   type ComputedFieldRule,
   type TagComputedRule,
 } from '@/domain/schema'
-import { listChecks, readSeries, recordCheck } from './measurements'
+import {
+  flushFullQueue,
+  listChecksTx,
+  queueCheck,
+  readSeriesTx,
+  withAllChecks,
+  type CheckToQueue,
+} from './measurements'
 
 export interface SelectedGraph {
   readonly graph: GraphItem
@@ -92,6 +100,8 @@ export interface ComponentEdit {
     /** Uses 'probe' when true; otherwise 'tags' if tags changed, else 'fields'. */
     readonly probe?: boolean
   }
+  /** The check that reported this, kept whether or not it changed anything. */
+  readonly check?: Omit<CheckToQueue, 'componentId'>
 }
 
 export interface ComponentChangeResult<E extends ComponentEdit = ComponentEdit> {
@@ -169,11 +179,20 @@ export interface ChangeDependencyFn {
   ): Effect.Effect<DependencyChangeResult<E> | null, DomainError>
 }
 
-/** Entries of several components, oldest first, and since when each was recorded. */
-export interface HistoryOfComponents {
-  readonly entries: ReadonlyArray<ComponentHistoryEntry>
-  readonly recordedFrom: ReadonlyMap<string, string>
+/** Without a start: since the oldest record. Without an end: until now. */
+export interface PeriodInput {
+  readonly startMs: number | null
+  readonly endMs: number | null
 }
+
+/** The period that was read, and when. */
+export interface ReadPeriod {
+  readonly nowMs: number
+  readonly startMs: number
+  readonly endMs: number
+}
+
+type SeriesOfComponents = Awaited<ReturnType<typeof readSeriesTx>>
 
 export interface BlastMeshRepoShape {
   readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
@@ -301,31 +320,39 @@ export interface BlastMeshRepoShape {
     target: { readonly id: string } | { readonly graph: string | undefined; readonly slug: string },
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, NotFoundError | DbError>
-  /** The components of the graph that `pickGraph` finds with their history, from the same moment. */
-  readonly getGraphHistory: (
-    graph: string,
-    sinceIso: string | null,
-  ) => Effect.Effect<
-    HistoryOfComponents & {
+  /**
+   * The components of the graph that `pickGraph` finds, with their history and the measurements
+   * of these keys, all from the same moment. Entries are oldest first and reach up to now.
+   */
+  readonly getGraphHistory: (params: {
+    readonly graph: string
+    readonly period: PeriodInput
+    readonly keys: ReadonlyArray<string>
+  }) => Effect.Effect<
+    ReadPeriod & {
       readonly components: ReadonlyArray<ComponentItem>
       readonly tags: ReadonlyArray<TagItem>
+      readonly entries: ReadonlyArray<ComponentHistoryEntry>
+      /** Since when the entries of each component are complete. */
+      readonly recordedFrom: ReadonlyMap<string, string>
+      readonly series: SeriesOfComponents
     },
     NotFoundError | DbError
   >
-  readonly listHistoryOfComponents: (
-    componentIds: ReadonlyArray<string>,
-    sinceIso: string | null,
-  ) => Effect.Effect<HistoryOfComponents, DbError>
-  /** Keeps a check with its status, whether or not anything changed. */
-  readonly recordCheck: (
-    check: Parameters<typeof recordCheck>[1],
-  ) => Effect.Effect<void, DbError>
-  readonly readSeries: (
-    params: Parameters<typeof readSeries>[1],
-  ) => Effect.Effect<Awaited<ReturnType<typeof readSeries>>, DbError>
-  readonly listChecks: (
-    params: Parameters<typeof listChecks>[1],
-  ) => Effect.Effect<ReadonlyArray<CheckItem>, DbError>
+  /** The same for one component, with all its measurements and its latest checks. */
+  readonly getNodeHistory: (params: {
+    readonly componentId: string
+    readonly period: PeriodInput
+    readonly checksLimit: number
+  }) => Effect.Effect<
+    ReadPeriod & {
+      readonly entries: ReadonlyArray<ComponentHistoryEntry>
+      readonly recordedFrom: string
+      readonly series: Readonly<Record<string, ReadonlyArray<SeriesPoint>>>
+      readonly checks: ReadonlyArray<CheckItem>
+    },
+    NotFoundError | DbError
+  >
 }
 
 export class BlastMeshRepo extends Context.Service<
@@ -593,7 +620,7 @@ async function ensureTagTx(
   return mapTagRow(existing!)
 }
 
-/** Records what changed. Measurements do not count; `recordCheck` keeps those. */
+/** Records what changed. Measurements do not count; `queueCheck` keeps those. */
 async function recordHistoryTx(
   tx: TxDb,
   t: Tables,
@@ -635,9 +662,8 @@ async function readHistory(
   db: ReadDb,
   t: Tables,
   componentIds: ReadonlyArray<string>,
-  sinceIso: string | null,
-): Promise<HistoryOfComponents> {
-  if (componentIds.length === 0) return { entries: [], recordedFrom: new Map() }
+  input: PeriodInput,
+) {
   const ids = [...componentIds]
   const rows = await db
     .select({
@@ -652,15 +678,27 @@ async function readHistory(
     .select()
     .from(t.componentHistory)
     .where(
-      sinceIso === null
+      input.startMs === null
         ? ofComponents
-        : and(ofComponents, gte(t.componentHistory.createdAt, sinceIso)),
+        : and(
+            ofComponents,
+            gte(t.componentHistory.createdAt, new Date(input.startMs).toISOString()),
+          ),
     )
     .orderBy(asc(t.componentHistory.createdAt))
-  return {
-    entries: entries.map(mapHistoryRow),
-    recordedFrom: new Map(rows.map((r) => [r.id, r.historyFrom ?? r.createdAt])),
+  const recordedFrom = new Map(rows.map((r) => [r.id, r.historyFrom ?? r.createdAt]))
+  const nowMs = Date.now()
+  const startMs =
+    input.startMs ??
+    [...recordedFrom.values()]
+      .map((iso) => Date.parse(iso))
+      .reduce((a, b) => Math.min(a, b), nowMs - 60_000)
+  const period: ReadPeriod = {
+    nowMs,
+    startMs,
+    endMs: Math.max(startMs + 1_000, input.endMs ?? nowMs),
   }
+  return { entries: entries.map(mapHistoryRow), recordedFrom, period }
 }
 
 /** Tag ids by the component or dependency they belong to. */
@@ -738,7 +776,7 @@ async function readGraphs(db: ReadDb, t: Tables): Promise<ReadonlyArray<GraphIte
   return rows.map(mapGraphRow)
 }
 
-/** The graph with this slug or id, or else the default one, or else the oldest. */
+/** The graph with this slug or id, or the default one when none is given; or else the oldest. */
 export function pickGraph(graphs: ReadonlyArray<GraphItem>, slugOrId?: string): SelectedGraph {
   const wanted = slugOrId?.trim().toLowerCase()
   const graph =
@@ -818,8 +856,8 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     options?: { readonly includeGraph?: boolean },
   ) =>
     Effect.tryPromise({
-      try: () =>
-        store.transaction(async (tx) => {
+      try: async () => {
+        const result = await store.transaction(async (tx) => {
           const [row] =
             'id' in target
               ? await tx
@@ -936,14 +974,17 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             tagChanged,
             edit,
           }
-          if (options?.includeGraph) {
-            return {
-              ...base,
-              graphState: await readGraphState(tx, t, row.graphId),
-            }
-          }
-          return base
-        }),
+          const answer = options?.includeGraph
+            ? { ...base, graphState: await readGraphState(tx, t, row.graphId) }
+            : base
+          // Last, when only the commit can still fail, but inside the transaction, so that no
+          // reader sees the change without its check.
+          if (edit.check) queueCheck({ componentId: component.id, ...edit.check })
+          return answer
+        })
+        if (result?.edit.check) await flushFullQueue(store)
+        return result
+      },
       catch: (cause): DomainError =>
         isDomainError(cause)
           ? cause
@@ -2200,41 +2241,60 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         catch: notFoundOr('Failed to list component history'),
       }),
 
-    getGraphHistory: (slugOrId, sinceIso) =>
+    getGraphHistory: ({ graph: slugOrId, period: input, keys }) =>
       Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
+        try: () => {
+          const read = async (tx: TxDb) => {
             const { graph } = pickGraph(await readGraphs(tx, t), slugOrId)
             const components = await readComponents(tx, t, graph.id)
-            const history = await readHistory(tx, t, components.map((c) => c.id), sinceIso)
-            return { ...history, components, tags: await readTags(tx, t, graph.id) }
-          }),
+            const componentIds = components.map((c) => c.id)
+            const { entries, recordedFrom, period } = await readHistory(tx, t, componentIds, input)
+            return {
+              ...period,
+              components,
+              tags: await readTags(tx, t, graph.id),
+              entries,
+              recordedFrom,
+              series:
+                keys.length === 0
+                  ? new Map()
+                  : await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
+            }
+          }
+          return keys.length === 0 ? store.transaction(read) : withAllChecks(store, read)
+        },
         catch: notFoundOr('Failed to load the history of a graph'),
       }),
 
-    listHistoryOfComponents: (componentIds, sinceIso) =>
+    getNodeHistory: ({ componentId, period: input, checksLimit }) =>
       Effect.tryPromise({
-        try: () => store.transaction((tx) => readHistory(tx, t, componentIds, sinceIso)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list the history of components', cause }),
-      }),
-
-    recordCheck: (check) =>
-      Effect.tryPromise({
-        try: () => recordCheck(store, check),
-        catch: (cause) => new DbError({ message: 'Failed to record a check', cause }),
-      }),
-
-    readSeries: (params) =>
-      Effect.tryPromise({
-        try: () => readSeries(store, params),
-        catch: (cause) => new DbError({ message: 'Failed to read measurements', cause }),
-      }),
-
-    listChecks: (params) =>
-      Effect.tryPromise({
-        try: () => listChecks(store, params),
-        catch: (cause) => new DbError({ message: 'Failed to list checks', cause }),
+        try: () =>
+          withAllChecks(store, async (tx) => {
+            const { entries, recordedFrom, period } = await readHistory(tx, t, [componentId], input)
+            const from = recordedFrom.get(componentId)
+            if (from === undefined) {
+              throw new NotFoundError({ entity: 'Component', id: componentId })
+            }
+            const series = await readSeriesTx(
+              tx,
+              t,
+              { ...period, componentIds: [componentId], keys: null },
+              period.nowMs,
+            )
+            return {
+              ...period,
+              entries,
+              recordedFrom: from,
+              series: series.get(componentId) ?? {},
+              checks: await listChecksTx(
+                tx,
+                t,
+                { ...period, componentId, limit: checksLimit },
+                period.nowMs,
+              ),
+            }
+          }),
+        catch: notFoundOr('Failed to load the history of a component'),
       }),
 
     getTagScheduleById: (id) =>

@@ -366,18 +366,6 @@ const TAG_SLUG_RE = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
 /** Newest checks listed for one component. */
 const LISTED_CHECKS = 200
 
-/** A period without a start begins with the oldest record. */
-function resolvePeriod(
-  input: { readonly startMs: number | null; readonly endMs: number | null },
-  recordedFrom: ReadonlyArray<string>,
-) {
-  const nowMs = Date.now()
-  const startMs =
-    input.startMs ??
-    recordedFrom.map((iso) => Date.parse(iso)).reduce((a, b) => Math.min(a, b), nowMs - 60_000)
-  return { nowMs, startMs, endMs: Math.max(startMs + 1_000, input.endMs ?? nowMs) }
-}
-
 function assertValidTagStyle(color: string | null, lineWidth: number | null): void {
   if (color !== null && !parseHexColor(color)) {
     throw new ValidationError({
@@ -1923,22 +1911,23 @@ export const BlastMeshServiceLive = Layer.effect(
                   message: `"${slug}" reports through check-ins, so probe results are ignored.`,
                 })
               }
-              return buildStatusEdit(user, component, tags, {
-                statusTags: statusSlugs,
-                managedTags: input.managedTags,
-                autoCreateTag: autoCreateTag && (() => autoCreateTag),
-                customFields: input.customFields,
-              })
+              return {
+                ...buildStatusEdit(user, component, tags, {
+                  statusTags: statusSlugs,
+                  managedTags: input.managedTags,
+                  autoCreateTag: autoCreateTag && (() => autoCreateTag),
+                  customFields: input.customFields,
+                }),
+                check: {
+                  values: Object.entries(input.customFields ?? {})
+                    .filter(([key]) => isLatencyKey(key))
+                    .map(([key, v]) => [key, typeof v === 'number' ? v : null] as const),
+                  statusSlugs,
+                },
+              }
             },
           )
           const result = toProbeStatusResult(changed)
-          yield* repo.recordCheck({
-            componentId: result.componentId,
-            values: Object.entries(input.customFields ?? {})
-              .filter(([key]) => isLatencyKey(key))
-              .map(([key, v]) => [key, typeof v === 'number' ? v : null] as const),
-            statusSlugs,
-          })
           publishStatusResult(result.slug, changed.edit.statusSlugs)
           return result
         }),
@@ -1994,21 +1983,19 @@ export const BlastMeshServiceLive = Layer.effect(
                   message: `"${slug}" does not expect check-ins. Set its custom field checkin.max_age_minutes first.`,
                 })
               }
-              return buildStatusEdit(CHECKIN_ACTOR, component, tags, {
-                statusTags: [statusSlug],
-                managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
-                autoCreateTag: () =>
-                  up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE,
-                customFields,
-              })
+              return {
+                ...buildStatusEdit(CHECKIN_ACTOR, component, tags, {
+                  statusTags: [statusSlug],
+                  managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
+                  autoCreateTag: () =>
+                    up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE,
+                  customFields,
+                }),
+                check: { values: [], statusSlugs: [statusSlug] },
+              }
             },
           )
           const res = toProbeStatusResult(changed)
-          yield* repo.recordCheck({
-            componentId: res.componentId,
-            values: [],
-            statusSlugs: [statusSlug],
-          })
           publishStatusResult(res.slug, changed.edit.statusSlugs)
           return res
         }),
@@ -2269,59 +2256,35 @@ export const BlastMeshServiceLive = Layer.effect(
         repo.listComponentHistory({ id: componentId }, limit),
 
       getMeshHistory: (input) =>
-        Effect.gen(function* () {
-          // All entries up to now: the past is worked out backwards from the current state.
-          const { components, tags, entries, recordedFrom } = yield* repo.getGraphHistory(
-            input.graph,
-            input.startMs === null ? null : new Date(input.startMs).toISOString(),
-          )
-          const componentIds = components.map((c) => c.id)
-          const period = resolvePeriod(input, [...recordedFrom.values()])
-          const keys = input.fields.filter(isLatencyKey)
-          const series =
-            keys.length === 0 ? new Map() : yield* repo.readSeries({ ...period, componentIds, keys })
-          return buildMeshHistory({
-            ...period,
-            components,
-            tags,
-            entries,
-            recordedFrom,
-            series,
-            tagSlugs: input.tags,
-            fieldKeys: input.fields,
+        repo
+          .getGraphHistory({
+            graph: input.graph,
+            period: input,
+            keys: input.fields.filter(isLatencyKey),
           })
-        }),
+          .pipe(
+            Effect.map((history) =>
+              buildMeshHistory({ ...history, tagSlugs: input.tags, fieldKeys: input.fields }),
+            ),
+          ),
 
       getNodeHistory: (input) =>
-        Effect.gen(function* () {
-          const { componentId } = input
-          const { entries: all, recordedFrom } = yield* repo.listHistoryOfComponents(
-            [componentId],
-            input.startMs === null ? null : new Date(input.startMs).toISOString(),
-          )
-          const from = recordedFrom.get(componentId)
-          if (from === undefined) {
-            return yield* new NotFoundError({ entity: 'Component', id: componentId })
-          }
-          const { entries, completeFromMs } = limitChanges(all)
-          const period = resolvePeriod(input, [...recordedFrom.values()])
-          const series = yield* repo.readSeries({
-            ...period,
-            componentIds: [componentId],
-            keys: null,
+        repo
+          .getNodeHistory({
+            componentId: input.componentId,
+            period: input,
+            checksLimit: LISTED_CHECKS,
           })
-          return {
-            ...period,
-            entries: [...entries].reverse(),
-            recordedFromMs: Math.max(Date.parse(from), completeFromMs ?? 0),
-            series: series.get(componentId) ?? {},
-            checks: yield* repo.listChecks({
-              ...period,
-              componentId,
-              limit: LISTED_CHECKS,
+          .pipe(
+            Effect.map(({ recordedFrom, entries: all, ...history }) => {
+              const { entries, completeFromMs } = limitChanges(all)
+              return {
+                ...history,
+                entries: [...entries].reverse(),
+                recordedFromMs: Math.max(Date.parse(recordedFrom), completeFromMs ?? 0),
+              }
             }),
-          }
-        }),
+          ),
 
       listNodeHistoryBySlug: (slug, limit = 100, graphSlug) =>
         repo.listComponentHistory({ graph: graphSlug, slug: slug.trim().toLowerCase() }, limit),

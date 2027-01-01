@@ -19,9 +19,10 @@ interface PendingCheck {
   readonly status: string
 }
 
-interface PendingState {
-  readonly queue: Array<PendingCheck>
-  flushing: Promise<void> | null
+export interface CheckToQueue {
+  readonly componentId: string
+  readonly values: ReadonlyArray<readonly [key: string, value: number | null]>
+  readonly statusSlugs: ReadonlyArray<string>
 }
 
 const GLOBAL_KEY = '__blastmesh_pending_checks__'
@@ -29,10 +30,10 @@ const GLOBAL_KEY = '__blastmesh_pending_checks__'
 const MAX_PENDING = 1_000
 
 // On globalThis: the boot plugin and the route handlers can live in separate bundles.
-function pendingState(): PendingState {
+function pendingState(): { queue: Array<PendingCheck> } {
   const g = globalThis as Record<string, unknown>
-  g[GLOBAL_KEY] ??= { queue: [], flushing: null } satisfies PendingState
-  return g[GLOBAL_KEY] as PendingState
+  g[GLOBAL_KEY] ??= { queue: [] }
+  return g[GLOBAL_KEY] as { queue: Array<PendingCheck> }
 }
 
 export function hasPendingChecks(): boolean {
@@ -43,15 +44,7 @@ export function hasPendingChecks(): boolean {
  * Keeps one check in memory until the next flush. Writing each on its own would rewrite the same
  * page of the database again and again. A crash loses a minute of checks, but no change of a status.
  */
-export async function recordCheck(
-  store: Store,
-  check: {
-    readonly componentId: string
-    readonly values: ReadonlyArray<readonly [key: string, value: number | null]>
-    readonly statusSlugs: ReadonlyArray<string>
-  },
-  nowMs: number = Date.now(),
-): Promise<void> {
+export function queueCheck(check: CheckToQueue, nowMs: number = Date.now()): void {
   const { queue } = pendingState()
   const values = check.values.length > 0 ? check.values : [['', null] as const]
   for (const [key, value] of values) {
@@ -63,76 +56,83 @@ export async function recordCheck(
       status: [...check.statusSlugs].sort().join('+'),
     })
   }
-  if (queue.length >= MAX_PENDING) await flushChecks(store)
+}
+
+/** Runs `f` in a transaction that first writes the waiting checks, so `f` sees all of them. */
+export async function withAllChecks<A>(store: Store, f: (tx: TxDb) => Promise<A>): Promise<A> {
+  const state = pendingState()
+  let batch: Array<PendingCheck> = []
+  try {
+    return await store.transaction(async (tx) => {
+      batch = state.queue
+      state.queue = []
+      await writeChecksTx(tx, store.t, batch)
+      return f(tx)
+    })
+  } catch (error) {
+    // Not saved, so they wait again, before any that came later.
+    state.queue = [...batch, ...state.queue]
+    throw error
+  }
 }
 
 export async function flushChecks(store: Store): Promise<void> {
-  const state = pendingState()
-  // Serialize flushes so two overlapping calls never write the same queued prefix twice.
-  while (state.flushing) {
-    await state.flushing.catch(() => {})
+  if (hasPendingChecks()) await withAllChecks(store, async () => {})
+}
+
+export async function flushFullQueue(store: Store): Promise<void> {
+  if (pendingState().queue.length >= MAX_PENDING) await flushChecks(store)
+}
+
+async function writeChecksTx(
+  tx: TxDb,
+  t: Tables,
+  batch: ReadonlyArray<PendingCheck>,
+): Promise<void> {
+  if (batch.length === 0) return
+  const seriesKey = (componentId: string, key: string) => `${componentId}\n${key}`
+  const seriesIds = new Map(
+    (await tx.select().from(t.historySeries)).map((s) => [seriesKey(s.componentId, s.key), s.id]),
+  )
+  const statusIds = new Map(
+    (await tx.select().from(t.historyStatuses)).map((s) => [s.slug, s.id]),
+  )
+  const byKey = new Map<
+    string,
+    { readonly t: number; readonly series: number; readonly value: number | null; readonly status: number | null }
+  >()
+  for (const { t: ts, componentId, key, value, status } of batch) {
+    let series = seriesIds.get(seriesKey(componentId, key))
+    if (series === undefined) {
+      await tx.insert(t.historySeries).values({ componentId, key }).onConflictDoNothing()
+      const [row] = await tx
+        .select()
+        .from(t.historySeries)
+        .where(and(eq(t.historySeries.componentId, componentId), eq(t.historySeries.key, key)))
+      series = row!.id
+      seriesIds.set(seriesKey(componentId, key), series)
+    }
+    let statusId = status === '' ? null : statusIds.get(status)
+    if (statusId === undefined) {
+      await tx.insert(t.historyStatuses).values({ slug: status }).onConflictDoNothing()
+      const [row] = await tx
+        .select()
+        .from(t.historyStatuses)
+        .where(eq(t.historyStatuses.slug, status))
+      statusId = row!.id
+      statusIds.set(status, statusId)
+    }
+    byKey.set(`${ts}\n${series}`, { t: ts, series, value, status: statusId })
   }
-  if (state.queue.length === 0) return
-
-  const run = (async () => {
-    const batch = state.queue.slice()
-    await store.transaction(async (tx) => {
-      const { t } = store
-      const seriesKey = (componentId: string, key: string) => `${componentId}\n${key}`
-      const seriesIds = new Map(
-        (await tx.select().from(t.historySeries)).map((s) => [seriesKey(s.componentId, s.key), s.id]),
-      )
-      const statusIds = new Map(
-        (await tx.select().from(t.historyStatuses)).map((s) => [s.slug, s.id]),
-      )
-      const byKey = new Map<
-        string,
-        { readonly t: number; readonly series: number; readonly value: number | null; readonly status: number | null }
-      >()
-      for (const { t: ts, componentId, key, value, status } of batch) {
-        let series = seriesIds.get(seriesKey(componentId, key))
-        if (series === undefined) {
-          await tx.insert(t.historySeries).values({ componentId, key }).onConflictDoNothing()
-          const [row] = await tx
-            .select()
-            .from(t.historySeries)
-            .where(and(eq(t.historySeries.componentId, componentId), eq(t.historySeries.key, key)))
-          series = row!.id
-          seriesIds.set(seriesKey(componentId, key), series)
-        }
-        let statusId = status === '' ? null : statusIds.get(status)
-        if (statusId === undefined) {
-          await tx.insert(t.historyStatuses).values({ slug: status }).onConflictDoNothing()
-          const [row] = await tx
-            .select()
-            .from(t.historyStatuses)
-            .where(eq(t.historyStatuses.slug, status))
-          statusId = row!.id
-          statusIds.set(status, statusId)
-        }
-        byKey.set(`${ts}\n${series}`, { t: ts, series, value, status: statusId })
-      }
-      const rows = Array.from(byKey.values()).sort((a, b) => a.t - b.t || a.series - b.series)
-      for (let i = 0; i < rows.length; i += 500) {
-        await tx
-          .insert(t.checks)
-          .values(rows.slice(i, i + 500))
-          .onConflictDoUpdate({
-            target: [t.checks.t, t.checks.series],
-            set: { value: sql`excluded.value`, status: sql`excluded.status` },
-          })
-      }
-    })
-    // Only now: after an error the batch stays queued to be tried again,
-    // and anything pushed during the flush stays after it.
-    state.queue.splice(0, batch.length)
-  })()
-
-  state.flushing = run
-  try {
-    await run
-  } finally {
-    state.flushing = null
+  const rows = Array.from(byKey.values()).sort((a, b) => a.t - b.t || a.series - b.series)
+  for (let i = 0; i < rows.length; i += 500) {
+    await tx
+      .insert(t.checks)
+      .values(rows.slice(i, i + 500))
+      .onConflictDoUpdate({
+        target: [t.checks.t, t.checks.series],
+        set: { value: sql`excluded.value`, status: sql`excluded.status` },
+      })
   }
 }
 
@@ -338,176 +338,170 @@ const round = (v: number) => (Math.abs(v) >= 10 ? Math.round(v) : Math.round(v *
  * Measurements of components in a period, as `componentId` → key → points. Uses the finest level
  * the chart can show, and the other levels where that one has nothing yet or any more.
  */
-export async function readSeries(
-  store: Store,
+export async function readSeriesTx(
+  tx: TxDb,
+  t: Tables,
   params: {
     readonly componentIds: ReadonlyArray<string>
     readonly keys: ReadonlyArray<string> | null
     readonly startMs: number
     readonly endMs: number
   },
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): Promise<ReadonlyMap<string, Readonly<Record<string, ReadonlyArray<SeriesPoint>>>>> {
-  await flushChecks(store)
   if (params.componentIds.length === 0) return new Map()
 
   const wanted = params.keys
-  return store.transaction(async (tx) => {
-    const { t } = store
-    const series = (
-      await tx
-        .select()
-        .from(t.historySeries)
-        .where(inArray(t.historySeries.componentId, [...params.componentIds]))
-    ).filter((s) => s.key !== '' && (wanted === null || wanted.includes(s.key)))
-    if (series.length === 0) return new Map()
+  const series = (
+    await tx
+      .select()
+      .from(t.historySeries)
+      .where(inArray(t.historySeries.componentId, [...params.componentIds]))
+  ).filter((s) => s.key !== '' && (wanted === null || wanted.includes(s.key)))
+  if (series.length === 0) return new Map()
 
-    const start = seconds(params.startMs)
-    const end = seconds(params.endMs) + 1
-    const slotSize = Math.max(1, (end - start) / SERIES_POINTS)
-    const valuesFrom = seconds(nowMs) - (await getRetentionTx(tx, t)).checksDays * DAY
-    const steps = [0, ...(await listStepsTx(tx, t))]
-    const levels: Array<{ step: number; from: number; to: number }> = []
-    for (const step of steps) {
-      const span = await findSpanTx(tx, t, step)
-      if (!span) continue
-      if (step > 0) levels.push({ step, from: span.from, to: span.to + step })
-      else levels.push({ step, from: Math.max(span.from, valuesFrom), to: Infinity })
-    }
-    const best = levels.filter((l) => l.step <= slotSize).length - 1
-    const parts: Array<{ step: number; from: number; to: number }> = []
-    let [covered, coveredTo] = [end, start]
-    const take = (level: (typeof levels)[number], from: number, to: number) => {
-      const part = { step: level.step, from: Math.max(from, level.from), to: Math.min(to, level.to) }
-      if (part.from >= part.to) return
-      parts.push(part)
-      covered = Math.min(covered, part.from)
-      coveredTo = Math.max(coveredTo, part.to)
-    }
-    const first = Math.max(0, best)
-    if (levels[first]) take(levels[first], start, end)
-    // Older than this level keeps: coarser ones. Newer than its last finished period: finer ones.
-    for (const level of levels.slice(first + 1)) take(level, start, covered)
-    for (const level of levels.slice(0, first).reverse()) take(level, coveredTo, end)
-    parts.sort((a, b) => a.from - b.from)
+  const start = seconds(params.startMs)
+  const end = seconds(params.endMs) + 1
+  const slotSize = Math.max(1, (end - start) / SERIES_POINTS)
+  const valuesFrom = seconds(nowMs) - (await getRetentionTx(tx, t)).checksDays * DAY
+  const steps = [0, ...(await listStepsTx(tx, t))]
+  const levels: Array<{ step: number; from: number; to: number }> = []
+  for (const step of steps) {
+    const span = await findSpanTx(tx, t, step)
+    if (!span) continue
+    if (step > 0) levels.push({ step, from: span.from, to: span.to + step })
+    else levels.push({ step, from: Math.max(span.from, valuesFrom), to: Infinity })
+  }
+  const best = levels.filter((l) => l.step <= slotSize).length - 1
+  const parts: Array<{ step: number; from: number; to: number }> = []
+  let [covered, coveredTo] = [end, start]
+  const take = (level: (typeof levels)[number], from: number, to: number) => {
+    const part = { step: level.step, from: Math.max(from, level.from), to: Math.min(to, level.to) }
+    if (part.from >= part.to) return
+    parts.push(part)
+    covered = Math.min(covered, part.from)
+    coveredTo = Math.max(coveredTo, part.to)
+  }
+  const first = Math.max(0, best)
+  if (levels[first]) take(levels[first], start, end)
+  // Older than this level keeps: coarser ones. Newer than its last finished period: finer ones.
+  for (const level of levels.slice(first + 1)) take(level, start, covered)
+  for (const level of levels.slice(0, first).reverse()) take(level, coveredTo, end)
+  parts.sort((a, b) => a.from - b.from)
 
-    const seriesIds = series.map((s) => s.id)
-    const points = new Map<number, Array<SeriesPoint>>(series.map((s) => [s.id, []]))
-    const lastOf = new Map<number, { readonly at: number; readonly slot: number }>()
-    for (const { step, from, to } of parts) {
-      const slot = Math.max(1, Math.ceil(slotSize / Math.max(1, step))) * Math.max(1, step)
-      const rows =
-        step === 0
-          ? await tx
-              .select({
-                slot: sql<number>`cast(floor(${t.checks.t} / (${slot} * 1.0)) as bigint)`,
-                series: t.checks.series,
-                at: min(t.checks.t),
-                avg: sql<number>`avg(${t.checks.value})`,
-                min: sql<number>`min(${t.checks.value})`,
-                max: sql<number>`max(${t.checks.value})`,
-              })
-              .from(t.checks)
-              .where(
-                and(
-                  gte(t.checks.t, from),
-                  lt(t.checks.t, to),
-                  isNotNull(t.checks.value),
-                  inArray(t.checks.series, seriesIds),
-                ),
-              )
-              .groupBy(sql`1`, t.checks.series)
-              .orderBy(sql`1`)
-          : await tx
-              .select({
-                slot: sql<number>`cast(floor(${t.checkAverages.t} / (${slot} * 1.0)) as bigint)`,
-                series: t.checkAverages.series,
-                at: min(t.checkAverages.t),
-                avg: sql<number>`sum(${t.checkAverages.sum}) / sum(${t.checkAverages.n})`,
-                min: sql<number>`min(${t.checkAverages.min})`,
-                max: sql<number>`max(${t.checkAverages.max})`,
-              })
-              .from(t.checkAverages)
-              .where(
-                and(
-                  eq(t.checkAverages.step, step),
-                  gte(t.checkAverages.t, from),
-                  lt(t.checkAverages.t, to),
-                  inArray(t.checkAverages.series, seriesIds),
-                ),
-              )
-              .groupBy(sql`1`, t.checkAverages.series)
-              .orderBy(sql`1`)
-      for (const row of rows) {
-        const at = Number(row.at)
-        const list = points.get(row.series)!
-        const last = lastOf.get(row.series)
-        // The last point stands for its whole slot, which is longer in a coarser level.
-        if (last && at - last.at > Math.max(MIN_BREAK, last.slot + 2 * slot)) {
-          list.push([(last.at + 1) * 1000, null, null, null])
-        }
-        list.push([at * 1000, round(Number(row.avg)), round(Number(row.min)), round(Number(row.max))])
-        lastOf.set(row.series, { at, slot })
+  const seriesIds = series.map((s) => s.id)
+  const points = new Map<number, Array<SeriesPoint>>(series.map((s) => [s.id, []]))
+  const lastOf = new Map<number, { readonly at: number; readonly slot: number }>()
+  for (const { step, from, to } of parts) {
+    const slot = Math.max(1, Math.ceil(slotSize / Math.max(1, step))) * Math.max(1, step)
+    const rows =
+      step === 0
+        ? await tx
+            .select({
+              slot: sql<number>`cast(floor(${t.checks.t} / (${slot} * 1.0)) as bigint)`,
+              series: t.checks.series,
+              at: min(t.checks.t),
+              avg: sql<number>`avg(${t.checks.value})`,
+              min: sql<number>`min(${t.checks.value})`,
+              max: sql<number>`max(${t.checks.value})`,
+            })
+            .from(t.checks)
+            .where(
+              and(
+                gte(t.checks.t, from),
+                lt(t.checks.t, to),
+                isNotNull(t.checks.value),
+                inArray(t.checks.series, seriesIds),
+              ),
+            )
+            .groupBy(sql`1`, t.checks.series)
+            .orderBy(sql`1`)
+        : await tx
+            .select({
+              slot: sql<number>`cast(floor(${t.checkAverages.t} / (${slot} * 1.0)) as bigint)`,
+              series: t.checkAverages.series,
+              at: min(t.checkAverages.t),
+              avg: sql<number>`sum(${t.checkAverages.sum}) / sum(${t.checkAverages.n})`,
+              min: sql<number>`min(${t.checkAverages.min})`,
+              max: sql<number>`max(${t.checkAverages.max})`,
+            })
+            .from(t.checkAverages)
+            .where(
+              and(
+                eq(t.checkAverages.step, step),
+                gte(t.checkAverages.t, from),
+                lt(t.checkAverages.t, to),
+                inArray(t.checkAverages.series, seriesIds),
+              ),
+            )
+            .groupBy(sql`1`, t.checkAverages.series)
+            .orderBy(sql`1`)
+    for (const row of rows) {
+      const at = Number(row.at)
+      const list = points.get(row.series)!
+      const last = lastOf.get(row.series)
+      // The last point stands for its whole slot, which is longer in a coarser level.
+      if (last && at - last.at > Math.max(MIN_BREAK, last.slot + 2 * slot)) {
+        list.push([(last.at + 1) * 1000, null, null, null])
       }
+      list.push([at * 1000, round(Number(row.avg)), round(Number(row.min)), round(Number(row.max))])
+      lastOf.set(row.series, { at, slot })
     }
+  }
 
-    const result = new Map<string, Record<string, ReadonlyArray<SeriesPoint>>>()
-    for (const s of series) {
-      const list = points.get(s.id)!
-      if (list.length === 0) continue
-      result.set(s.componentId, { ...result.get(s.componentId), [s.key]: list })
-    }
-    return result
-  })
+  const result = new Map<string, Record<string, ReadonlyArray<SeriesPoint>>>()
+  for (const s of series) {
+    const list = points.get(s.id)!
+    if (list.length === 0) continue
+    result.set(s.componentId, { ...result.get(s.componentId), [s.key]: list })
+  }
+  return result
 }
 
 /** Single checks of a component, newest first, each with what is still kept of it. */
-export async function listChecks(
-  store: Store,
+export async function listChecksTx(
+  tx: TxDb,
+  t: Tables,
   params: {
     readonly componentId: string
     readonly startMs: number
     readonly endMs: number
     readonly limit: number
   },
-  nowMs: number = Date.now(),
+  nowMs: number,
 ): Promise<ReadonlyArray<CheckItem>> {
-  await flushChecks(store)
-  return store.transaction(async (tx) => {
-    const { t } = store
-    const { checksDays, statusesDays } = await getRetentionTx(tx, t)
-    const valuesFrom = seconds(nowMs) - checksDays * DAY
-    const statusesFrom = seconds(nowMs) - statusesDays * DAY
-    const rows = await tx
-      .select({
-        t: t.checks.t,
-        key: t.historySeries.key,
-        value: t.checks.value,
-        status: t.historyStatuses.slug,
-      })
-      .from(t.checks)
-      .innerJoin(t.historySeries, eq(t.historySeries.id, t.checks.series))
-      .leftJoin(t.historyStatuses, eq(t.historyStatuses.id, t.checks.status))
-      .where(
-        and(
-          eq(t.historySeries.componentId, params.componentId),
-          gte(t.checks.t, seconds(params.startMs)),
-          lte(t.checks.t, seconds(params.endMs)),
-          or(
-            and(gte(t.checks.t, valuesFrom), isNotNull(t.checks.value)),
-            and(gte(t.checks.t, statusesFrom), isNotNull(t.checks.status)),
-          ),
+  const { checksDays, statusesDays } = await getRetentionTx(tx, t)
+  const valuesFrom = seconds(nowMs) - checksDays * DAY
+  const statusesFrom = seconds(nowMs) - statusesDays * DAY
+  const rows = await tx
+    .select({
+      t: t.checks.t,
+      key: t.historySeries.key,
+      value: t.checks.value,
+      status: t.historyStatuses.slug,
+    })
+    .from(t.checks)
+    .innerJoin(t.historySeries, eq(t.historySeries.id, t.checks.series))
+    .leftJoin(t.historyStatuses, eq(t.historyStatuses.id, t.checks.status))
+    .where(
+      and(
+        eq(t.historySeries.componentId, params.componentId),
+        gte(t.checks.t, seconds(params.startMs)),
+        lte(t.checks.t, seconds(params.endMs)),
+        or(
+          and(gte(t.checks.t, valuesFrom), isNotNull(t.checks.value)),
+          and(gte(t.checks.t, statusesFrom), isNotNull(t.checks.status)),
         ),
-      )
-      .orderBy(desc(t.checks.t))
-      .limit(params.limit)
-    return rows.map((r) => ({
-      at: Number(r.t) * 1000,
-      key: r.key,
-      value: Number(r.t) >= valuesFrom ? r.value : null,
-      statusTags: Number(r.t) >= statusesFrom ? (r.status?.split('+') ?? []) : [],
-    }))
-  })
+      ),
+    )
+    .orderBy(desc(t.checks.t))
+    .limit(params.limit)
+  return rows.map((r) => ({
+    at: Number(r.t) * 1000,
+    key: r.key,
+    value: Number(r.t) >= valuesFrom ? r.value : null,
+    statusTags: Number(r.t) >= statusesFrom ? (r.status?.split('+') ?? []) : [],
+  }))
 }
 
 export async function readUsage(store: Store, nowMs: number): Promise<HistoryUsage> {

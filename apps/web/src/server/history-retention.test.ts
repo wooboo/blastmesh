@@ -13,11 +13,12 @@ import { changeRetention, runMaintenanceTick } from './history-maintenance'
 import {
   flushChecks,
   getRetention,
-  listChecks,
+  listChecksTx,
   pruneHistoryTx,
-  readSeries,
-  recordCheck,
+  queueCheck,
+  readSeriesTx,
   rollUpTx,
+  withAllChecks,
 } from './measurements'
 import { makeRepo } from './repo'
 
@@ -48,8 +49,7 @@ async function check(
   value = (ms: number) => Math.floor((ms - START) / (60 * MIN)),
 ) {
   for (let ms = fromMs; ms < toMs; ms += MIN / 2) {
-    await recordCheck(
-      store,
+    queueCheck(
       { componentId: id, values: [[KEY, value(ms)]], statusSlugs: ['probe.status.up'] },
       ms,
     )
@@ -69,11 +69,15 @@ async function compact(
   })
 }
 
+const listChecks = (params: Parameters<typeof listChecksTx>[2], nowMs: number) =>
+  withAllChecks(store, (tx) => listChecksTx(tx, store.t, params, nowMs))
+
 let clock = START
-const series = async (startMs: number, endMs: number) =>
-  (await readSeries(store, { componentIds: [id], keys: [KEY], startMs, endMs }, clock)).get(id)?.[
-    KEY
-  ] ?? []
+const series = async (startMs: number, endMs: number) => {
+  const params = { componentIds: [id], keys: [KEY], startMs, endMs }
+  const found = await withAllChecks(store, (tx) => readSeriesTx(tx, store.t, params, clock))
+  return found.get(id)?.[KEY] ?? []
+}
 
 const rowsOf = (step: number) =>
   store.db
@@ -96,7 +100,7 @@ describe('history of checks', () => {
     }
     const now = START + 4 * DAY
     const recent = { componentId: id, endMs: now, limit: 10_000 }
-    const lastDay = await listChecks(store, { ...recent, startMs: now - DAY }, now)
+    const lastDay = await listChecks({ ...recent, startMs: now - DAY }, now)
     expect(lastDay).toHaveLength(2880)
     expect(lastDay[0]).toEqual({
       at: now - MIN / 2,
@@ -104,7 +108,7 @@ describe('history of checks', () => {
       value: 95,
       statusTags: ['probe.status.up'],
     })
-    expect(await listChecks(store, { ...recent, startMs: START, endMs: START + DAY }, now)).toEqual(
+    expect(await listChecks({ ...recent, startMs: START, endMs: START + DAY }, now)).toEqual(
       [],
     )
 
@@ -131,20 +135,19 @@ describe('history of checks', () => {
   ])('keeps measurements for %i and statuses for %i days', async (checksDays, statusesDays) => {
     const now = START + 5 * DAY
     for (let ms = START; ms < now; ms += 60 * MIN) {
-      await recordCheck(
-        store,
+      queueCheck(
         { componentId: id, values: [[KEY, 8]], statusSlugs: ['probe.status.up'] },
         ms,
       )
     }
     const retention = { ...DEFAULT_RETENTION, checksDays, statusesDays }
     await changeRetention(store, retention, now)
-    const kept = await listChecks(store, { componentId: id, startMs: START, endMs: now, limit: 999 }, now)
+    const kept = await listChecks({ componentId: id, startMs: START, endMs: now, limit: 999 }, now)
     expect(kept).toHaveLength(3 * 24)
     // Expired, but not deleted yet.
     const later = now + 2 * DAY + 60 * MIN
     const range = { componentId: id, startMs: START, endMs: later, limit: 999 }
-    expect(await listChecks(store, range, later)).toHaveLength(23)
+    expect(await listChecks(range, later)).toHaveLength(23)
     expect(kept.filter((c) => c.value !== null)).toHaveLength(checksDays * 24)
     expect(kept.filter((c) => c.statusTags.length > 0)).toHaveLength(statusesDays * 24)
     expect(await rowsOf(3600)).toHaveLength(5 * 24)
@@ -191,16 +194,14 @@ describe('history of checks', () => {
   })
 
   it('keeps a failed check without counting it as a measurement', async () => {
-    await recordCheck(
-      store,
+    queueCheck(
       { componentId: id, values: [[KEY, null]], statusSlugs: ['probe.status.down'] },
       START,
     )
-    await recordCheck(store, { componentId: id, values: [], statusSlugs: ['probe.status.up'] }, START + 1000)
+    queueCheck({ componentId: id, values: [], statusSlugs: ['probe.status.up'] }, START + 1000)
     await compact(START + 10 * MIN)
     expect(await rowsOf(300)).toEqual([])
     const listed = await listChecks(
-      store,
       { componentId: id, startMs: START, endMs: START + MIN, limit: 9 },
       START,
     )
@@ -298,8 +299,7 @@ describe('history of checks', () => {
       const sizes: Array<number> = []
       for (let day = 0; day < 12; day++) {
         for (let ms = START + day * DAY; ms < START + (day + 1) * DAY; ms += MIN / 2) {
-          await recordCheck(
-            fileStore,
+          queueCheck(
             {
               componentId: compId,
               values: [[KEY, Math.floor((ms - START) / (60 * MIN))]],
@@ -360,12 +360,14 @@ it('keeps changes by age and remembers since when it knows', async () => {
   await record(KEY, ['probe-down'])
   await store.transaction((tx) => pruneHistoryTx(tx, store.t, DEFAULT_RETENTION, Date.now()))
 
-  const { entries, recordedFrom } = await run(repo.listHistoryOfComponents([id], null))
+  const historyOf = (componentId: string) =>
+    run(
+      repo.getNodeHistory({ componentId, period: { startMs: null, endMs: null }, checksLimit: 1 }),
+    )
+  const { entries, recordedFrom } = await historyOf(id)
   expect(entries.map((e) => [e.tagsAdded, e.fieldChanges])).toEqual([[['probe-down'], []]])
   const unchanged = (await store.db.select().from(components)).find((c) => c.id !== id)!
-  expect(
-    (await run(repo.listHistoryOfComponents([unchanged.id], null))).recordedFrom.get(unchanged.id),
-  ).toBe(unchanged.createdAt)
-  const knownDays = (Date.now() - Date.parse(recordedFrom.get(id)!)) / DAY
+  expect((await historyOf(unchanged.id)).recordedFrom).toBe(unchanged.createdAt)
+  const knownDays = (Date.now() - Date.parse(recordedFrom)) / DAY
   expect(Math.round(knownDays)).toBe(DEFAULT_RETENTION.changesDays)
 })

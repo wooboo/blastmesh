@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Store } from '@/db/client'
 import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
-import { flushChecks, listChecks, recordCheck } from './measurements'
+import { changeRetention } from './history-maintenance'
+import { flushChecks, listChecksTx, queueCheck, withAllChecks } from './measurements'
 import { subscribeMeshEvents } from './realtime'
 import { BlastMeshRepo, makeRepo } from './repo'
 import {
@@ -22,6 +23,8 @@ const admin: SessionUser = {
 }
 
 const NODE = { name: 'Node', team: 'Core', description: '', tier: 1, tags: [], customFields: {} } as const
+const LATENCY = 'probe.result.latency_ms'
+const UP = 'probe.status.up'
 const PATCH = { tags: null, addTags: null, removeTags: null } as const
 
 const opened: Array<TestStore> = []
@@ -579,6 +582,7 @@ describe('atomic component and edge updates under concurrency', () => {
   it('never answers the creation of a node with a node of another graph', async () => {
     const { run, runExit } = await setup()
     await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    let createdCount = 0
     for (let i = 0; i < 10; i++) {
       const second = await run((s) =>
         s.createGraph(admin, { name: 'Second', slug: 'second', description: '' }),
@@ -593,7 +597,95 @@ describe('atomic component and edge updates under concurrency', () => {
           await run((s) => s.deleteGraph(admin, second.id))
         })(),
       ])
-      if (Exit.isSuccess(created)) expect(created.value.name).toBe('Other')
+      if (Exit.isSuccess(created)) {
+        createdCount++
+        expect(created.value.name).toBe('Other')
+      } else {
+        const error = Cause.findErrorOption(created.cause)
+        expect(['NotFoundError', 'DbError']).toContain(error._tag === 'Some' && error.value._tag)
+      }
+    }
+    expect(createdCount).toBeGreaterThan(0)
+  })
+
+  it.each(['status first', 'history first'])(
+    'shows a status together with its check in the history of a node: %s',
+    async (order) => {
+      const { run } = await setup()
+      for (let i = 0; i < 10; i++) {
+        const slug = `node-${i}`
+        const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug }))
+        const report = () =>
+          run((s) =>
+            s.applyNodeProbeStatus(admin, {
+              slug,
+              statusTag: UP,
+              managedTags: [UP, 'probe.status.down'],
+              customFields: { [LATENCY]: 25 },
+              autoCreateTag: {
+                name: 'Probe Up',
+                description: 'Healthy',
+                color: '#16a34a',
+                lineWidth: null,
+                lineStyle: null,
+              },
+            }),
+          )
+        const read = () =>
+          run((s) => s.getNodeHistory({ componentId: id, startMs: null, endMs: null }))
+        const history =
+          order === 'status first'
+            ? (await Promise.all([report(), read()]))[1]
+            : (await Promise.all([read(), report()]))[0]
+        const seen = [
+          history.entries.some((e) => e.tagsAdded.includes(UP)),
+          history.checks.length === 1,
+          history.series[LATENCY]?.length === 1,
+        ]
+        expect(new Set(seen).size, JSON.stringify(seen)).toBe(1)
+      }
+    },
+  )
+
+  it('shows changes and measurements of the same age while less history is being kept', async () => {
+    for (let i = 0; i < 10; i++) {
+      const { run, store } = await setup()
+      const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+      const now = Date.now()
+      const old = now - 20 * 24 * 60 * 60_000
+      await store.transaction(async (tx) => {
+        const createdAt = new Date(old).toISOString()
+        await tx.update(store.t.componentHistory).set({ createdAt })
+        await tx.update(store.t.components).set({ createdAt, historyFrom: createdAt })
+      })
+      const check = { componentId: id, values: [[LATENCY, 25]] as const, statusSlugs: [] }
+      queueCheck(check, old + 2 * 60 * 60_000)
+      const keepDays = (days: number) => ({
+        checksDays: days,
+        statusesDays: days,
+        changesDays: days,
+        tiers: [{ stepMinutes: 60, keepDays: days + 1 }],
+      })
+      await changeRetention(store, keepDays(30), now)
+
+      const [mesh] = await Promise.all([
+        run((s) =>
+          s.getMeshHistory({
+            graph: 'default',
+            startMs: null,
+            endMs: null,
+            tags: [],
+            fields: [LATENCY],
+          }),
+        ),
+        // Keeps less a little later each time.
+        (async () => {
+          for (let n = 0; n < i; n++) await Promise.resolve()
+          await changeRetention(store, keepDays(7), now)
+        })(),
+      ])
+      const past = mesh.components[0]
+      expect(past?.series[LATENCY] !== undefined).toBe(mesh.startMs === old)
     }
   })
 
@@ -655,16 +747,16 @@ describe('async flushChecks', () => {
     const flakyStore: Store = {
       ...store,
       transaction: async (f) => {
-        if (failFirst) {
-          failFirst = false
+        if (!failFirst) return store.transaction(f)
+        failFirst = false
+        return store.transaction(async (tx) => {
+          await f(tx)
           throw new Error('transient disk error')
-        }
-        return store.transaction(f)
+        })
       },
     }
 
-    await recordCheck(
-      flakyStore,
+    queueCheck(
       { componentId: comp!.id, values: [['probe.result.latency_ms', 11]], statusSlugs: ['probe.status.up'] },
       baseMs,
     )
@@ -692,8 +784,7 @@ describe('async flushChecks', () => {
       },
     }
 
-    await recordCheck(
-      slowStore,
+    queueCheck(
       { componentId: comp!.id, values: [['probe.result.latency_ms', 22]], statusSlugs: ['probe.status.up'] },
       baseMs + 10_000,
     )
@@ -701,8 +792,7 @@ describe('async flushChecks', () => {
     await firstStarted
 
     // Arrives mid-flush alongside a second overlapping flush request.
-    await recordCheck(
-      slowStore,
+    queueCheck(
       { componentId: comp!.id, values: [['probe.result.latency_ms', 33]], statusSlugs: ['probe.status.up'] },
       baseMs + 20_000,
     )
@@ -710,10 +800,14 @@ describe('async flushChecks', () => {
     releaseFirstFlush()
     await Promise.all([flush1, flush2])
 
-    const rows = await listChecks(
-      store,
-      { componentId: comp!.id, startMs: baseMs - 1000, endMs: baseMs + 60_000, limit: 10 },
-      baseMs + 60_000,
+    const params = {
+      componentId: comp!.id,
+      startMs: baseMs - 1000,
+      endMs: baseMs + 60_000,
+      limit: 10,
+    }
+    const rows = await withAllChecks(store, (tx) =>
+      listChecksTx(tx, store.t, params, baseMs + 60_000),
     )
     expect(rows.map((r) => r.value)).toEqual([33, 22, 11])
   })
