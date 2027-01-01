@@ -26,7 +26,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
 | Language | TypeScript 7 (`strict`, no `any`) | **keep** | Strong types for dependency graphs, impact propagation, and OIDC RBAC. |
 | Runtime & package manager | Node.js 24 + `pnpm` | **swap** *(from Bun)* | Standard Node/pnpm workflow for OSS contributors and Docker/K8s images. |
 | Framework | TanStack Start (React 19, Router, Nitro) | **keep** | Full-stack SSR, file-based routing, server functions, and HTTP routes (`/healthz`, OIDC callbacks). |
-| Database | SQLite (`better-sqlite3` + Drizzle ORM) | **keep** *(Postgres-ready)* | Zero-dependency self-hosted start; all queries live behind one Effect `BlastMeshRepo` layer so adding PostgreSQL for multi-replica K8s is isolated to `src/db/`. |
+| Database | SQLite (`better-sqlite3` + Drizzle ORM) | **keep** | Zero-dependency self-hosted start; all queries are async and go through one `Store` behind Drizzle (see [`docs/postgresql.md`](docs/postgresql.md) for the PostgreSQL plan). |
 | Styling & components | Tailwind CSS v4 + shadcn/ui + `lucide-react` | **keep** | Accessible semantic UI with full ownership of components. |
 | Graph visualization | React Flow (`@xyflow/react`) + Dagre | **add** | Powers the primary interactive dependency mesh and animated impact propagation. |
 | Domain logic & validation | Effect v4 (`Context.Service`, `Layer`, `Schema`) | **keep** | Typed errors, testable DI layers, and single-source schemas for forms, server functions, and URL params. |
