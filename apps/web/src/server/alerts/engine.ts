@@ -39,7 +39,7 @@ import {
   createNotification,
   deleteRecipientRow,
   failDeliveriesOfOtherChannels,
-  getNotification,
+  listDeliveries,
   listNotifications,
   listRecipientRows,
   markDelivered,
@@ -234,6 +234,7 @@ export async function evaluateAlertRound(
     if (saved && (messages.length > 0 || fingerprint(previous) !== fingerprint(evaluation.states))) {
       publishMeshEvent({ type: 'mesh.updated', reason: 'alerts:changed' })
     }
+    if (!saved) console.warn('[alerts] evaluation took too long, another process took over')
     return saved
   } catch (err) {
     try {
@@ -316,7 +317,7 @@ export async function deliverDue(store: Store): Promise<void> {
   )
 }
 
-async function tick(config: AlertConfig): Promise<void> {
+export async function tick(config: AlertConfig): Promise<void> {
   const state = engine()
   if (state.ticking) return
   state.ticking = true
@@ -498,18 +499,14 @@ export async function sendTestNotification(
     },
     channels: recipient.channels,
   })
-  // Not awaited: the run may be busy with other messages, and another process may send this one.
-  void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
   const deadline = performance.now() + TEST_WAIT_MS
   for (;;) {
-    const record = await getNotification(store, id)
-    if (!record) throw new Error('The test notification is no longer there.')
-    const settled = record.deliveries.every(
-      (d) => d.status !== 'pending' || d.lastError !== null,
-    )
-    if (settled || performance.now() >= deadline) {
-      return { id: record.id, kind: record.kind, deliveries: record.deliveries }
-    }
+    // Not awaited: a run may be busy with other messages, and another process may send this one.
+    // Repeated, because a run in progress can pass over this message.
+    void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
+    const deliveries = await listDeliveries(store, id)
+    const settled = deliveries.every((d) => d.status !== 'pending' || d.lastError !== null)
+    if (settled || performance.now() >= deadline) return { id, kind: 'test' as const, deliveries }
     await new Promise((r) => setTimeout(r, TEST_POLL_MS))
   }
 }

@@ -21,6 +21,7 @@ import {
   evaluateAlertRound,
   loadAlertConfig,
   sendTestNotification,
+  tick,
   type AlertConfig,
   type RunService,
 } from './engine'
@@ -778,7 +779,12 @@ describe('claimed job rounds and claimed deliveries', () => {
     })
 
     // Local fake Telegram server that always fails with HTTP 502.
+    let telegramFailed!: () => void
+    const telegramAnswered = new Promise<void>((r) => {
+      telegramFailed = r
+    })
     const failingTg = http.createServer((_req, res) => {
+      telegramFailed()
       res.writeHead(502).end('{}')
     })
     await new Promise<void>((resolve) => failingTg.listen(0, '127.0.0.1', resolve))
@@ -809,8 +815,7 @@ describe('claimed job rounds and claimed deliveries', () => {
 
     // While ntfy is mid-run, trigger sendTestNotification for both ntfy and failing telegram.
     const testPromise = sendTestNotification(DEFAULT_RECIPIENT_ID, 'critical')
-    // Let the test notification be queued and telegram fail before releasing the blocked ntfy send.
-    await new Promise((r) => setTimeout(r, 80))
+    await telegramAnswered
     releaseFirstNtfy()
 
     const [result] = await Promise.all([testPromise, ongoingDelivery])
@@ -830,6 +835,75 @@ describe('claimed job rounds and claimed deliveries', () => {
       }),
     ])
     expect(ntfy.received.map((m) => m.title)).toContain('🔔 Test: Critical')
+  })
+
+  it('sends a test message that a run in progress passes over', async () => {
+    saveEnv('NTFY_URL')
+    const { storeA } = await openPairedStores(() => T0)
+    useStore(storeA)
+    let benStarted!: () => void
+    const benWaits = new Promise<void>((r) => {
+      benStarted = r
+    })
+    let releaseBen!: () => void
+    const benGate = new Promise<void>((r) => {
+      releaseBen = r
+    })
+    const ntfy = await startFakeNtfy(async (payload, _req, res) => {
+      if (payload.topic === 'ben') {
+        benStarted()
+        await benGate
+      }
+      res.writeHead(payload.title === 'Refused' ? 500 : 200).end('{}')
+    })
+    process.env.NTFY_URL = ntfy.topicUrl('anna')
+    const row = { name: 'Ben', groups: [], enabled: true, ntfyTopic: 'ben', email: null }
+    const benId = await saveRecipientRow(storeA, { ...row, id: null, telegramChatId: null })
+    for (const [id, title] of [
+      [DEFAULT_RECIPIENT_ID, 'Refused'],
+      [benId, 'Slow'],
+    ] as const) {
+      await createNotification(storeA, 'alert', {
+        recipient: { id, name: id },
+        message: { title, body: 'body', severity: 'info' },
+        channels: ['ntfy'],
+      })
+    }
+    // After the refusal this run sends nothing more to the default recipient.
+    const run = deliverDue(storeA)
+    await benWaits
+    const test = sendTestNotification(DEFAULT_RECIPIENT_ID, 'info')
+    while ((await listNotifications(storeA)).length < 3) await Promise.resolve()
+    releaseBen()
+    await run
+    expect((await test).deliveries).toMatchObject([{ channel: 'ntfy', status: 'sent' }])
+  })
+
+  it('sends waiting messages also when the evaluation fails', async () => {
+    saveEnv('NTFY_URL')
+    const { storeA } = await openPairedStores(() => T0)
+    const ntfy = await startFakeNtfy()
+    process.env.NTFY_URL = ntfy.topicUrl('ops-default')
+    await createNotification(storeA, 'alert', {
+      recipient: { id: DEFAULT_RECIPIENT_ID, name: 'Default' },
+      message: { title: 'Waiting', body: 'body', severity: 'warning' },
+      channels: ['ntfy'],
+    })
+    let failed = false
+    useStore({
+      ...storeA,
+      transaction: (f) => {
+        if (failed) return storeA.transaction(f)
+        failed = true
+        return Promise.reject(new Error('evaluation failed'))
+      },
+    })
+    await tick(testConfig())
+    expect(failed).toBe(true)
+    await vi.waitFor(async () => {
+      const [sent] = await listNotifications(storeA)
+      expect(sent?.deliveries[0]?.status).toBe('sent')
+    })
   })
 
   it('gives up on an attempt before its claim ends', async () => {

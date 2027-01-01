@@ -22,18 +22,17 @@ const GLOBAL_KEY = '__blastmesh_history_maintenance__'
 export async function changeRetention(
   store: Store,
   retention: HistoryRetention,
-  nowMs?: number,
 ): Promise<void> {
   const problem = findRetentionProblem(retention)
   if (problem) throw new Error(problem)
   await flushChecks(store)
   await store.transaction(async (tx) => {
-    const atMs = nowMs ?? (await store.dialect.now(tx))
+    const upToMs = (await store.dialect.now(tx)) - ROLLUP_LAG_MS
     const previous = await getRetentionTx(tx, store.t)
-    await rollUpTx(tx, store.t, previous, atMs)
-    await rollUpTx(tx, store.t, retention, atMs)
+    await rollUpTx(tx, store.t, previous, upToMs)
+    await rollUpTx(tx, store.t, retention, upToMs)
     await saveRetentionTx(tx, store.t, retention)
-    await pruneHistoryTx(tx, store.t, retention, atMs)
+    await pruneHistoryTx(tx, store.t, retention, upToMs)
   })
 }
 

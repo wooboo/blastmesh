@@ -8,7 +8,8 @@ export interface TestStore {
   readonly cleanup: () => void
 }
 
-const withClock = (store: Store, now: () => number): Store => ({
+/** The same store with another clock of the database. */
+export const withClock = (store: Store, now: () => number): Store => ({
   ...store,
   dialect: { ...store.dialect, now: async () => now() },
 })

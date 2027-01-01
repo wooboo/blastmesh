@@ -376,33 +376,25 @@ export async function pruneNotifications(store: Store): Promise<boolean> {
   })
 }
 
-export async function getNotification(
+const deliveryRecord = (d: typeof schema.alertDeliveries.$inferSelect) => ({
+  channel: d.channel,
+  status: d.status,
+  attempts: d.attempts,
+  lastError: d.lastError,
+  deliveredAt: d.deliveredAt,
+})
+
+export async function listDeliveries(
   store: Store,
-  id: string,
-): Promise<NotificationRecord | null> {
-  return store.transaction(async (tx) => {
-    const { t } = store
-    const [row] = await tx
-      .select()
-      .from(t.alertNotifications)
-      .where(eq(t.alertNotifications.id, id))
-    if (!row) return null
-    const deliveries = await tx
-      .select()
-      .from(t.alertDeliveries)
-      .where(eq(t.alertDeliveries.notificationId, row.id))
-      .orderBy(asc(t.alertDeliveries.channel))
-    return {
-      ...row,
-      deliveries: deliveries.map(({ channel, status, attempts, lastError, deliveredAt }) => ({
-        channel,
-        status,
-        attempts,
-        lastError,
-        deliveredAt,
-      })),
-    }
-  })
+  notificationId: string,
+): Promise<NotificationRecord['deliveries']> {
+  const { db, t } = store
+  const rows = await db
+    .select()
+    .from(t.alertDeliveries)
+    .where(eq(t.alertDeliveries.notificationId, notificationId))
+    .orderBy(asc(t.alertDeliveries.channel))
+  return rows.map(deliveryRecord)
 }
 
 export async function listNotifications(
@@ -429,15 +421,7 @@ export async function listNotifications(
       .orderBy(asc(t.alertDeliveries.channel))
     return rows.map((row) => ({
       ...row,
-      deliveries: deliveries
-        .filter((d) => d.notificationId === row.id)
-        .map(({ channel, status, attempts, lastError, deliveredAt }) => ({
-          channel,
-          status,
-          attempts,
-          lastError,
-          deliveredAt,
-        })),
+      deliveries: deliveries.filter((d) => d.notificationId === row.id).map(deliveryRecord),
     }))
   })
 }

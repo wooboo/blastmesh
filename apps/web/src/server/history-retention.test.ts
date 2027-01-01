@@ -7,7 +7,7 @@ import { Effect } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createStore, type Store } from '@/db/client'
 import { backgroundJobs, checkAverages, componentHistory, components } from '@/db/schema'
-import { createStorePair, createTestStore, type TestStore } from '@/db/test-store'
+import { createStorePair, createTestStore, withClock, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
 import { changeRetention, runMaintenanceTick } from './history-maintenance'
 import {
@@ -141,7 +141,7 @@ describe('history of checks', () => {
       )
     }
     const retention = { ...DEFAULT_RETENTION, checksDays, statusesDays }
-    await changeRetention(store, retention, now)
+    await changeRetention(withClock(store, () => now + 2 * MIN), retention)
     const kept = await listChecks({ componentId: id, startMs: START, endMs: now, limit: 999 }, now)
     expect(kept).toHaveLength(3 * 24)
     // Expired, but not deleted yet.
@@ -280,7 +280,7 @@ describe('history of checks', () => {
       })
       await started
 
-      const changePromise = changeRetention(s, next, now)
+      const changePromise = changeRetention(s, next)
       // The change is queued first, so a tick that read the setting too early would prune its averages.
       await new Promise((r) => setTimeout(r, 10))
       const tickPromise = runMaintenanceTick(s)
@@ -335,6 +335,7 @@ describe('history of checks', () => {
 
       // At START + 6 min, [START, START + 5 min) ended only 1 min ago: must NOT be averaged yet.
       await runMaintenanceTick(storeA)
+      await changeRetention(storeA, DEFAULT_RETENTION)
       const beforeLag = await storeA.db
         .select()
         .from(checkAverages)

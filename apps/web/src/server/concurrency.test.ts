@@ -775,7 +775,7 @@ describe('atomic component and edge updates under concurrency', () => {
         changesDays: days,
         tiers: [{ stepMinutes: 60, keepDays: days + 1 }],
       })
-      await changeRetention(store, keepDays(30), now)
+      await changeRetention(store, keepDays(30))
 
       const [mesh] = await Promise.all([
         run((s) =>
@@ -790,7 +790,7 @@ describe('atomic component and edge updates under concurrency', () => {
         // Keeps less a little later each time.
         (async () => {
           for (let n = 0; n < i; n++) await Promise.resolve()
-          await changeRetention(store, keepDays(7), now)
+          await changeRetention(store, keepDays(7))
         })(),
       ])
       const past = mesh.components[0]
@@ -925,11 +925,8 @@ describe('async flushChecks', () => {
   })
 
   it.each([
-    ['maintenance', (store: Store, _nowMs: number) => runMaintenanceTick(store)],
-    [
-      'a change of the retention',
-      (store: Store, nowMs: number) => changeRetention(store, DEFAULT_RETENTION, nowMs),
-    ],
+    ['maintenance', runMaintenanceTick],
+    ['a change of the retention', (store: Store) => changeRetention(store, DEFAULT_RETENTION)],
   ])('averages every waiting check when a history read fails during %s', async (_, maintain) => {
     const now = Math.floor(Date.now() / 300_000) * 300_000
     let clock = now
@@ -950,7 +947,7 @@ describe('async flushChecks', () => {
         // A little later each time.
         (async () => {
           for (let n = 0; n < i * 2; n++) await Promise.resolve()
-          await maintain(store, end)
+          await maintain(store)
         })(),
       ])
       expect(Exit.isFailure(missing)).toBe(true)
