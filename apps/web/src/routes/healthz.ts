@@ -8,7 +8,7 @@ export const Route = createFileRoute('/healthz')({
   server: {
     handlers: {
       GET: async () => {
-        const dbOk = checkDbHealth()
+        const dbOk = await checkDbHealth()
         const alerts = getAlertEngineHealth()
         const ok = dbOk && alerts.status !== 'stalled'
         const auth = getAuthConfig()

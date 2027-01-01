@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Starts an image, waits until its health check passes and compares the version.
+# For web, also verifies that a stop leaves the last checks in the database file.
 # Usage: scripts/smoke-test-image.sh <web|probe> <image> <expected version> [<commit, web only>]
 set -euo pipefail
 
@@ -11,7 +12,11 @@ case $kind in
   *) echo "unknown image kind: $kind" >&2; exit 2 ;;
 esac
 
-container=$(docker run --detach --health-interval=2s "$image")
+run_args=(--detach --health-interval=2s)
+if [[ $kind == web ]]; then
+  run_args+=(--env BLASTMESH_API_TOKEN=smoke-test-token --volume /data)
+fi
+container=$(docker run "${run_args[@]}" "$image")
 trap 'docker rm --force --volumes "$container" >/dev/null' EXIT
 
 health=starting
@@ -33,4 +38,37 @@ if [[ $actual != "$expected" ]]; then
   echo "$kind reports version $actual instead of $expected" >&2
   exit 1
 fi
+
+if [[ $kind == web ]]; then
+  docker exec "$container" node -e "
+    fetch('http://127.0.0.1:$port/api/v1/nodes/core-ledger/probe-status', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer smoke-test-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        statusTag: 'probe.status.up',
+        managedTags: ['probe.status.up', 'probe.status.degraded', 'probe.status.down'],
+        customFields: { 'probe.result.latency_ms': 42 },
+      }),
+    }).then(async (r) => {
+      if (!r.ok) {
+        console.error('probe-status failed:', r.status, await r.text());
+        process.exit(1);
+      }
+    });
+  "
+  docker stop "$container" >/dev/null
+  # Reads a copy of the database file alone, as a backup of a stopped container would.
+  docker run --rm --volumes-from "$container" "$image" node -e "
+    require('fs').copyFileSync('/data/blastmesh.db', '/tmp/copy.db');
+    const db = require('better-sqlite3')('/tmp/copy.db');
+    if (!db.prepare('SELECT 1 FROM checks WHERE value = 42').get()) {
+      console.error('the last check is missing from the database file after a stop');
+      process.exit(1);
+    }
+  "
+fi
+
 echo "$kind $actual is healthy on $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")"

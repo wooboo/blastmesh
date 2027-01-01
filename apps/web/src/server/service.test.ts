@@ -1,10 +1,10 @@
-import { Effect, Exit, Layer } from 'effect'
-import { describe, expect, it } from 'vitest'
-import { createDatabase } from '@/db/client'
+import { Cause, Effect, Exit, Layer } from 'effect'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { buildCanonicalOidcCallbackUrl } from './auth'
 import { resolveRoleFromGroups } from './rbac'
-import { BlastMeshRepo, makeSqliteRepo } from './repo'
+import { BlastMeshRepo, makeRepo } from './repo'
 import { BlastMeshService, BlastMeshServiceLive } from './service'
 
 const adminUser: SessionUser = {
@@ -34,9 +34,15 @@ const viewerUser: SessionUser = {
   authMode: 'oidc',
 }
 
-function makeTestLayer() {
-  const { db } = createDatabase(':memory:', { runSeed: false })
-  const repoLayer = Layer.succeed(BlastMeshRepo, makeSqliteRepo(db))
+const opened: Array<TestStore> = []
+afterEach(() => {
+  while (opened.length > 0) opened.pop()!.cleanup()
+})
+
+async function makeTestLayer() {
+  const testStore = await createTestStore({ runSeed: false })
+  opened.push(testStore)
+  const repoLayer = Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))
   return BlastMeshServiceLive.pipe(Layer.provide(repoLayer))
 }
 
@@ -64,7 +70,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
   })
 
   it('enforces RBAC on component creation, events, and subscriptions', async () => {
-    const layer = makeTestLayer()
+    const layer = await makeTestLayer()
 
     const result = await Effect.runPromise(
       Effect.gen(function* () {
@@ -232,7 +238,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
   })
 
   it('exports graph JSON, applies edits on import, preserves subscriptions, and rejects invalid JSON atomically', async () => {
-    const layer = makeTestLayer()
+    const layer = await makeTestLayer()
 
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -418,7 +424,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
   })
 
   it('updates node probe status tags and metrics via API without clobbering unrelated tags or fields', async () => {
-    const layer = makeTestLayer()
+    const layer = await makeTestLayer()
 
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -541,5 +547,29 @@ describe('OIDC role mapping & BlastMeshService', () => {
         ).toBe(true)
       }).pipe(Effect.provide(layer)),
     )
+  })
+
+  it('validates statusTag format before checking whether the node exists', async () => {
+    const layer = await makeTestLayer()
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.applyNodeProbeStatus(adminUser, {
+          slug: 'does-not-exist',
+          statusTag: 'INVALID TAG!',
+          managedTags: [],
+          autoCreateTag: null,
+          customFields: null,
+        })
+      }).pipe(Effect.provide(layer)),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const err = Cause.findErrorOption(exit.cause)
+      expect(err._tag).toBe('Some')
+      if (err._tag === 'Some') {
+        expect(err.value._tag).toBe('ValidationError')
+      }
+    }
   })
 })

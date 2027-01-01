@@ -1,9 +1,10 @@
-import { Effect, Exit, Layer } from 'effect'
+import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createDatabase } from '@/db/client'
+import { createTestStore, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { canReportCheckin, resolveSessionFromHeaders } from './auth'
-import { BlastMeshRepo, makeSqliteRepo } from './repo'
+import { subscribeMeshEvents, type MeshRealtimeEvent } from './realtime'
+import { BlastMeshRepo, makeRepo } from './repo'
 import { BlastMeshService, BlastMeshServiceLive, type BlastMeshServiceShape } from './service'
 
 const admin: SessionUser = {
@@ -16,10 +17,16 @@ const admin: SessionUser = {
 }
 const viewer: SessionUser = { ...admin, sub: 'viewer', role: 'user' }
 
-function setup() {
-  const { db } = createDatabase(':memory:', { runSeed: false })
+const opened: Array<TestStore> = []
+afterEach(() => {
+  while (opened.length > 0) opened.pop()!.cleanup()
+})
+
+async function setup() {
+  const testStore = await createTestStore({ runSeed: false })
+  opened.push(testStore)
   const layer = BlastMeshServiceLive.pipe(
-    Layer.provide(Layer.succeed(BlastMeshRepo, makeSqliteRepo(db))),
+    Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))),
   )
   const call = <A, E>(fn: (svc: BlastMeshServiceShape) => Effect.Effect<A, E>) =>
     Effect.gen(function* () {
@@ -46,7 +53,7 @@ const JOB = node('nightly', { 'checkin.max_age_minutes': 60 })
 
 describe('check-ins', () => {
   it('records the result, the status tag and history', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     await run((s) => s.recordCheckin({ slug: 'nightly', status: 'ok', durationSeconds: 5 }))
     let job = await run((s) => s.getNodeForApi('nightly'))
@@ -63,7 +70,7 @@ describe('check-ins', () => {
   })
 
   it('marks a missing check-in as down once, and a new one brings it back', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     const later = Date.now() + 61 * 60_000
     expect(await run((s) => s.markOverdueCheckins(Date.now()))).toEqual([])
@@ -77,7 +84,7 @@ describe('check-ins', () => {
   })
 
   it('keeps check-ins and probe results on their own nodes', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     await run((s) => s.createNodeForApi(admin, JOB))
     await run((s) => s.createNodeForApi(admin, node('web')))
     expect(await fails((s) => s.recordCheckin({ slug: 'web', status: 'ok' }))).toBe(true)
@@ -102,7 +109,7 @@ describe('jobs of a component', () => {
   })
 
   it('records results next to the probe status of the component', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     await run((s) => s.createNodeForApi(admin, cloud))
     const probe = () =>
       run((s) =>
@@ -136,7 +143,7 @@ describe('jobs of a component', () => {
   })
 
   it('gives every failing job its own tag, with its own alert level', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) =>
       s.createNodeForApi(admin, {
         ...cloud,
@@ -147,7 +154,14 @@ describe('jobs of a component', () => {
     const report = (job: string, status: 'ok' | 'fail', tag?: string) =>
       run((s) => s.recordCheckin({ slug: 'cloud', job, status, ...(tag && { tag }) }))
     await report('backup', 'fail')
-    await report('updates', 'fail', 'vulnerability.exploited')
+    const events: Array<MeshRealtimeEvent> = []
+    const unsub = subscribeMeshEvents((e) => events.push(e))
+    try {
+      await report('updates', 'fail', 'vulnerability.exploited')
+    } finally {
+      unsub()
+    }
+    expect(events.at(-1)?.reason).toBe('probe:cloud:backup.failing+vulnerability.exploited')
     expect(await tags()).toEqual(['backup.failing', 'vulnerability.exploited'])
     await report('updates', 'fail', 'vulnerability.likely')
     expect(await tags()).toEqual(['backup.failing', 'vulnerability.likely'])
@@ -175,7 +189,7 @@ describe('jobs of a component', () => {
   })
 
   it('counts a new job from when it was first seen, not from the age of the node', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     await run((s) => s.createNodeForApi(admin, cloud))
     const start = Date.now() + 30 * 24 * 3_600_000
     expect(await run((s) => s.markOverdueCheckins(start))).toEqual([])
@@ -193,7 +207,7 @@ describe('jobs of a component', () => {
 
 describe('managing nodes and edges through the API', () => {
   it('lets admins create and delete them, and nobody else', async () => {
-    const { run, fails } = setup()
+    const { run, fails } = await setup()
     const edge = {
       source: 'nas',
       target: 'nightly',
@@ -218,7 +232,7 @@ describe('managing nodes and edges through the API', () => {
   })
 
   it('mutes alerts by tag, creating the tag when needed', async () => {
-    const { run } = setup()
+    const { run } = await setup()
     const created = await run((s) => s.createNodeForApi(admin, node('web')))
     const patched = await run((s) => 
       s.patchNodeMeta(admin, {
@@ -233,6 +247,51 @@ describe('managing nodes and edges through the API', () => {
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual(['alerts-muted'])
     await run((s) => s.setAlertsMuted(admin, { componentId: created.id, muted: false }))
     expect((await run((s) => s.getNodeForApi('web'))).tags).toEqual([])
+  })
+
+  it('refuses setAlertsMuted when alerts-muted is a computed tag', async () => {
+    const testStore = await createTestStore({ runSeed: false })
+    opened.push(testStore)
+    const layer = BlastMeshServiceLive.pipe(
+      Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(testStore.store))),
+    )
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        yield* svc.createTag(admin, {
+          scope: 'node',
+          slug: 'alerts-muted',
+          name: 'Computed mute',
+          description: '',
+          color: null,
+          lineWidth: null,
+          lineStyle: null,
+          animationType: null,
+          computedRule: {
+            source: { kind: 'active_outage', key: null, equals: null },
+            direction: 'downstream',
+            allowedDepTagSlugs: [],
+            depTagWeights: {},
+            minDistance: 1,
+            maxDistance: 1,
+            flagAsAlert: false,
+          },
+        })
+        const created = yield* svc.createNodeForApi(admin, node('web'))
+        return yield* svc.setAlertsMuted(admin, { componentId: created.id, muted: true })
+      }).pipe(Effect.provide(layer)),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) {
+      const err = Cause.findErrorOption(exit.cause)
+      expect(err._tag).toBe('Some')
+      if (err._tag === 'Some') {
+        expect(err.value._tag).toBe('ValidationError')
+        expect('message' in err.value && err.value.message).toContain(
+          'Invalid or computed node tag ID(s)',
+        )
+      }
+    }
   })
 })
 

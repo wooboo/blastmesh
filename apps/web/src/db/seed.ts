@@ -1,26 +1,34 @@
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
-import { count } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
+import type { Store } from './client'
 import * as schema from './schema'
 
-export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
+export async function seedIfEmpty(store: Store): Promise<void> {
+  const { t } = store
   const isoBootstrap = new Date().toISOString()
-  db.insert(schema.graphs)
-    .values({
-      id: schema.DEFAULT_GRAPH_ID,
-      slug: schema.DEFAULT_GRAPH_SLUG,
-      name: 'Default Graph',
-      description: 'Primary dependency and downtime impact map.',
-      layoutMode: 'dagre-lr',
-      createdAt: isoBootstrap,
-      updatedAt: isoBootstrap,
-    })
-    .onConflictDoNothing()
-    .run()
 
-  if (process.env.BLASTMESH_SEED === 'false') return
+  const shouldSeed = await store.transaction(async (tx) => {
+    await tx
+      .insert(t.graphs)
+      .values({
+        id: schema.DEFAULT_GRAPH_ID,
+        slug: schema.DEFAULT_GRAPH_SLUG,
+        name: 'Default Graph',
+        description: 'Primary dependency and downtime impact map.',
+        layoutMode: 'dagre-lr',
+        createdAt: isoBootstrap,
+        updatedAt: isoBootstrap,
+      })
+      .onConflictDoNothing()
 
-  const existing = db.select({ value: count() }).from(schema.components).get()
-  if ((existing?.value ?? 0) > 0) return
+    if (process.env.BLASTMESH_SEED === 'false') return false
+
+    const [existing] = await tx
+      .select({ value: sql<number>`cast(count(*) as integer)` })
+      .from(t.components)
+    return Number(existing?.value ?? 0) === 0
+  })
+
+  if (!shouldSeed) return
 
   const now = new Date()
   const isoNow = now.toISOString()
@@ -985,34 +993,28 @@ export function seedIfEmpty(db: BetterSQLite3Database<typeof schema>) {
     },
   ]
 
-  db.transaction((tx) => {
-    tx.insert(schema.tags).values(seedTags).run()
-    tx.insert(schema.customFields).values(seedCustomFields).run()
-    tx.insert(schema.components).values(seedComponents).run()
-    tx.insert(schema.componentTags)
-      .values(
-        seedComponentTags.map(([componentId, tagId], idx) => ({
-          id: `ct-seed-${idx + 1}`,
-          componentId,
+  await store.transaction(async (tx) => {
+    await tx.insert(t.tags).values(seedTags)
+    await tx.insert(t.customFields).values(seedCustomFields)
+    await tx.insert(t.components).values(seedComponents)
+    await tx.insert(t.componentTags).values(
+      seedComponentTags.map(([componentId, tagId], idx) => ({
+        id: `ct-seed-${idx + 1}`,
+        componentId,
+        tagId,
+      })),
+    )
+    await tx.insert(t.dependencies).values(seedDependencies.map((entry) => entry.dep))
+    await tx.insert(t.dependencyTags).values(
+      seedDependencies.flatMap((entry) =>
+        entry.tags.map((tagId, idx) => ({
+          id: `dt-seed-${entry.dep.id}-${idx + 1}`,
+          dependencyId: entry.dep.id,
           tagId,
         })),
-      )
-      .run()
-    tx.insert(schema.dependencies)
-      .values(seedDependencies.map((entry) => entry.dep))
-      .run()
-    tx.insert(schema.dependencyTags)
-      .values(
-        seedDependencies.flatMap((entry) =>
-          entry.tags.map((tagId, idx) => ({
-            id: `dt-seed-${entry.dep.id}-${idx + 1}`,
-            dependencyId: entry.dep.id,
-            tagId,
-          })),
-        ),
-      )
-      .run()
-    tx.insert(schema.downtimeEvents).values(seedEvents).run()
-    tx.insert(schema.subscriptions).values(seedSubscriptions).run()
+      ),
+    )
+    await tx.insert(t.downtimeEvents).values(seedEvents)
+    await tx.insert(t.subscriptions).values(seedSubscriptions)
   })
 }

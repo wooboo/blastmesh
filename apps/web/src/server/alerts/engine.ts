@@ -1,5 +1,5 @@
 import { Effect } from 'effect'
-import { getDb, type AppDatabase } from '@/db/client'
+import { getStore, type Store } from '@/db/client'
 import { DEFAULT_DOWN_TAGS } from '@/domain/alert-tags'
 import {
   DEFAULT_ALERT_TIMING,
@@ -137,10 +137,14 @@ export interface RecipientDetails extends AlertRecipient {
 }
 
 /** The default recipient first, then the ones added by an admin. */
-export function listRecipients(db: AppDatabase, config: AlertConfig): ReadonlyArray<RecipientDetails> {
+export async function listRecipients(
+  store: Store,
+  config: AlertConfig,
+): Promise<ReadonlyArray<RecipientDetails>> {
   const { channels, defaultAddresses } = channelSet()
   const reachable = (addresses: AlertAddresses) =>
     channels.map((c) => c.id).filter((id) => addresses[id] !== null)
+  const rows = await listRecipientRows(store)
   return [
     {
       ...config.defaultRecipient,
@@ -149,7 +153,7 @@ export function listRecipients(db: AppDatabase, config: AlertConfig): ReadonlyAr
       addresses: defaultAddresses,
       channels: reachable(defaultAddresses),
     },
-    ...listRecipientRows(db).map((r) => {
+    ...rows.map((r) => {
       const addresses = { ntfy: r.ntfyTopic, email: r.email, telegram: r.telegramChatId }
       return {
         id: r.id,
@@ -164,26 +168,32 @@ export function listRecipients(db: AppDatabase, config: AlertConfig): ReadonlyAr
   ]
 }
 
-async function evaluateOnce(db: AppDatabase, config: AlertConfig, nowMs: number): Promise<void> {
+async function evaluateOnce(store: Store, config: AlertConfig, nowMs: number): Promise<void> {
   const graphs = await appRuntime.runPromise(
     Effect.gen(function* () {
       const svc = yield* BlastMeshService
       yield* svc.markOverdueCheckins(nowMs)
       const all = yield* svc.listGraphs()
-      return yield* Effect.all(all.map((g) => svc.getMeshSnapshot(null, g.slug)))
+      const snapshots = yield* Effect.all(all.map((g) => svc.getMeshSnapshot(null, g.slug)))
+      // A graph deleted since it was listed comes back as another one.
+      return snapshots.filter((s, i) => s.graph.id === all[i]!.id)
     }),
   )
-  const previous = listAlertStates(db)
+  const [previous, prevIncidents, allRecipients] = await Promise.all([
+    listAlertStates(store),
+    listIncidents(store),
+    listRecipients(store, config),
+  ])
   const evaluation = evaluateAlerts({
     graphs,
     previous,
-    incidents: listIncidents(db),
+    incidents: prevIncidents,
     nowMs,
     timing: config.timing,
     downTags: config.downTags,
   })
   // Someone who cannot be reached owns nothing, so the default recipient steps in.
-  const recipients = listRecipients(db, config).filter(
+  const recipients = allRecipients.filter(
     (r) => r.isDefault || (r.enabled && r.channels.length > 0),
   )
   const { incidents, messages } = routeAlerts({
@@ -197,35 +207,41 @@ async function evaluateOnce(db: AppDatabase, config: AlertConfig, nowMs: number)
     const recipient = recipients.find((r) => r.id === recipientId)!
     return { recipient, message, channels: recipient.channels }
   })
-  commitEvaluation(db, { states: evaluation.states, incidents, notifications }, nowMs)
+  await commitEvaluation(store, { states: evaluation.states, incidents, notifications }, nowMs)
   if (messages.length > 0 || fingerprint(previous) !== fingerprint(evaluation.states)) {
     publishMeshEvent({ type: 'mesh.updated', reason: 'alerts:changed' })
   }
 }
 
-async function deliverChannel(db: AppDatabase, channel: AlertChannel): Promise<void> {
+async function deliverChannel(store: Store, channel: AlertChannel): Promise<void> {
   const { delivering } = engine()
   if (delivering.has(channel.id)) return
   delivering.add(channel.id)
   try {
-    const recipients = new Map(listRecipients(db, loadAlertConfig()).map((r) => [r.id, r]))
+    const recipients = new Map(
+      (await listRecipients(store, loadAlertConfig())).map((r) => [r.id, r]),
+    )
     // After a failure the rest of that recipient's messages wait; others go on.
     const failing = new Set<string>()
-    for (const delivery of listDueDeliveries(db, channel.id, Date.now())) {
+    for (const delivery of await listDueDeliveries(store, channel.id, Date.now())) {
       if (failing.has(delivery.recipientId)) continue
       const recipient = recipients.get(delivery.recipientId)
       const address = recipient?.enabled ? recipient.addresses[channel.id] : null
       if (!address) {
-        markUndeliverable(db, delivery.id, `${channel.id}: the recipient has no address any more`)
+        await markUndeliverable(
+          store,
+          delivery.id,
+          `${channel.id}: the recipient has no address any more`,
+        )
         continue
       }
       const attempts = delivery.attempts + 1
       try {
         await channel.send(address, delivery)
-        markDelivered(db, delivery.id, attempts, Date.now())
+        await markDelivered(store, delivery.id, attempts, Date.now())
       } catch (err) {
         const reason = err instanceof DeliveryError ? err.message : `${channel.id}: unexpected error`
-        markFailedAttempt(db, delivery, attempts, reason, Date.now())
+        await markFailedAttempt(store, delivery, attempts, reason, Date.now())
         console.warn(`[alerts] delivery attempt ${attempts} failed: ${reason}`)
         failing.add(delivery.recipientId)
       }
@@ -236,8 +252,8 @@ async function deliverChannel(db: AppDatabase, channel: AlertChannel): Promise<v
 }
 
 /** Runs every channel on its own, so a slow or broken one cannot hold up the others. */
-async function deliverDue(db: AppDatabase): Promise<void> {
-  await Promise.all(channelSet().channels.map((c) => deliverChannel(db, c)))
+async function deliverDue(store: Store): Promise<void> {
+  await Promise.all(channelSet().channels.map((c) => deliverChannel(store, c)))
 }
 
 async function tick(config: AlertConfig): Promise<void> {
@@ -245,11 +261,11 @@ async function tick(config: AlertConfig): Promise<void> {
   if (state.ticking) return
   state.ticking = true
   try {
-    const db = getDb()
-    await evaluateOnce(db, config, Date.now())
+    const store = await getStore()
+    await evaluateOnce(store, config, Date.now())
     state.lastSuccessAt = Date.now()
     state.lastError = null
-    void deliverDue(db).catch((err) => console.error('[alerts] delivery run failed', err))
+    void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
   } catch (err) {
     state.lastError = err instanceof Error ? err.message : String(err)
     console.error('[alerts] evaluation failed:', state.lastError)
@@ -273,15 +289,28 @@ export function startAlertEngine(): void {
       console.warn(`[alerts] ${s.id} is off: missing or invalid ${s.missing.join(', ')}`)
     }
   }
-  const db = getDb()
-  failDeliveriesOfOtherChannels(db, channels.map((c) => c.id))
-  pruneNotifications(db, Date.now())
+  const activeChannels = channels.map((c) => c.id)
   state.timer = setInterval(() => void tick(config), config.intervalMs)
   // The HTTP server keeps the process alive; the timers must not delay a shutdown.
   state.timer.unref()
-  const prune = setInterval(() => pruneNotifications(getDb(), Date.now()), 24 * 3_600_000)
+  const prune = setInterval(
+    () =>
+      void getStore()
+        .then((store) => pruneNotifications(store, Date.now()))
+        .catch((err) => console.error('[alerts] notification prune failed', err)),
+    24 * 3_600_000,
+  )
   prune.unref()
-  void tick(config)
+  void (async () => {
+    try {
+      const store = await getStore()
+      await failDeliveriesOfOtherChannels(store, activeChannels)
+      await pruneNotifications(store, Date.now())
+    } catch (err) {
+      console.error('[alerts] startup maintenance failed', err)
+    }
+    await tick(config)
+  })()
 }
 
 export interface AlertEngineHealth {
@@ -302,15 +331,20 @@ export function getAlertEngineHealth(nowMs = Date.now()): AlertEngineHealth {
 }
 
 /** Recipients and addresses are for admins only. */
-export function getAlertsOverview(isAdmin: boolean) {
-  const db = getDb()
+export async function getAlertsOverview(isAdmin: boolean) {
+  const store = await getStore()
   const { status, ntfyServer } = channelSet()
-  const states = listAlertStates(db)
+  const [states, incidentRows, notifications, recipients] = await Promise.all([
+    listAlertStates(store),
+    listIncidents(store),
+    listNotifications(store),
+    isAdmin ? listRecipients(store, loadAlertConfig()) : Promise.resolve(null),
+  ])
   return {
     engine: getAlertEngineHealth(),
     channels: status,
     // The most serious first, then the oldest.
-    incidents: listIncidents(db)
+    incidents: incidentRows
       .map(({ id, startedAt }) => {
         const members = states.filter((s) => s.incidentId === id)
         const causes = members.filter((s) => s.suppressedBy === null)
@@ -320,18 +354,18 @@ export function getAlertsOverview(isAdmin: boolean) {
       .sort((a, b) => compareSeverity(a.severity, b.severity)),
     /** Down, but still in the grace period or explained by something else. */
     waiting: states.filter((s) => s.incidentId === null),
-    notifications: listNotifications(db).map(({ recipientId: _id, recipientName, ...n }) => ({
+    notifications: notifications.map(({ recipientId: _id, recipientName, ...n }) => ({
       ...n,
       recipientName: isAdmin ? recipientName : null,
     })),
-    recipients: isAdmin ? listRecipients(db, loadAlertConfig()) : null,
+    recipients,
     ntfyServer: isAdmin ? ntfyServer : null,
   }
 }
-export type AlertsOverview = ReturnType<typeof getAlertsOverview>
+export type AlertsOverview = Awaited<ReturnType<typeof getAlertsOverview>>
 
 /** Checks and stores a recipient; throws with a message meant for the admin. */
-export function saveRecipient(input: SaveAlertRecipientInput): string {
+export async function saveRecipient(input: SaveAlertRecipientInput): Promise<string> {
   const clean = (value: string | null) => value?.trim() || null
   const name = input.name.trim()
   if (!name || name.length > 80) throw new Error('Enter a name of up to 80 characters.')
@@ -348,7 +382,7 @@ export function saveRecipient(input: SaveAlertRecipientInput): string {
     }
   }
   return saveRecipientRow(
-    getDb(),
+    await getStore(),
     {
       id: input.id,
       name,
@@ -362,21 +396,23 @@ export function saveRecipient(input: SaveAlertRecipientInput): string {
   )
 }
 
-export function deleteRecipient(id: string): void {
-  deleteRecipientRow(getDb(), id)
+export async function deleteRecipient(id: string): Promise<void> {
+  await deleteRecipientRow(await getStore(), id)
 }
 
 /** Sends a test message to one recipient now and reports how each channel went. */
 export async function sendTestNotification(recipientId: string, severity: AlertSeverity) {
-  const db = getDb()
-  const recipient = listRecipients(db, loadAlertConfig()).find((r) => r.id === recipientId)
+  const store = await getStore()
+  const recipient = (await listRecipients(store, loadAlertConfig())).find(
+    (r) => r.id === recipientId,
+  )
   if (!recipient) throw new Error('This recipient no longer exists.')
   if (!recipient.enabled) throw new Error('This recipient is switched off.')
   if (recipient.channels.length === 0) {
     throw new Error('This recipient has no address on a configured channel.')
   }
-  const id = createNotification(
-    db,
+  const id = await createNotification(
+    store,
     'test',
     {
       recipient,
@@ -389,7 +425,7 @@ export async function sendTestNotification(recipientId: string, severity: AlertS
     },
     Date.now(),
   )
-  await deliverDue(db)
-  const { kind, deliveries } = listNotifications(db).find((n) => n.id === id)!
+  await deliverDue(store)
+  const { kind, deliveries } = (await listNotifications(store)).find((n) => n.id === id)!
   return { id, kind, deliveries }
 }

@@ -28,3 +28,13 @@ export type DomainError =
   | ValidationError
   | ConflictError
   | DbError
+
+export function isDomainError(err: unknown): err is DomainError {
+  return (
+    err instanceof NotFoundError ||
+    err instanceof ForbiddenError ||
+    err instanceof ValidationError ||
+    err instanceof ConflictError ||
+    err instanceof DbError
+  )
+}
