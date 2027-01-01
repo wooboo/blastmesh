@@ -9,6 +9,7 @@ import {
   type ProbeOutcome,
   type ProbeStatus,
 } from './prober.js'
+import { PROBE_VERSION } from './version.js'
 
 export interface NodeCycleResult {
   readonly slug: string
@@ -34,6 +35,7 @@ export interface CycleSummary {
 
 export interface ProbeHealthState {
   readonly status: 'starting' | 'ok' | 'degraded'
+  readonly version: string
   readonly blastmeshUrl: string
   readonly endpointField: string
   readonly pingField: string
@@ -112,7 +114,7 @@ export async function runProbeCycle(
       baseUrl: config.blastmeshUrl,
       apiToken: config.apiToken,
       fetchImpl: deps?.fetchImpl,
-      userAgent: 'blastmesh-probe/0.1',
+      userAgent: `blastmesh-probe/${PROBE_VERSION}`,
     })
 
   const nodes = await client.listNodes()

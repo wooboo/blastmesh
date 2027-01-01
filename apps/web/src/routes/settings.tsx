@@ -5,6 +5,7 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import { Bell, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { APP_VERSION } from '@/lib/version'
 import { RetentionCard } from '@/components/history/RetentionCard'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { Badge } from '@/components/ui/badge'
@@ -1878,6 +1879,8 @@ function SettingsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <p className="text-xs text-muted-foreground">BlastMesh {APP_VERSION}</p>
     </div>
   )
 }
