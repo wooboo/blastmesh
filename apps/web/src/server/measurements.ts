@@ -109,7 +109,10 @@ const RETENTION_KEY = 'history.retention'
 
 export function getRetention(db: AppDatabase): HistoryRetention {
   const row = db.select().from(appSettings).where(eq(appSettings.key, RETENTION_KEY)).get()
-  return row ? (row.value as HistoryRetention) : DEFAULT_RETENTION
+  if (!row) return DEFAULT_RETENTION
+  // Saved before statuses had their own setting.
+  const saved = row.value as Omit<HistoryRetention, 'statusesDays'> & Partial<HistoryRetention>
+  return { ...saved, statusesDays: saved.statusesDays ?? saved.checksDays }
 }
 
 export function saveRetention(db: AppDatabase, retention: HistoryRetention): void {
@@ -183,7 +186,9 @@ export function rollUp(db: AppDatabase, retention: HistoryRetention, nowMs: numb
 export function pruneHistory(db: AppDatabase, retention: HistoryRetention, nowMs: number): void {
   const now = seconds(nowMs)
   db.transaction((tx) => {
-    tx.delete(checks).where(lt(checks.t, now - retention.checksDays * DAY)).run()
+    // A row goes as a whole once both halves have expired: clearing one would rewrite every row.
+    const checksDays = Math.max(retention.checksDays, retention.statusesDays)
+    tx.delete(checks).where(lt(checks.t, now - checksDays * DAY)).run()
     tx.delete(checkAverages)
       .where(
         or(
@@ -254,6 +259,7 @@ export function readSeries(
     readonly startMs: number
     readonly endMs: number
   },
+  nowMs: number = Date.now(),
 ): ReadonlyMap<string, Readonly<Record<string, ReadonlyArray<SeriesPoint>>>> {
   flushChecks(db)
   const wanted = params.keys
@@ -268,9 +274,12 @@ export function readSeries(
   const start = seconds(params.startMs)
   const end = seconds(params.endMs) + 1
   const slotSize = Math.max(1, (end - start) / SERIES_POINTS)
+  const valuesFrom = seconds(nowMs) - getRetention(db).checksDays * DAY
   const levels = [0, ...listSteps(db)].flatMap((step) => {
     const span = findSpan(db, step)
-    return span ? [{ step, from: span.from, to: step === 0 ? Infinity : span.to + step }] : []
+    if (!span) return []
+    if (step > 0) return [{ step, from: span.from, to: span.to + step }]
+    return [{ step, from: Math.max(span.from, valuesFrom), to: Infinity }]
   })
   const best = levels.filter((l) => l.step <= slotSize).length - 1
   const parts: Array<{ step: number; from: number; to: number }> = []
@@ -325,7 +334,7 @@ export function readSeries(
   return result
 }
 
-/** Single checks of a component, newest first. */
+/** Single checks of a component, newest first, each with what is still kept of it. */
 export function listChecks(
   db: AppDatabase,
   params: {
@@ -334,8 +343,11 @@ export function listChecks(
     readonly endMs: number
     readonly limit: number
   },
+  nowMs: number = Date.now(),
 ): ReadonlyArray<CheckItem> {
   flushChecks(db)
+  const { checksDays, statusesDays } = getRetention(db)
+  const isKept = (t: number, days: number) => t >= seconds(nowMs) - days * DAY
   return db
     .select({
       t: checks.t,
@@ -358,8 +370,8 @@ export function listChecks(
     .map((r) => ({
       at: r.t * 1000,
       key: r.key,
-      value: r.value,
-      statusTags: r.status?.split('+') ?? [],
+      value: isKept(r.t, checksDays) ? r.value : null,
+      statusTags: isKept(r.t, statusesDays) ? (r.status?.split('+') ?? []) : [],
     }))
 }
 

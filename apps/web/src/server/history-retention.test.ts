@@ -14,6 +14,7 @@ import {
   readUsage,
   recordCheck,
   rollUp,
+  saveRetention,
 } from './measurements'
 import { makeSqliteRepo } from './repo'
 
@@ -43,8 +44,9 @@ function compact(nowMs: number, retention: HistoryRetention = DEFAULT_RETENTION)
   pruneHistory(db, retention, nowMs)
 }
 
+let clock = START
 const series = (startMs: number, endMs: number) =>
-  readSeries(db, { componentIds: [id], keys: [KEY], startMs, endMs }).get(id)?.[KEY] ?? []
+  readSeries(db, { componentIds: [id], keys: [KEY], startMs, endMs }, clock).get(id)?.[KEY] ?? []
 
 const rowsOf = (step: number) =>
   db.all<{ t: number; n: number; sum: number; min: number; max: number }>(
@@ -59,14 +61,14 @@ describe('history of checks', () => {
     }
     const now = START + 4 * DAY
     const recent = { componentId: id, endMs: now, limit: 10_000 }
-    expect(listChecks(db, { ...recent, startMs: now - DAY })).toHaveLength(2880)
-    expect(listChecks(db, { ...recent, startMs: now - DAY })[0]).toEqual({
+    expect(listChecks(db, { ...recent, startMs: now - DAY }, now)).toHaveLength(2880)
+    expect(listChecks(db, { ...recent, startMs: now - DAY }, now)[0]).toEqual({
       at: now - MIN / 2,
       key: KEY,
       value: 95,
       statusTags: ['probe.status.up'],
     })
-    expect(listChecks(db, { ...recent, startMs: START, endMs: START + DAY })).toEqual([])
+    expect(listChecks(db, { ...recent, startMs: START, endMs: START + DAY }, now)).toEqual([])
 
     expect(rowsOf(300)).toHaveLength(4 * 288)
     expect(rowsOf(3600)[30]).toEqual({ t: START / 1000 + 30 * 3600, n: 120, sum: 30 * 120, min: 30, max: 30 })
@@ -77,6 +79,24 @@ describe('history of checks', () => {
       [2880, 59.5, 48, 71],
       [2880, 83.5, 72, 95],
     ])
+  })
+
+  it.each([
+    [1, 3],
+    [3, 1],
+  ])('keeps measurements for %i and statuses for %i days', (checksDays, statusesDays) => {
+    const now = START + 5 * DAY
+    for (let ms = START; ms < now; ms += 60 * MIN) {
+      recordCheck(db, { componentId: id, values: [[KEY, 8]], statusSlugs: ['probe.status.up'] }, ms)
+    }
+    const retention = { ...DEFAULT_RETENTION, checksDays, statusesDays }
+    saveRetention(db, retention)
+    compact(now, retention)
+    const kept = listChecks(db, { componentId: id, startMs: START, endMs: now, limit: 999 }, now)
+    expect(kept).toHaveLength(3 * 24)
+    expect(kept.filter((c) => c.value !== null)).toHaveLength(checksDays * 24)
+    expect(kept.filter((c) => c.statusTags.length > 0)).toHaveLength(statusesDays * 24)
+    expect(rowsOf(3600)).toHaveLength(5 * 24)
   })
 
   it('averages a period once, after it has ended', () => {
@@ -98,6 +118,7 @@ describe('history of checks', () => {
     check(START + 20 * DAY + 120 * MIN, START + 20 * DAY + 180 * MIN)
     const now = START + 20 * DAY + 180 * MIN
     compact(now)
+    clock = now
 
     const all = series(START, now)
     expect(all.length).toBeLessThan(400)
@@ -118,7 +139,7 @@ describe('history of checks', () => {
     recordCheck(db, { componentId: id, values: [], statusSlugs: [] }, START + 1000)
     compact(START + 10 * MIN)
     expect(rowsOf(300)).toEqual([])
-    const listed = listChecks(db, { componentId: id, startMs: START, endMs: START + MIN, limit: 9 })
+    const listed = listChecks(db, { componentId: id, startMs: START, endMs: START + MIN, limit: 9 }, START)
     expect(listed.map((c) => [c.key, c.value, c.statusTags])).toEqual([
       ['', null, []],
       [KEY, null, ['probe.status.down']],
@@ -131,6 +152,7 @@ describe('history of checks', () => {
     compact(now)
     const next: HistoryRetention = {
       checksDays: 1,
+      statusesDays: 1,
       tiers: [
         { stepMinutes: 10, keepDays: 30 },
         { stepMinutes: 120, keepDays: 200 },

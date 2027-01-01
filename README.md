@@ -99,13 +99,14 @@ Admins set in **Settings → History** how long each level is kept. The defaults
 
 | Level | Kept for |
 | --- | --- |
-| Every check: its status and latency | 2 days |
+| The measurement of every check, such as its latency | 2 days |
 | Averages of 5 minutes, with the lowest and highest value | 14 days |
 | Averages of 1 hour | 90 days |
 | Averages of 1 day (UTC) | 365 days |
+| The status of every check | 2 days |
 | Changes of tags and properties, with their exact time | 365 days |
 
-Changes are recorded as they happen, so after the first level only the changes of a status remain. A component that never stops changing keeps its newest 20,000 changes. With 40 measured components checked every 30 seconds, a full year takes about 35 MB.
+Changes are recorded as they happen, so once the statuses of single checks expire, their changes remain. A status shares the row of its measurement, and the row goes when both have expired. A component that never stops changing keeps its newest 20,000 changes. With 40 measured components checked every 30 seconds, a full year takes about 35 MB.
 
 The tables are laid out to write little: checks are collected in memory and written once a minute in one transaction, the time leads the key, so new rows go to the end and expired ones leave as one block, and no row is changed later. SQLite uses the freed pages again, so the file stops growing, but it does not shrink. A crash loses at most the last minute of checks, never a change.
 

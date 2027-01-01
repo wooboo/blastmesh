@@ -24,6 +24,8 @@ import {
 } from '@/domain/retention'
 import { getRetentionFn, saveRetentionFn } from '@/server/functions'
 
+const GROUP_TITLE = 'border-b pt-2 pb-1.5 text-xs font-semibold text-muted-foreground'
+
 function formatSize(bytes: number): string {
   const mb = bytes / 1_000_000
   return mb < 0.1 ? '<0.1 MB' : `${mb < 10 ? mb.toFixed(1) : Math.round(mb).toLocaleString('en')} MB`
@@ -64,7 +66,8 @@ function Row({
   action,
 }: {
   readonly title: ReactNode
-  readonly size: number
+  /** Null when it is stored with something else. */
+  readonly size: number | null
   readonly children: ReactNode
   readonly action?: ReactNode
 }) {
@@ -73,7 +76,7 @@ function Row({
       <div className="col-span-3 sm:col-span-1">{title}</div>
       {children}
       <span className="text-right text-muted-foreground tabular-nums">
-        {Number.isFinite(size) ? `≈ ${formatSize(size)}` : '–'}
+        {size === null ? 'included' : Number.isFinite(size) ? `≈ ${formatSize(size)}` : '–'}
       </span>
       {action}
     </li>
@@ -165,18 +168,14 @@ export function RetentionCard({ editable }: { readonly editable: boolean }) {
         </p>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        <h3 className={GROUP_TITLE}>Measurements, such as latency</h3>
         <ul className="divide-y">
           <Row
             size={sizes.checks}
-            title={
-              <>
-                <div className="font-medium">Every check</div>
-                <div className="text-xs text-muted-foreground">Its status and measurement</div>
-              </>
-            }
+            title={<div className="font-medium">Every measurement</div>}
           >
             <DaysInput
-              label="Days to keep every check"
+              label="Days to keep every measurement"
               value={draft.checksDays}
               disabled={disabled}
               onChange={(checksDays) => change({ checksDays })}
@@ -231,11 +230,43 @@ export function RetentionCard({ editable }: { readonly editable: boolean }) {
               />
             </Row>
           ))}
+        </ul>
+        {editable && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy || nextStep === undefined}
+            onClick={addTier}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add average
+          </Button>
+        )}
+
+        <h3 className={GROUP_TITLE}>Tags and properties</h3>
+        <ul className="divide-y">
+          <Row
+            size={sizes.statuses === 0 ? null : sizes.statuses}
+            title={
+              <>
+                <div className="font-medium">Status of every check</div>
+                <div className="text-xs text-muted-foreground">After that, only its changes</div>
+              </>
+            }
+          >
+            <DaysInput
+              label="Days to keep the status of every check"
+              value={draft.statusesDays}
+              disabled={disabled}
+              onChange={(statusesDays) => change({ statusesDays })}
+            />
+          </Row>
           <Row
             size={sizes.changes}
             title={
               <>
-                <div className="font-medium">Changes of tags and properties</div>
+                <div className="font-medium">Changes</div>
                 <div className="text-xs text-muted-foreground">With their exact time</div>
               </>
             }
@@ -260,18 +291,7 @@ export function RetentionCard({ editable }: { readonly editable: boolean }) {
           </p>
         )}
         {editable ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy || nextStep === undefined}
-              onClick={addTier}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add average
-            </Button>
-            <span className="flex-1" />
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {isChanged && (
               <Button
                 type="button"

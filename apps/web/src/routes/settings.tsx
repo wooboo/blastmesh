@@ -795,7 +795,8 @@ function SettingsPage() {
         <div>
           <h2 className="text-lg font-semibold tracking-tight">History</h2>
           <p className="text-sm text-muted-foreground">
-            Older checks are averaged in steps. Of their statuses only the changes stay.
+            Every check is kept at first. Later, measurements are averaged in steps and only the
+            changes of a status stay.
           </p>
         </div>
         <RetentionCard editable={session.user?.role === 'admin'} />

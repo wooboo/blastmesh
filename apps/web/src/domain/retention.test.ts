@@ -17,6 +17,7 @@ it('refuses levels that cannot be averaged from the one before', () => {
   expect(findRetentionProblem(withTiers([60, 7], [5, 90]))).toContain('longer period')
   expect(findRetentionProblem(withTiers([5, 90], [60, 90]))).toContain('kept longer')
   expect(findRetentionProblem(withTiers([5, Number.NaN]))).toContain('1 to')
+  expect(findRetentionProblem({ ...DEFAULT_RETENTION, statusesDays: 30, changesDays: 20 })).toContain('as long as')
   expect(findRetentionProblem({ ...withTiers([1440, 90]), checksDays: 1 })).toContain('at least 2')
 })
 
