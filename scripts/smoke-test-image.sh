@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Starts an image, waits until its health check passes and compares the version.
-# Usage: scripts/smoke-test-image.sh <web|probe> <image> <expected version>
+# Usage: scripts/smoke-test-image.sh <web|probe> <image> <expected version> [<commit, web only>]
 set -euo pipefail
 
-kind=$1 image=$2 expected=$3
+kind=$1 image=$2 expected=$3 commit=${4:-}
+[[ $kind == web && -n $commit ]] && expected+=" $commit"
 case $kind in
   web) port=3000 ;;
   probe) port=3001 ;;
@@ -27,7 +28,7 @@ if [[ $health != healthy ]]; then
 fi
 
 actual=$(docker exec "$container" node -e \
-  "fetch('http://127.0.0.1:$port/healthz').then(r => r.json()).then(b => console.log(b.version))")
+  "fetch('http://127.0.0.1:$port/healthz').then(r => r.json()).then(b => console.log([b.version, b.commit].filter(Boolean).join(' ')))")
 if [[ $actual != "$expected" ]]; then
   echo "$kind reports version $actual instead of $expected" >&2
   exit 1

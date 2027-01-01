@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Build from monorepo root: docker build -f apps/web/Dockerfile -t blastmesh-web .
+# Build from monorepo root:
+# docker build -f apps/web/Dockerfile --build-arg BLASTMESH_COMMIT=$(git rev-parse HEAD) -t blastmesh-web .
 
 FROM node:24-slim AS base
 ENV PNPM_HOME="/pnpm"
@@ -15,6 +16,8 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 COPY packages/probe/package.json ./packages/probe/package.json
 RUN pnpm install --frozen-lockfile
 COPY apps/web ./apps/web
+# Shown next to the version
+ARG BLASTMESH_COMMIT=""
 RUN pnpm --filter @blastmesh/web build && pnpm --filter @blastmesh/web deploy --prod /out
 
 FROM node:24-slim AS runtime

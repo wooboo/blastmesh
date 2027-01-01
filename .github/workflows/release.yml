@@ -33,7 +33,7 @@ jobs:
     steps:
       - id: release
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
-      # GitHub starts no workflows for pull requests opened by a workflow.
+      # GitHub holds back the workflows of pull requests opened by a workflow.
       - name: Check the release pull request
         if: steps.release.outputs.prs_created == 'true'
         env:

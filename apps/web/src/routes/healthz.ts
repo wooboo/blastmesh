@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { checkDbHealth } from '@/db/client'
 import { getAlertEngineHealth } from '@/server/alerts/engine'
 import { getAuthConfig } from '@/server/auth'
-import { APP_VERSION } from '@/lib/version'
+import { APP_COMMIT, APP_VERSION } from '@/lib/version'
 
 export const Route = createFileRoute('/healthz')({
   server: {
@@ -16,6 +16,7 @@ export const Route = createFileRoute('/healthz')({
           {
             status: ok ? 'ok' : 'degraded',
             version: APP_VERSION,
+            commit: APP_COMMIT || null,
             db: dbOk ? 'ok' : 'error',
             alerts,
             authMode: auth.mode,

@@ -192,7 +192,7 @@ docker compose up
 docker compose exec web node -e "require('better-sqlite3')('/data/blastmesh.db').backup('/data/backup.db')"
 ```
 
-The version in use is at the bottom of Settings and in `GET /healthz`.
+The version and the commit in use are at the top right of a wide window, at the bottom of Settings, and in `GET /healthz`.
 
 To run your own changes, use `docker compose up --build`.
 

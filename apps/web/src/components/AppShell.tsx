@@ -22,6 +22,7 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react'
+import { AppVersion } from '@/components/AppVersion'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -382,6 +383,9 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* Only where the navigation leaves room. It is always at the bottom of Settings. */}
+            <AppVersion className="mr-1 hidden lg:max-xl:inline min-[1400px]:inline" />
+
             {/* Live SSE indicator / pause toggle */}
             <Tooltip>
               <TooltipTrigger asChild>
