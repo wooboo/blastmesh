@@ -883,14 +883,16 @@ describe('async flushChecks', () => {
     let slowOnce = true
     const slowStore: Store = {
       ...store,
-      transaction: async (f) => {
-        if (slowOnce) {
-          slowOnce = false
-          startedFirstFlush()
-          await firstGate
-        }
-        return store.transaction(f)
-      },
+      transaction: (f) =>
+        store.transaction(async (tx) => {
+          const result = await f(tx)
+          if (slowOnce) {
+            slowOnce = false
+            startedFirstFlush()
+            await firstGate
+          }
+          return result
+        }),
     }
 
     queueCheck(
@@ -900,7 +902,7 @@ describe('async flushChecks', () => {
     const flush1 = flushChecks(slowStore)
     await firstStarted
 
-    // Arrives mid-flush alongside a second overlapping flush request.
+    // Arrives after the first flush took its batch, alongside a second overlapping flush request.
     queueCheck(
       { componentId: comp!.id, values: [['probe.result.latency_ms', 33]], statusSlugs: ['probe.status.up'] },
       baseMs + 20_000,
