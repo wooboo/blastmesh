@@ -1,7 +1,7 @@
 import { createServerFn } from '@tanstack/react-start'
 import { getRequestHeaders } from '@tanstack/react-start/server'
 import { Cause, Effect, Exit, Schema } from 'effect'
-import { getDb } from '@/db/client'
+import { getStore } from '@/db/client'
 import type { DomainError } from '@/domain/errors'
 import { HistoryRetentionSchema } from '@/domain/retention'
 import {
@@ -467,8 +467,12 @@ export const getMeshHistoryFn = createServerFn({ method: 'GET' })
   })
 
 export const getRetentionFn = createServerFn({ method: 'GET' }).handler(async () => {
-  const db = getDb()
-  return { retention: getRetention(db), usage: readUsage(db, Date.now()) }
+  const store = await getStore()
+  const [retention, usage] = await Promise.all([
+    getRetention(store),
+    readUsage(store, Date.now()),
+  ])
+  return { retention, usage }
 })
 
 export const saveRetentionFn = createServerFn({ method: 'POST' })
@@ -477,7 +481,7 @@ export const saveRetentionFn = createServerFn({ method: 'POST' })
     if (getCurrentUser()?.role !== 'admin') {
       throw new Error('Only admins can change how long the history is kept.')
     }
-    changeRetention(getDb(), data)
+    await changeRetention(await getStore(), data)
   })
 
 export const getAlertsOverviewFn = createServerFn({ method: 'GET' }).handler(
@@ -501,14 +505,14 @@ export const saveAlertRecipientFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(SaveAlertRecipientInputSchema))
   .handler(async ({ data }) => {
     requireAlertAdmin()
-    return { id: saveRecipient(data) }
+    return { id: await saveRecipient(data) }
   })
 
 export const deleteAlertRecipientFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(AlertRecipientIdInputSchema))
   .handler(async ({ data }) => {
     requireAlertAdmin()
-    deleteRecipient(data.recipientId)
+    await deleteRecipient(data.recipientId)
   })
 
 export const createTelegramJoinLinkFn = createServerFn({ method: 'POST' }).handler(async () => {

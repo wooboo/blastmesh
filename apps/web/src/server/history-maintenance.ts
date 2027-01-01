@@ -1,20 +1,37 @@
-import { getDb, type AppDatabase } from '@/db/client'
+import { getStore, type Store } from '@/db/client'
 import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
-import { flushChecks, getRetention, pruneHistory, rollUp, saveRetention } from './measurements'
+import {
+  flushChecks,
+  getRetention,
+  getRetentionTx,
+  hasPendingChecks,
+  pruneHistory,
+  pruneHistoryTx,
+  rollUp,
+  rollUpTx,
+  saveRetentionTx,
+} from './measurements'
 
 const FLUSH_MS = 60_000
 const PRUNE_MS = 60 * 60_000
 const GLOBAL_KEY = '__blastmesh_history_maintenance__'
 
 /** New levels are averaged from the old ones before those are deleted, all up to the same time. */
-export function changeRetention(db: AppDatabase, retention: HistoryRetention): void {
+export async function changeRetention(
+  store: Store,
+  retention: HistoryRetention,
+): Promise<void> {
   const problem = findRetentionProblem(retention)
   if (problem) throw new Error(problem)
   const nowMs = Date.now()
-  rollUp(db, getRetention(db), nowMs)
-  rollUp(db, retention, nowMs)
-  saveRetention(db, retention)
-  pruneHistory(db, retention, nowMs)
+  await flushChecks(store)
+  await store.transaction(async (tx) => {
+    const previous = await getRetentionTx(tx, store.t)
+    await rollUpTx(tx, store.t, previous, nowMs)
+    await rollUpTx(tx, store.t, retention, nowMs)
+    await saveRetentionTx(tx, store.t, retention)
+    await pruneHistoryTx(tx, store.t, retention, nowMs)
+  })
 }
 
 /** Writes the checks once a minute, averages finished periods, and deletes old rows once an hour. */
@@ -22,30 +39,37 @@ export function startHistoryMaintenance(): void {
   const g = globalThis as Record<string, unknown>
   if (g[GLOBAL_KEY]) return
   let prunedAt = 0
-  const tick = () => {
+  let running = false
+  const tick = async () => {
+    if (running) return
+    running = true
     try {
-      const db = getDb()
+      const store = await getStore()
       const nowMs = Date.now()
-      const retention = getRetention(db)
-      rollUp(db, retention, nowMs)
+      const retention = await getRetention(store)
+      await rollUp(store, retention, nowMs)
       if (nowMs - prunedAt >= PRUNE_MS) {
-        pruneHistory(db, retention, nowMs)
+        await pruneHistory(store, retention, nowMs)
         prunedAt = nowMs
       }
     } catch (err) {
       console.error('[history] maintenance failed', err)
+    } finally {
+      running = false
     }
   }
-  const timer = setInterval(tick, FLUSH_MS)
+  const timer = setInterval(() => void tick(), FLUSH_MS)
   // The HTTP server keeps the process alive; the timer must not delay a shutdown.
   timer.unref()
   g[GLOBAL_KEY] = timer
-  process.once('exit', () => {
-    try {
-      flushChecks(getDb())
-    } catch {
-      // The last minute of checks is lost.
-    }
+  // Runs after srvx closes the HTTP server on SIGTERM, while async I/O can still finish.
+  process.once('beforeExit', () => {
+    if (!hasPendingChecks()) return
+    void getStore()
+      .then((store) => flushChecks(store))
+      .catch(() => {
+        // The last minute of checks is lost.
+      })
   })
-  tick()
+  void tick()
 }

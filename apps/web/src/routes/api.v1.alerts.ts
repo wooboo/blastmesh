@@ -6,7 +6,7 @@ export const Route = createFileRoute('/api/v1/alerts')({
   server: {
     handlers: {
       // Recipients stay out of the API: an ntfy topic works like a password.
-      GET: () => jsonResponse(getAlertsOverview(false)),
+      GET: async () => jsonResponse(await getAlertsOverview(false)),
     },
   },
 })
