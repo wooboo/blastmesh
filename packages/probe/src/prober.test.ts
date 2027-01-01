@@ -338,7 +338,12 @@ describe('@blastmesh/probe', () => {
         PROBE_DEGRADED_MS: '500',
       })
 
-      const silentLogger = { info: () => {}, warn: () => {}, error: () => {} }
+      const warnings: Array<string> = []
+      const silentLogger = {
+        info: () => {},
+        warn: (message: string) => warnings.push(message),
+        error: () => {},
+      }
       const summary = await runProbeCycle(config, { logger: silentLogger })
 
       expect(summary.nodesTotal).toBe(3)
@@ -355,6 +360,10 @@ describe('@blastmesh/probe', () => {
       expect(okUpdate?.body.statusTag).toBe('probe.status.up')
       expect(downUpdate?.authHeader).toBe('Bearer probe-secret')
       expect(downUpdate?.body.statusTag).toBe('probe.status.down')
+
+      // A deprecated field is reported once, not in every cycle.
+      await runProbeCycle(config, { logger: silentLogger })
+      expect(warnings.filter((w) => w.includes('"endpoint"'))).toHaveLength(1)
     } finally {
       await new Promise<void>((resolve) => mockBlastMesh.close(() => resolve()))
     }
