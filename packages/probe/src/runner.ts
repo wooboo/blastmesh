@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { BlastMeshClient } from '@blastmesh/sdk'
+import { BlastMeshClient, type BlastMeshNode } from '@blastmesh/sdk'
 import type { ProbeConfig } from './config.js'
 import {
   defaultAutoCreateTag,
@@ -93,6 +93,33 @@ function statusTagFor(config: ProbeConfig, status: ProbeStatus): string {
   }
 }
 
+// Fields already reported, so that a long-running probe logs each of them once.
+const reportedDeprecations = new Set<string>()
+
+function warnAboutDeprecatedFields(
+  nodes: ReadonlyArray<BlastMeshNode>,
+  config: ProbeConfig,
+  logger: ProbeLogger,
+) {
+  const current = [config.httpUrlField, config.icmpHostField, config.tcpAddressField]
+  const replacements: Record<string, string> = {
+    [config.endpointField]: `"${config.httpUrlField}", "${config.icmpHostField}" or "${config.tcpAddressField}"`,
+    [config.pingField]: `"${config.icmpHostField}"`,
+    probe_expected_status: '"probe.http.expected_status"',
+    probe_timeout_ms: '"probe.http.timeout_ms", "probe.icmp.timeout_ms" or "probe.tcp.timeout_ms"',
+  }
+  for (const [field, replacement] of Object.entries(replacements)) {
+    if (reportedDeprecations.has(field) || current.includes(field)) continue
+    const users = nodes.filter((n) => (n.customFields[field] ?? null) !== null).map((n) => n.slug)
+    if (users.length === 0) continue
+    reportedDeprecations.add(field)
+    const more = users.length > 5 ? ` and ${users.length - 5} more` : ''
+    logger.warn(
+      `[probe] deprecated: the field "${field}" stops working in 0.3.0, use ${replacement} instead (${users.slice(0, 5).join(', ')}${more})`,
+    )
+  }
+}
+
 export async function runProbeCycle(
   config: ProbeConfig,
   deps?: {
@@ -118,6 +145,7 @@ export async function runProbeCycle(
     })
 
   const nodes = await client.listNodes()
+  warnAboutDeprecatedFields(nodes, config, logger)
   const targets = nodes
     .map((node) =>
       extractNodeProbeTarget(node, {

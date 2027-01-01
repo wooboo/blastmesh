@@ -146,6 +146,7 @@ export function extractNodeProbeTarget(
 
   const rawExpected =
     node.customFields['probe.http.expected_status'] ??
+    // @deprecated since 0.1.0, remove in 0.3.0: use probe.http.expected_status
     node.customFields['probe_expected_status']
   const expectedStatus =
     typeof rawExpected === 'number' &&
@@ -159,6 +160,7 @@ export function extractNodeProbeTarget(
     node.customFields['probe.http.timeout_ms'] ??
     node.customFields['probe.icmp.timeout_ms'] ??
     node.customFields['probe.tcp.timeout_ms'] ??
+    // @deprecated since 0.1.0, remove in 0.3.0: use the timeout_ms field of the probe kind
     node.customFields['probe_timeout_ms']
   const timeoutOverrideMs =
     typeof rawTimeout === 'number' &&
@@ -203,7 +205,8 @@ export function extractNodeProbeTarget(
     }
   }
 
-  // 4. Backward-compatible endpoint field (http://, https://, ping://, icmp://, tcp://)
+  // 4. The endpoint field (http://, https://, ping://, icmp://, tcp://)
+  // @deprecated since 0.1.0, remove in 0.3.0: use probe.http.url, probe.icmp.host or probe.tcp.address
   const rawEndpoint = node.customFields[opts.endpointField]
   if (typeof rawEndpoint === 'string' && rawEndpoint.trim()) {
     const spec = parseEndpointSpec(rawEndpoint)
@@ -212,7 +215,8 @@ export function extractNodeProbeTarget(
     }
   }
 
-  // 5. Backward-compatible ping_host field
+  // 5. The ping_host field
+  // @deprecated since 0.1.0, remove in 0.3.0: use probe.icmp.host
   const rawPing = node.customFields[opts.pingField]
   if (typeof rawPing === 'string' && rawPing.trim()) {
     const cleaned = rawPing.trim().replace(/^(ping|icmp):\/\//i, '')
