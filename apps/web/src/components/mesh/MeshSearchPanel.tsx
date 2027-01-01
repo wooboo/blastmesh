@@ -23,7 +23,7 @@ function moveFocus(e: KeyboardEvent<HTMLUListElement>) {
   rows[rows.indexOf(document.activeElement as HTMLButtonElement) + step]?.focus()
 }
 
-/** Filters and results under the search box. */
+/** Results of the search. On a phone also the filters, which a wide screen has in its side panel. */
 export function MeshSearchPanel({
   query,
   facets,
@@ -56,7 +56,7 @@ export function MeshSearchPanel({
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl space-y-4 p-3 md:p-5">
         {visibleFacets.map((f) => (
-          <section key={f.key} aria-label={`Filter by ${FACET_LABELS[f.key].toLowerCase()}`}>
+          <section key={f.key} className="side:hidden" aria-label={`Filter by ${FACET_LABELS[f.key].toLowerCase()}`}>
             <h2 className="mb-1.5 text-xs text-muted-foreground">{FACET_LABELS[f.key]}</h2>
             <div className="flex flex-wrap gap-1.5">
               {f.options.map((o) => (

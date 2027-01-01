@@ -9,6 +9,7 @@ import {
   type Connection,
   type EdgeTypes,
   type FinalConnectionState,
+  type FitViewOptions,
   type NodeTypes,
   type OnConnectStartParams,
   type ReactFlowInstance,
@@ -69,6 +70,20 @@ const edgeTypes: EdgeTypes = {
   impact: ImpactEdge,
 }
 
+/** The same as the `side` variant in styles.css. */
+const SIDE_LAYOUT = '(width >= 64rem) or ((width >= 48rem) and (orientation: landscape))'
+
+/** Room around the fitted nodes. With the tools on the sides the map gets the whole height. */
+function fitPadding(): FitViewOptions['padding'] {
+  return typeof window !== 'undefined' && window.matchMedia(SIDE_LAYOUT).matches
+    ? { top: '24px', bottom: '24px', left: '56px', right: '168px' }
+    : 0.2
+}
+
+function ToolbarSeparator() {
+  return <div className="mx-0.5 h-4 w-px bg-border side:my-0.5 side:h-px side:w-full" />
+}
+
 function AutoFitView({
   fitKey,
   focusNodeIds,
@@ -83,7 +98,7 @@ function AutoFitView({
         ...(focusNodeIds && focusNodeIds.length > 0
           ? { nodes: focusNodeIds.map((id) => ({ id })) }
           : {}),
-        padding: 0.2,
+        padding: fitPadding(),
         maxZoom: 1.15,
         duration: 220,
       })
@@ -110,7 +125,7 @@ function FitRegionController({
       frame2 = requestAnimationFrame(() => {
         void fitView({
           nodes: request.nodeIds.map((id) => ({ id })),
-          padding: 0.22,
+          padding: fitPadding(),
           maxZoom: 1.35,
           duration: 300,
         })
@@ -1359,8 +1374,8 @@ export function MeshCanvas({
           rfInstanceRef.current = instance
         }}
         fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1.15 }}
-        minZoom={0.25}
+        fitViewOptions={{ padding: fitPadding(), maxZoom: 1.15 }}
+        minZoom={0.1}
         maxZoom={1.8}
         nodesDraggable
         nodesConnectable={canEditLayout}
@@ -1439,11 +1454,14 @@ export function MeshCanvas({
         />
         <FitRegionController request={fitRegionRequest} />
         <Background gap={22} size={1} color="var(--border)" />
-        <Controls showInteractive={false} />
+        <Controls
+          showInteractive={false}
+          fitViewOptions={{ padding: fitPadding(), maxZoom: 1.15 }}
+        />
         {(pinnedComp || pinnedEdgePair) && (
           <Panel
             position="top-left"
-            className="pointer-events-auto !top-12 flex max-w-[calc(100%-1.875rem)] items-center xl:!top-0 gap-1.5 rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
+            className="pointer-events-auto !top-12 flex max-w-[calc(100%-1.875rem)] items-center gap-1.5 side:!top-0 side:max-w-[calc(100%-11rem)] rounded-lg border bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-xs"
           >
             <span className="text-muted-foreground">Path:</span>
             <span className="min-w-0 max-w-56 truncate font-semibold text-foreground">
@@ -1519,10 +1537,10 @@ export function MeshCanvas({
           </Panel>
         )}
 
-        {/* View, layout and focus toolbar */}
+        {/* View, layout and focus toolbar: a column on a wide screen */}
         <Panel
           position="top-right"
-          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-lg border bg-card/95 p-1 text-xs shadow-sm backdrop-blur-xs"
+          className="pointer-events-auto flex flex-wrap items-center gap-0.5 rounded-lg border bg-card/95 p-1 text-xs shadow-sm backdrop-blur-xs side:w-34 side:flex-col side:flex-nowrap side:[&>button]:w-full side:[&>button]:justify-start"
         >
           {canEditLayout && (
             <>
@@ -1535,7 +1553,7 @@ export function MeshCanvas({
                 <Plus className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Node</span>
               </button>
-              <div className="mx-0.5 h-4 w-px bg-border" />
+              <ToolbarSeparator />
             </>
           )}
 
@@ -1544,7 +1562,7 @@ export function MeshCanvas({
             depTags={snapshot.tags.filter((t) => t.scope === 'dependency')}
             onChange={onViewChange}
           />
-          <div className="mx-0.5 h-4 w-px bg-border" />
+          <ToolbarSeparator />
 
           {(
             [
@@ -1573,7 +1591,7 @@ export function MeshCanvas({
             )
           })}
 
-          <div className="mx-0.5 h-4 w-px bg-border" />
+          <ToolbarSeparator />
 
           <button
             type="button"
@@ -1634,10 +1652,10 @@ export function MeshCanvas({
           )}
         </Panel>
         <Panel
-          position="bottom-center"
-          className="pointer-events-auto hidden rounded-lg border bg-card/95 px-3 py-1.5 text-xs shadow-xs backdrop-blur-xs sm:block"
+          position="bottom-right"
+          className="pointer-events-auto hidden rounded-lg border bg-card/95 px-3 py-1.5 text-xs shadow-xs backdrop-blur-xs sm:block side:w-34 side:px-2 side:text-[11px] side:[@media(max-height:36rem)]:hidden"
         >
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 side:flex-col side:items-start side:gap-1.5">
             {(['outage', 'degraded', 'delayed', 'planned'] as const).map(
               (sev) => (
                 <span key={sev} className="inline-flex items-center gap-1.5">
@@ -1652,7 +1670,7 @@ export function MeshCanvas({
               ),
             )}
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-muted-foreground/50" />
+              <span className="h-2.5 w-2.5 rounded-full bg-muted-foreground/50" />
               <span className="text-muted-foreground">Operational</span>
             </span>
           </div>
