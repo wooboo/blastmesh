@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm'
 import { Context, Effect, Layer, Schema } from 'effect'
-import { getStore, type Store, type Tables, type TxDb } from '@/db/client'
+import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/client'
 import * as schema from '@/db/schema'
 import { defaultAlertLevel } from '@/domain/alert-tags'
 import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
@@ -121,12 +121,6 @@ export type DependencyChangeDecision<A, E> =
 
 export interface BlastMeshRepoShape {
   readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
-  readonly getGraphById: (
-    id: string,
-  ) => Effect.Effect<GraphItem, NotFoundError | DbError>
-  readonly getGraphBySlug: (
-    slug: string,
-  ) => Effect.Effect<GraphItem, NotFoundError | DbError>
   readonly createGraph: (
     input: CreateGraphInput,
   ) => Effect.Effect<GraphItem, ConflictError | DbError>
@@ -158,9 +152,6 @@ export interface BlastMeshRepoShape {
     input: UpdateTagInput,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly deleteTag: (id: string) => Effect.Effect<void, NotFoundError | DbError>
-  readonly listCustomFields: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<CustomFieldDef>, DbError>
   readonly createCustomField: (
     input: CreateCustomFieldInput,
   ) => Effect.Effect<CustomFieldDef, ConflictError | DbError>
@@ -194,14 +185,6 @@ export interface BlastMeshRepoShape {
       readonly tags: ReadonlyArray<TagItem>
     }) => ComponentChangeDecision<A, E>,
   ) => Effect.Effect<A | null, E | NotFoundError | DbError>
-  readonly setComponentTags: (
-    componentId: string,
-    tagIds: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, DbError>
-  readonly setComponentCustomFields: (
-    componentId: string,
-    customFields: CustomFieldsMap,
-  ) => Effect.Effect<CustomFieldsMap, DbError>
   readonly listDependencies: (
     graphId?: string,
   ) => Effect.Effect<ReadonlyArray<DependencyItem>, DbError>
@@ -227,17 +210,6 @@ export interface BlastMeshRepoShape {
       readonly tags: ReadonlyArray<TagItem>
     }) => DependencyChangeDecision<A, E>,
   ) => Effect.Effect<A | null, E | NotFoundError | DbError>
-  readonly setDependencyTags: (
-    dependencyId: string,
-    tagIds: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, DbError>
-  readonly setDependencyCustomFields: (
-    dependencyId: string,
-    customFields: CustomFieldsMap,
-  ) => Effect.Effect<CustomFieldsMap, DbError>
-  readonly listEvents: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<DowntimeEventItem>, DbError>
   readonly getEventById: (
     id: string,
   ) => Effect.Effect<DowntimeEventItem, NotFoundError | DbError>
@@ -249,9 +221,6 @@ export interface BlastMeshRepoShape {
     eventId: string,
     status: EventStatus,
   ) => Effect.Effect<DowntimeEventItem, NotFoundError | DbError>
-  readonly listTagSchedules: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<TagScheduleItem>, DbError>
   readonly getTagScheduleById: (
     id: string,
   ) => Effect.Effect<TagScheduleItem, NotFoundError | DbError>
@@ -265,10 +234,6 @@ export interface BlastMeshRepoShape {
   readonly deleteTagSchedule: (
     id: string,
   ) => Effect.Effect<void, NotFoundError | DbError>
-  readonly listSubscriptionsForUser: (
-    userSub: string,
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<SubscriptionItem>, DbError>
   readonly upsertSubscription: (params: {
     readonly userSub: string
     readonly componentId: string
@@ -593,14 +558,67 @@ async function ensureTagTx(
   return mapTagRow(saved!)
 }
 
-async function readComponentByIdTx(
-  tx: TxDb,
+/** Tag ids by the component or dependency they belong to. */
+function groupTagIds<J extends { readonly tagId: string }>(
+  joinRows: ReadonlyArray<J>,
+  ownerOf: (row: J) => string,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const byOwner = new Map<string, Array<string>>()
+  for (const row of joinRows) {
+    const list = byOwner.get(ownerOf(row))
+    if (list) list.push(row.tagId)
+    else byOwner.set(ownerOf(row), [row.tagId])
+  }
+  return byOwner
+}
+
+async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<ReadonlyArray<TagItem>> {
+  const rows = await db
+    .select()
+    .from(t.tags)
+    .where(eq(t.tags.graphId, graphId))
+    .orderBy(asc(t.tags.scope), asc(t.tags.name))
+  return rows.map(mapTagRow)
+}
+
+async function readComponents(
+  db: ReadDb,
+  t: Tables,
+  graphId: string,
+): Promise<ReadonlyArray<ComponentItem>> {
+  const rows = await db.select().from(t.components).where(eq(t.components.graphId, graphId))
+  if (rows.length === 0) return []
+  const joinRows = await db
+    .select()
+    .from(t.componentTags)
+    .where(inArray(t.componentTags.componentId, rows.map((r) => r.id)))
+  const tagsByComp = groupTagIds(joinRows, (j) => j.componentId)
+  return rows.map((r) => mapComponentRow(r, tagsByComp.get(r.id) ?? []))
+}
+
+async function readDependencies(
+  db: ReadDb,
+  t: Tables,
+  graphId: string,
+): Promise<ReadonlyArray<DependencyItem>> {
+  const rows = await db.select().from(t.dependencies).where(eq(t.dependencies.graphId, graphId))
+  if (rows.length === 0) return []
+  const joinRows = await db
+    .select()
+    .from(t.dependencyTags)
+    .where(inArray(t.dependencyTags.dependencyId, rows.map((r) => r.id)))
+  const tagsByDep = groupTagIds(joinRows, (j) => j.dependencyId)
+  return rows.map((r) => mapDependencyRow(r, tagsByDep.get(r.id) ?? []))
+}
+
+async function readComponentById(
+  db: ReadDb,
   t: Tables,
   id: string,
 ): Promise<ComponentItem | null> {
-  const [row] = await tx.select().from(t.components).where(eq(t.components.id, id))
+  const [row] = await db.select().from(t.components).where(eq(t.components.id, id))
   if (!row) return null
-  const joinRows = await tx
+  const joinRows = await db
     .select({ tagId: t.componentTags.tagId })
     .from(t.componentTags)
     .where(eq(t.componentTags.componentId, id))
@@ -622,38 +640,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         catch: (cause) =>
           new DbError({ message: 'Failed to list graphs', cause }),
       }),
-
-    getGraphById: (id) =>
-      Effect.tryPromise({
-        try: async () => {
-          const [row] = await db.select().from(t.graphs).where(eq(t.graphs.id, id))
-          return row ?? null
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to load graph', cause }),
-      }).pipe(
-        Effect.flatMap((row) =>
-          row
-            ? Effect.succeed(mapGraphRow(row))
-            : Effect.fail(new NotFoundError({ entity: 'Graph', id })),
-        ),
-      ),
-
-    getGraphBySlug: (slug) =>
-      Effect.tryPromise({
-        try: async () => {
-          const [row] = await db.select().from(t.graphs).where(eq(t.graphs.slug, slug))
-          return row ?? null
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to load graph', cause }),
-      }).pipe(
-        Effect.flatMap((row) =>
-          row
-            ? Effect.succeed(mapGraphRow(row))
-            : Effect.fail(new NotFoundError({ entity: 'Graph', id: slug })),
-        ),
-      ),
 
     createGraph: (input) =>
       Effect.tryPromise({
@@ -748,52 +734,15 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
-            const tagRows = await tx
-              .select()
-              .from(t.tags)
-              .where(eq(t.tags.graphId, graphId))
-              .orderBy(asc(t.tags.scope), asc(t.tags.name))
+            const tags = await readTags(tx, t, graphId)
             const fieldRows = await tx
               .select()
               .from(t.customFields)
               .where(eq(t.customFields.graphId, graphId))
               .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
-            const compRows = await tx
-              .select()
-              .from(t.components)
-              .where(eq(t.components.graphId, graphId))
-            const compIds = compRows.map((r) => r.id)
-            const compTagRows =
-              compIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.componentTags)
-                    .where(inArray(t.componentTags.componentId, compIds))
-                : []
-            const tagsByComp = new Map<string, Array<string>>()
-            for (const j of compTagRows) {
-              const list = tagsByComp.get(j.componentId) ?? []
-              list.push(j.tagId)
-              tagsByComp.set(j.componentId, list)
-            }
-            const depRows = await tx
-              .select()
-              .from(t.dependencies)
-              .where(eq(t.dependencies.graphId, graphId))
-            const depIds = depRows.map((r) => r.id)
-            const depTagRows =
-              depIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.dependencyTags)
-                    .where(inArray(t.dependencyTags.dependencyId, depIds))
-                : []
-            const tagsByDep = new Map<string, Array<string>>()
-            for (const j of depTagRows) {
-              const list = tagsByDep.get(j.dependencyId) ?? []
-              list.push(j.tagId)
-              tagsByDep.set(j.dependencyId, list)
-            }
+            const components = await readComponents(tx, t, graphId)
+            const dependencies = await readDependencies(tx, t, graphId)
+            const compIds = components.map((c) => c.id)
             const eventRows =
               compIds.length > 0
                 ? await tx
@@ -824,14 +773,10 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 : []
 
             return {
-              tags: tagRows.map(mapTagRow),
+              tags,
               customFields: fieldRows.map(mapCustomFieldRow),
-              components: compRows.map((r) =>
-                mapComponentRow(r, tagsByComp.get(r.id) ?? []),
-              ),
-              dependencies: depRows.map((r) =>
-                mapDependencyRow(r, tagsByDep.get(r.id) ?? []),
-              ),
+              components,
+              dependencies,
               events: eventRows.map(mapEventRow),
               tagSchedules: scheduleRows.map(mapTagScheduleRow),
               subscriptions: subRows.map(mapSubscriptionRow),
@@ -843,14 +788,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
 
     listTags: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.tryPromise({
-        try: async () =>
-          (
-            await db
-              .select()
-              .from(t.tags)
-              .where(eq(t.tags.graphId, graphId))
-              .orderBy(asc(t.tags.scope), asc(t.tags.name))
-          ).map(mapTagRow),
+        try: () => readTags(db, t, graphId),
         catch: (cause) => new DbError({ message: 'Failed to list tags', cause }),
       }),
 
@@ -945,20 +883,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             : Effect.fail(new NotFoundError({ entity: 'Tag', id })),
         ),
       ),
-
-    listCustomFields: (graphId = schema.DEFAULT_GRAPH_ID) =>
-      Effect.tryPromise({
-        try: async () =>
-          (
-            await db
-              .select()
-              .from(t.customFields)
-              .where(eq(t.customFields.graphId, graphId))
-              .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
-          ).map(mapCustomFieldRow),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list custom fields', cause }),
-      }),
 
     createCustomField: (input) =>
       Effect.tryPromise({
@@ -1055,48 +979,13 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
 
     listComponents: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.tryPromise({
-        try: async () => {
-          const rows = await db
-            .select()
-            .from(t.components)
-            .where(eq(t.components.graphId, graphId))
-          const compIds = rows.map((r) => r.id)
-          const joinRows =
-            compIds.length > 0
-              ? await db
-                  .select()
-                  .from(t.componentTags)
-                  .where(inArray(t.componentTags.componentId, compIds))
-              : []
-          const tagsByComp = new Map<string, Array<string>>()
-          for (const j of joinRows) {
-            const list = tagsByComp.get(j.componentId) ?? []
-            list.push(j.tagId)
-            tagsByComp.set(j.componentId, list)
-          }
-          return rows.map((r) => mapComponentRow(r, tagsByComp.get(r.id) ?? []))
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list components', cause }),
+        try: () => readComponents(db, t, graphId),
+        catch: (cause) => new DbError({ message: 'Failed to list components', cause }),
       }),
 
     getComponentById: (id) =>
       Effect.tryPromise({
-        try: async () => {
-          const [row] = await db
-            .select()
-            .from(t.components)
-            .where(eq(t.components.id, id))
-          if (!row) return null
-          const joinRows = await db
-            .select({ tagId: t.componentTags.tagId })
-            .from(t.componentTags)
-            .where(eq(t.componentTags.componentId, id))
-          return mapComponentRow(
-            row,
-            joinRows.map((j) => j.tagId),
-          )
-        },
+        try: () => readComponentById(db, t, id),
         catch: (cause) =>
           new DbError({ message: 'Failed to load component', cause }),
       }).pipe(
@@ -1245,13 +1134,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 row,
                 joinRows.map((j) => j.tagId),
               )
-              const tags = (
-                await tx
-                  .select()
-                  .from(t.tags)
-                  .where(eq(t.tags.graphId, row.graphId))
-                  .orderBy(asc(t.tags.scope), asc(t.tags.name))
-              ).map(mapTagRow)
+              const tags = await readTags(tx, t, row.graphId)
 
               const decision = change({ component, tags })
               if (!decision.ok) {
@@ -1413,74 +1296,10 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         }),
       ),
 
-    setComponentTags: (componentId, tagIds) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
-            const uniqueTags = Array.from(new Set(tagIds))
-            await tx
-              .delete(t.componentTags)
-              .where(eq(t.componentTags.componentId, componentId))
-            if (uniqueTags.length > 0) {
-              await tx.insert(t.componentTags).values(
-                uniqueTags.map((tagId) => ({
-                  id: `ct-${crypto.randomUUID().slice(0, 8)}`,
-                  componentId,
-                  tagId,
-                })),
-              )
-            }
-            return uniqueTags
-          }),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to update component tags', cause }),
-      }),
-
-    setComponentCustomFields: (componentId, customFields) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
-            await tx
-              .update(t.components)
-              .set({
-                customFieldsJson: JSON.stringify(customFields),
-                updatedAt: new Date().toISOString(),
-              })
-              .where(eq(t.components.id, componentId))
-            return customFields
-          }),
-        catch: (cause) =>
-          new DbError({
-            message: 'Failed to update component custom fields',
-            cause,
-          }),
-      }),
-
     listDependencies: (graphId = schema.DEFAULT_GRAPH_ID) =>
       Effect.tryPromise({
-        try: async () => {
-          const rows = await db
-            .select()
-            .from(t.dependencies)
-            .where(eq(t.dependencies.graphId, graphId))
-          const depIds = rows.map((r) => r.id)
-          const joinRows =
-            depIds.length > 0
-              ? await db
-                  .select()
-                  .from(t.dependencyTags)
-                  .where(inArray(t.dependencyTags.dependencyId, depIds))
-              : []
-          const tagsByDep = new Map<string, Array<string>>()
-          for (const j of joinRows) {
-            const list = tagsByDep.get(j.dependencyId) ?? []
-            list.push(j.tagId)
-            tagsByDep.set(j.dependencyId, list)
-          }
-          return rows.map((r) => mapDependencyRow(r, tagsByDep.get(r.id) ?? []))
-        },
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list dependencies', cause }),
+        try: () => readDependencies(db, t, graphId),
+        catch: (cause) => new DbError({ message: 'Failed to list dependencies', cause }),
       }),
 
     getDependencyById: (id) =>
@@ -1630,22 +1449,16 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 depRow,
                 depTagRows.map((j) => j.tagId),
               )
-              const source = await readComponentByIdTx(tx, t, depRow.sourceId)
+              const source = await readComponentById(tx, t, depRow.sourceId)
               if (!source) {
                 return { kind: 'not_found', entity: 'Component', id: depRow.sourceId }
               }
-              const target = await readComponentByIdTx(tx, t, depRow.targetId)
+              const target = await readComponentById(tx, t, depRow.targetId)
               if (!target) {
                 return { kind: 'not_found', entity: 'Component', id: depRow.targetId }
               }
               const graphId = source.graphId ?? schema.DEFAULT_GRAPH_ID
-              const tags = (
-                await tx
-                  .select()
-                  .from(t.tags)
-                  .where(eq(t.tags.graphId, graphId))
-                  .orderBy(asc(t.tags.scope), asc(t.tags.name))
-              ).map(mapTagRow)
+              const tags = await readTags(tx, t, graphId)
 
               const decision = change({ dependency, source, target, tags })
               if (!decision.ok) {
@@ -1731,63 +1544,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         }),
       ),
 
-    setDependencyTags: (dependencyId, tagIds) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
-            const uniqueTags = Array.from(new Set(tagIds))
-            await tx
-              .delete(t.dependencyTags)
-              .where(eq(t.dependencyTags.dependencyId, dependencyId))
-            if (uniqueTags.length > 0) {
-              await tx.insert(t.dependencyTags).values(
-                uniqueTags.map((tagId) => ({
-                  id: `dt-${crypto.randomUUID().slice(0, 8)}`,
-                  dependencyId,
-                  tagId,
-                })),
-              )
-            }
-            return uniqueTags
-          }),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to update dependency tags', cause }),
-      }),
-
-    setDependencyCustomFields: (dependencyId, customFields) =>
-      Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
-            await tx
-              .update(t.dependencies)
-              .set({
-                customFieldsJson: JSON.stringify(customFields),
-              })
-              .where(eq(t.dependencies.id, dependencyId))
-            return customFields
-          }),
-        catch: (cause) =>
-          new DbError({
-            message: 'Failed to update dependency custom fields',
-            cause,
-          }),
-      }),
-
-    listEvents: (graphId = schema.DEFAULT_GRAPH_ID) =>
-      Effect.tryPromise({
-        try: async () =>
-          (
-            await db
-              .select({ event: t.downtimeEvents })
-              .from(t.downtimeEvents)
-              .innerJoin(t.components, eq(t.components.id, t.downtimeEvents.componentId))
-              .where(eq(t.components.graphId, graphId))
-              .orderBy(desc(t.downtimeEvents.startsAt))
-          ).map((r) => mapEventRow(r.event)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list events', cause }),
-      }),
-
     getEventById: (id) =>
       Effect.tryPromise({
         try: async () => {
@@ -1853,25 +1609,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             : Effect.fail(new NotFoundError({ entity: 'Event', id: eventId })),
         ),
       ),
-
-    listSubscriptionsForUser: (userSub, graphId = schema.DEFAULT_GRAPH_ID) =>
-      Effect.tryPromise({
-        try: async () =>
-          (
-            await db
-              .select({ sub: t.subscriptions })
-              .from(t.subscriptions)
-              .innerJoin(t.components, eq(t.components.id, t.subscriptions.componentId))
-              .where(
-                and(
-                  eq(t.subscriptions.userSub, userSub),
-                  eq(t.components.graphId, graphId),
-                ),
-              )
-          ).map((r) => mapSubscriptionRow(r.sub)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list subscriptions', cause }),
-      }),
 
     upsertSubscription: (params) =>
       Effect.tryPromise({
@@ -2462,21 +2199,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () => listChecks(store, params),
         catch: (cause) => new DbError({ message: 'Failed to list checks', cause }),
-      }),
-
-    listTagSchedules: (graphId = schema.DEFAULT_GRAPH_ID) =>
-      Effect.tryPromise({
-        try: async () =>
-          (
-            await db
-              .select({ schedule: t.tagSchedules })
-              .from(t.tagSchedules)
-              .innerJoin(t.components, eq(t.components.id, t.tagSchedules.componentId))
-              .where(eq(t.components.graphId, graphId))
-              .orderBy(asc(t.tagSchedules.startsAt))
-          ).map((r) => mapTagScheduleRow(r.schedule)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to list tag schedules', cause }),
       }),
 
     getTagScheduleById: (id) =>

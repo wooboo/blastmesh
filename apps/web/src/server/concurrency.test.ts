@@ -326,6 +326,47 @@ describe('atomic component and edge updates under concurrency', () => {
       owner: 'ops',
     })
   })
+
+  it('never overwrites a check-in that arrives while overdue jobs are marked', async () => {
+    const { run } = await setup()
+    const slugs = Array.from({ length: 10 }, (_, i) => `nightly-${i}`)
+    const old = new Date(Date.now() - 3 * 3_600_000).toISOString()
+    for (const slug of slugs) {
+      await run((s) =>
+        s.createNodeForApi(admin, {
+          slug,
+          name: slug,
+          team: 'Jobs',
+          description: '',
+          tier: 1,
+          tags: [],
+          customFields: {
+            'checkin.max_age_minutes': 60,
+            'checkin.last_at': old,
+            'checkin.sync.max_age_minutes': 60,
+            'checkin.sync.last_at': old,
+          },
+        }),
+      )
+    }
+
+    await Promise.all([
+      run((s) => s.markOverdueCheckins(Date.now())),
+      ...slugs.flatMap((slug) => [
+        run((s) => s.recordCheckin({ slug, status: 'ok' })),
+        run((s) => s.recordCheckin({ slug, job: 'sync', status: 'ok' })),
+      ]),
+    ])
+
+    for (const slug of slugs) {
+      const node = await run((s) => s.getNodeForApi(slug))
+      expect(node.tags).toEqual(['probe.status.up'])
+      expect(node.customFields).toMatchObject({
+        'checkin.last_status': 'ok',
+        'checkin.sync.last_status': 'ok',
+      })
+    }
+  })
 })
 
 describe('async flushChecks', () => {

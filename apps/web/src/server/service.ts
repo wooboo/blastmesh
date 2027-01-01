@@ -2167,6 +2167,16 @@ export const BlastMeshServiceLive = Layer.effect(
       markOverdueCheckins: (nowMs) =>
         Effect.gen(function* () {
           const marked: Array<string> = []
+          const isDue = (job: ReturnType<typeof listJobs>[number]) =>
+            !isJobFailing(job) &&
+            ((job.lastAt === null && job.expectedSince === null) || isJobOverdue(job, nowMs))
+          const isLate = (c: ComponentItem) => {
+            const status = c.customFields['checkin.last_status']
+            // A failed job is down already; keep its own message.
+            return status !== 'overdue' && status !== 'fail' && isCheckinOverdue(c, nowMs)
+          }
+          // Most rounds find nothing, so the lists decide whether a change is worth trying.
+          // The change decides again, because a check-in may have arrived since.
           const ignoreMissing = <A>(
             effect: Effect.Effect<A | null, DomainError>,
           ) =>
@@ -2176,7 +2186,7 @@ export const BlastMeshServiceLive = Layer.effect(
 
           for (const graph of yield* repo.listGraphs()) {
             const components = yield* repo.listComponents(graph.id)
-            const tags = yield* repo.listTags(graph.id)
+            let tags = yield* repo.listTags(graph.id)
             const missing = Object.entries(JOB_TAGS).filter(
               ([slug]) => !tags.some((t) => t.scope === 'node' && t.slug === slug),
             )
@@ -2192,10 +2202,11 @@ export const BlastMeshServiceLive = Layer.effect(
                   computedRule: null,
                 })
               }
+              tags = yield* repo.listTags(graph.id)
             }
             for (const component of components) {
-              const jobIds = listJobs(component).map((j) => j.id)
-              for (const id of jobIds) {
+              const due = listJobs(component).filter(isDue)
+              for (const { id } of due) {
                 const outcome = yield* ignoreMissing(
                   repo.changeComponent(
                     { id: component.id },
@@ -2204,9 +2215,7 @@ export const BlastMeshServiceLive = Layer.effect(
                       DomainError
                     > => {
                       const job = listJobs(current).find((j) => j.id === id)
-                      if (!job || isJobFailing(job)) {
-                        return { ok: true, spec: null }
-                      }
+                      if (!job || !isDue(job)) return { ok: true, spec: null }
                       if (job.lastAt === null && job.expectedSince === null) {
                         return {
                           ok: true,
@@ -2218,9 +2227,6 @@ export const BlastMeshServiceLive = Layer.effect(
                             result: { marked: false, result: null },
                           },
                         }
-                      }
-                      if (!isJobOverdue(job, nowMs)) {
-                        return { ok: true, spec: null }
                       }
                       const limit = formatMinutesCompact(Math.round(job.maxAgeMinutes))
                       const decision = buildJobsDecision(current, currentTags, {
@@ -2262,7 +2268,7 @@ export const BlastMeshServiceLive = Layer.effect(
                 }
               }
               // The tag of a job, or the tags in use, may have changed since its last report.
-              if (jobIds.length > 0) {
+              if (due.length > 0 || !hasJobTags(component, tags)) {
                 const synced = yield* ignoreMissing(
                   repo.changeComponent(
                     { id: component.id },
@@ -2284,22 +2290,16 @@ export const BlastMeshServiceLive = Layer.effect(
                   )
                 }
               }
-              if (getCheckinMaxAgeMinutes(component) !== null) {
+              if (isLate(component)) {
                 const overdueRes = yield* ignoreMissing(
                   repo.changeComponent(
                     { id: component.id },
                     ({ component: current, tags: currentTags }) => {
-                      const status = current.customFields['checkin.last_status']
-                      // A failed job is down already; keep its own message.
-                      if (status === 'overdue' || status === 'fail') {
-                        return { ok: true, spec: null }
-                      }
-                      const maxAge = getCheckinMaxAgeMinutes(current)
-                      if (maxAge === null || !isCheckinOverdue(current, nowMs)) {
-                        return { ok: true, spec: null }
-                      }
+                      if (!isLate(current)) return { ok: true, spec: null }
                       const last = current.customFields['checkin.last_at']
-                      const limit = formatMinutesCompact(Math.round(maxAge))
+                      const limit = formatMinutesCompact(
+                        Math.round(getCheckinMaxAgeMinutes(current)!),
+                      )
                       return buildStatusDecision(CHECKIN_ACTOR, current, currentTags, {
                         statusTags: [STATUS_TAG_DOWN],
                         managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
