@@ -1,6 +1,6 @@
 # Plan: PostgreSQL and several replicas
 
-Status: proposed, nothing of this is built yet.
+Status: in progress — step 1 (asynchronous data access on SQLite) is built; job rounds, delivery claims, PostgreSQL and multi-replica steps remain planned.
 
 ## Goal
 
@@ -19,10 +19,10 @@ Queries are written once. Only the tables, the migrations and a small `Store` di
 
 ```ts
 interface Store {
-  db: Db                                             // the Drizzle query builder
-  t: Tables                                          // sqliteTable or pgTable definitions
-  transaction: <A>(f: (tx: Db) => Promise<A>) => Promise<A>
-  dialect: { usedBytes; isUniqueViolation; lockRow } // what SQL cannot express the same way
+  db: ReadDb                                     // read-only Drizzle query builder
+  t: Tables                                      // sqliteTable definitions (pgTable added in step 3)
+  transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
+  dialect: { usedBytes; isUniqueViolation }      // what SQL cannot express the same way (lockRow added with PostgreSQL)
 }
 ```
 
@@ -38,7 +38,7 @@ Rejected:
 
 - Everything becomes asynchronous: `await query` instead of `.all()`, `.get()` and `.run()`.
 - Drizzle's own transaction on better-sqlite3 rejects asynchronous functions. The SQLite `Store` runs `BEGIN IMMEDIATE` itself and lets one writer in at a time. Reads outside a transaction use a second connection, so that they never see unfinished work.
-- **Read, change, write must become one step.** Today the service reads a component, computes, and saves the whole map of fields. That is safe only because SQLite calls never let another request in between. The repository gets `changeComponent(id, change)`, which locks the row, reads, applies and saves in one transaction. Without it two check-ins at the same moment lose one result, on SQLite too.
+- **Read, change, write is one step.** `changeComponent` (and `changeDependency`) reads, decides and saves in one transaction so concurrent check-ins or probe reports cannot lose a result, on SQLite too. PostgreSQL will add row locking (`lockRow`) inside the same path.
 - `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, `CAST(x AS INTEGER)` gets a `floor` (PostgreSQL rounds), counts and sums are cast to numbers, and `changes` becomes `returning`.
 - PostgreSQL columns: `double precision` for `real`, `bigint` for Unix seconds, `boolean`, `jsonb` for the columns already in JSON mode. Times stay ISO text, with collation `C` so that they sort by character.
 - Migrations live in `drizzle/sqlite` and `drizzle/pg`. PostgreSQL starts with one migration of the current schema. CI fails when one schema changes without the other.
@@ -81,7 +81,7 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 | Live updates reach only browsers of the same process | `NOTIFY` in the transaction of the change, `LISTEN` on one connection per replica. After a reconnect, browsers reload. |
 | Checks wait in memory for up to a minute | Each replica writes its own, every 5 s on PostgreSQL. Averages wait until a period has been over for 2 minutes, so late checks count. |
 | Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts |
-| The last checks are written on exit, synchronously | On `SIGTERM`, before the connections close |
+| The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, before the connections close |
 | One-time codes for Telegram | A table, since any replica can be asked |
 | `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it |
 | State of the alert engine in `/healthz` | From `background_jobs`, so each replica knows about the last round of any |
@@ -99,10 +99,11 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 
 Each is a pull request that leaves `main` releasable.
 
-1. **Asynchronous data access, still SQLite only.** `Store`, `changeComponent`, the job rounds and the claims. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
-2. **PostgreSQL with one replica.** Tables, migration, `DATABASE_URL`. All tests run on both databases (PGlite locally, a real server in CI). The smoke test of the image runs on both.
-3. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
-4. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
+1. **Asynchronous data access, still SQLite only (done).** `Store`, `changeComponent`, `changeDependency`, and coherent graph reads. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
+2. **Job rounds and delivery claims, still SQLite only.** `background_jobs` rounds and outbox claims.
+3. **PostgreSQL with one replica.** Tables, `lockRow`, migration, `DATABASE_URL`. All tests run on both databases (PGlite locally, a real server in CI). The smoke test of the image runs on both.
+4. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
+5. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
 
 ## Done when
 
