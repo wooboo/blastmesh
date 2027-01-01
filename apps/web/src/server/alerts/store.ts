@@ -134,6 +134,9 @@ export async function createNotification(
   return store.transaction((tx) => createNotificationTx(tx, store.t, kind, input, nowMs))
 }
 
+/** Bounded so multi-row inserts stay well below SQLite's 32,766 variable limit. */
+const INSERT_BATCH_SIZE = 500
+
 /** Saves the new state and its messages together, so a crash cannot lose or repeat one. */
 export async function commitEvaluation(
   store: Store,
@@ -147,12 +150,16 @@ export async function commitEvaluation(
   await store.transaction(async (tx) => {
     const { t } = store
     await tx.delete(t.alertStates)
-    if (next.states.length > 0) {
-      await tx.insert(t.alertStates).values(next.states.map((s) => ({ ...s })))
+    for (let i = 0; i < next.states.length; i += INSERT_BATCH_SIZE) {
+      await tx
+        .insert(t.alertStates)
+        .values(next.states.slice(i, i + INSERT_BATCH_SIZE).map((s) => ({ ...s })))
     }
     await tx.delete(t.alertIncidents)
-    if (next.incidents.length > 0) {
-      await tx.insert(t.alertIncidents).values(next.incidents.map((i) => ({ ...i })))
+    for (let i = 0; i < next.incidents.length; i += INSERT_BATCH_SIZE) {
+      await tx
+        .insert(t.alertIncidents)
+        .values(next.incidents.slice(i, i + INSERT_BATCH_SIZE).map((inc) => ({ ...inc })))
     }
     for (const n of next.notifications) {
       await createNotificationTx(tx, t, 'alert', n, nowMs)

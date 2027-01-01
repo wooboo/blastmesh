@@ -1,12 +1,15 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import Database from 'better-sqlite3'
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { Store } from '@/db/client'
+import { createStore, type Store } from '@/db/client'
 import { checkAverages, componentHistory, components } from '@/db/schema'
 import { createTestStore, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
-import { changeRetention } from './history-maintenance'
+import { changeRetention, runMaintenanceTick } from './history-maintenance'
 import {
   flushChecks,
   getRetention,
@@ -15,7 +18,6 @@ import {
   readSeries,
   recordCheck,
   rollUp,
-  saveRetention,
 } from './measurements'
 import { makeRepo } from './repo'
 
@@ -129,8 +131,7 @@ describe('history of checks', () => {
       )
     }
     const retention = { ...DEFAULT_RETENTION, checksDays, statusesDays }
-    await saveRetention(store, retention)
-    await compact(now, retention)
+    await changeRetention(store, retention, now)
     const kept = await listChecks(store, { componentId: id, startMs: START, endMs: now, limit: 999 }, now)
     expect(kept).toHaveLength(3 * 24)
     // Expired, but not deleted yet.
@@ -230,23 +231,91 @@ describe('history of checks', () => {
     await expect(changeRetention(store, { ...next, tiers: [] })).rejects.toThrow('at least one')
   })
 
+  it('does not lose new averages when maintenance tick overlaps with changeRetention', async () => {
+    const now = START + 3 * DAY
+    await check(START, now, () => 7)
+    await compact(now)
+
+    const next: HistoryRetention = {
+      checksDays: 1,
+      statusesDays: 1,
+      tiers: [
+        { stepMinutes: 10, keepDays: 30 },
+        { stepMinutes: 120, keepDays: 200 },
+      ],
+      changesDays: 30,
+    }
+
+    // Hold the writer queue while both tick and changeRetention start so any retention read
+    // performed outside the transaction sees the old setting before changeRetention commits.
+    let releaseHold!: () => void
+    const holdGate = new Promise<void>((r) => {
+      releaseHold = r
+    })
+    let holdStarted!: () => void
+    const started = new Promise<void>((r) => {
+      holdStarted = r
+    })
+    const hold = store.transaction(async () => {
+      holdStarted()
+      await holdGate
+    })
+    await started
+
+    const tickPromise = runMaintenanceTick(store, now, true)
+    // Let tick reach its first await before changeRetention queues.
+    await new Promise((r) => setTimeout(r, 10))
+    const changePromise = changeRetention(store, next, now)
+    releaseHold()
+    await Promise.all([hold, tickPromise, changePromise])
+
+    expect(await getRetention(store)).toEqual(next)
+    expect(
+      await store.db
+        .selectDistinct({ step: checkAverages.step })
+        .from(checkAverages)
+        .orderBy(asc(checkAverages.step)),
+    ).toEqual([{ step: 600 }, { step: 7200 }])
+    expect((await rowsOf(600)).length).toBeGreaterThanOrEqual(432)
+  })
+
   it('uses the freed space again instead of growing', async () => {
-    const inspect = new Database(testStore.dbPath, { readonly: true })
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-pages-'))
+    const dbPath = path.join(dir, 'pages.db')
+    const fileStore = await createStore(dbPath, { runSeed: true })
+    const inspect = new Database(dbPath, { readonly: true })
     try {
+      const [first] = await fileStore.db.select().from(components).limit(1)
+      const compId = first!.id
       const size = () => inspect.pragma('page_count', { simple: true }) as number
       const sizes: Array<number> = []
       for (let day = 0; day < 12; day++) {
-        await check(START + day * DAY, START + (day + 1) * DAY)
-        await compact(START + (day + 1) * DAY, {
+        for (let ms = START + day * DAY; ms < START + (day + 1) * DAY; ms += MIN / 2) {
+          await recordCheck(
+            fileStore,
+            {
+              componentId: compId,
+              values: [[KEY, Math.floor((ms - START) / (60 * MIN))]],
+              statusSlugs: ['probe.status.up'],
+            },
+            ms,
+          )
+        }
+        await flushChecks(fileStore)
+        const retention = {
           ...DEFAULT_RETENTION,
           checksDays: 2,
           tiers: [{ stepMinutes: 5, keepDays: 3 }],
-        })
+        }
+        await rollUp(fileStore, retention, START + (day + 1) * DAY)
+        await pruneHistory(fileStore, retention, START + (day + 1) * DAY)
         sizes.push(size())
       }
       expect(sizes.at(-1)! - sizes[4]!).toBeLessThanOrEqual(2)
     } finally {
       inspect.close()
+      fileStore.close()
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

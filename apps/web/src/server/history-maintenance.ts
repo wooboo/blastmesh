@@ -2,12 +2,9 @@ import { getStore, type Store } from '@/db/client'
 import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
 import {
   flushChecks,
-  getRetention,
   getRetentionTx,
   hasPendingChecks,
-  pruneHistory,
   pruneHistoryTx,
-  rollUp,
   rollUpTx,
   saveRetentionTx,
 } from './measurements'
@@ -20,10 +17,10 @@ const GLOBAL_KEY = '__blastmesh_history_maintenance__'
 export async function changeRetention(
   store: Store,
   retention: HistoryRetention,
+  nowMs: number = Date.now(),
 ): Promise<void> {
   const problem = findRetentionProblem(retention)
   if (problem) throw new Error(problem)
-  const nowMs = Date.now()
   await flushChecks(store)
   await store.transaction(async (tx) => {
     const previous = await getRetentionTx(tx, store.t)
@@ -31,6 +28,22 @@ export async function changeRetention(
     await rollUpTx(tx, store.t, retention, nowMs)
     await saveRetentionTx(tx, store.t, retention)
     await pruneHistoryTx(tx, store.t, retention, nowMs)
+  })
+}
+
+/** Flushes pending checks, then reads retention, rolls up, and optionally prunes in one transaction. */
+export async function runMaintenanceTick(
+  store: Store,
+  nowMs: number,
+  shouldPrune: boolean,
+): Promise<void> {
+  await flushChecks(store)
+  await store.transaction(async (tx) => {
+    const retention = await getRetentionTx(tx, store.t)
+    await rollUpTx(tx, store.t, retention, nowMs)
+    if (shouldPrune) {
+      await pruneHistoryTx(tx, store.t, retention, nowMs)
+    }
   })
 }
 
@@ -46,12 +59,9 @@ export function startHistoryMaintenance(): void {
     try {
       const store = await getStore()
       const nowMs = Date.now()
-      const retention = await getRetention(store)
-      await rollUp(store, retention, nowMs)
-      if (nowMs - prunedAt >= PRUNE_MS) {
-        await pruneHistory(store, retention, nowMs)
-        prunedAt = nowMs
-      }
+      const shouldPrune = nowMs - prunedAt >= PRUNE_MS
+      await runMaintenanceTick(store, nowMs, shouldPrune)
+      if (shouldPrune) prunedAt = nowMs
     } catch (err) {
       console.error('[history] maintenance failed', err)
     } finally {

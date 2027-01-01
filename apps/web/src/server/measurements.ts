@@ -113,10 +113,10 @@ export async function flushChecks(store: Store): Promise<void> {
         byKey.set(`${ts}\n${series}`, { t: ts, series, value, status: statusId })
       }
       const rows = Array.from(byKey.values()).sort((a, b) => a.t - b.t || a.series - b.series)
-      if (rows.length > 0) {
+      for (let i = 0; i < rows.length; i += 500) {
         await tx
           .insert(t.checks)
-          .values(rows)
+          .values(rows.slice(i, i + 500))
           .onConflictDoUpdate({
             target: [t.checks.t, t.checks.series],
             set: { value: sql`excluded.value`, status: sql`excluded.status` },
@@ -160,10 +160,6 @@ export async function saveRetentionTx(
     .insert(t.appSettings)
     .values({ key: RETENTION_KEY, ...row })
     .onConflictDoUpdate({ target: t.appSettings.key, set: row })
-}
-
-export async function saveRetention(store: Store, retention: HistoryRetention): Promise<void> {
-  await store.transaction((tx) => saveRetentionTx(tx, store.t, retention))
 }
 
 /** Steps with any averages, finest first. One lookup per step instead of a scan of the table. */

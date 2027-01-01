@@ -3,6 +3,7 @@ import { createTestStore, type TestStore } from '@/db/test-store'
 import {
   commitEvaluation,
   failDeliveriesOfOtherChannels,
+  listAlertStates,
   listDueDeliveries,
   listIncidents,
   listNotifications,
@@ -105,5 +106,34 @@ describe('alert outbox', () => {
     await expect(saveRecipientRow(store, { id: 'nope', ...input }, T0)).rejects.toThrow(
       'no longer exists',
     )
+  })
+
+  it('commits more than 2,730 alert states without hitting SQLite variable limits', async () => {
+    const { store } = await setup()
+    const iso = new Date(T0).toISOString()
+    const states = Array.from({ length: 2731 }, (_, i) => ({
+      key: `cmp-${i}`,
+      name: `Component ${i}`,
+      phase: 'firing' as const,
+      severity: 'warning' as const,
+      reason: 'down',
+      since: iso,
+      graceSince: iso,
+      firedAt: iso,
+      recoveringSince: null,
+      suppressedBy: null,
+      incidentId: 'inc-big',
+      root: true,
+    }))
+    await commitEvaluation(
+      store,
+      {
+        states,
+        incidents: [{ id: 'inc-big', startedAt: iso, told: [] }],
+        notifications: [],
+      },
+      T0,
+    )
+    expect(await listAlertStates(store)).toHaveLength(2731)
   })
 })
