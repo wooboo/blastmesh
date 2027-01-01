@@ -1,0 +1,8 @@
+#!/bin/sh
+# Installed by `pnpm install`, see the "prepare" script in package.json.
+commitlint="$(git rev-parse --show-toplevel)/node_modules/.bin/commitlint"
+if [ ! -x "$commitlint" ]; then
+  echo "commit-msg: run 'pnpm install' first, it provides the check of commit messages" >&2
+  exit 1
+fi
+exec "$commitlint" --edit "$1"

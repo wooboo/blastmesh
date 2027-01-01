@@ -1,9 +1,12 @@
 {
   "name": "blastmesh-monorepo",
+  "version": "0.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.21.0",
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
+    "check:deprecations": "node scripts/check-deprecations.mjs",
     "dev": "pnpm --filter @blastmesh/web dev",
     "dev:web": "pnpm --filter @blastmesh/web dev",
     "dev:probe": "pnpm --filter @blastmesh/probe dev",
@@ -15,5 +18,9 @@
     "probe:once": "PROBE_ONCE=true pnpm --filter @blastmesh/probe start",
     "db:generate": "pnpm --filter @blastmesh/web db:generate",
     "db:migrate": "pnpm --filter @blastmesh/web db:migrate"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0"
   }
 }
