@@ -218,18 +218,18 @@ export interface BlastMeshRepoShape {
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly createTag: (
     input: CreateTagInput,
-  ) => Effect.Effect<TagItem, ConflictError | DbError>
+  ) => Effect.Effect<TagItem, ConflictError | NotFoundError | DbError>
   /** Creates a tag if missing, or returns the existing one without failing on races. */
   readonly ensureTag: (
     input: CreateTagInput,
-  ) => Effect.Effect<TagItem, DbError>
+  ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly updateTag: (
     input: UpdateTagInput,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly deleteTag: (id: string) => Effect.Effect<void, NotFoundError | DbError>
   readonly createCustomField: (
     input: CreateCustomFieldInput,
-  ) => Effect.Effect<CustomFieldDef, ConflictError | DbError>
+  ) => Effect.Effect<CustomFieldDef, ConflictError | NotFoundError | DbError>
   readonly updateCustomField: (
     input: UpdateCustomFieldInput,
   ) => Effect.Effect<CustomFieldDef, NotFoundError | DbError>
@@ -246,7 +246,7 @@ export interface BlastMeshRepoShape {
   readonly createComponent: (
     input: CreateComponentInput,
     actor: string,
-  ) => Effect.Effect<ComponentItem, ConflictError | DbError>
+  ) => Effect.Effect<ComponentItem, ConflictError | NotFoundError | DbError>
   readonly deleteComponent: (
     graphId: string,
     slug: string,
@@ -314,7 +314,7 @@ export interface BlastMeshRepoShape {
     graph: GraphExportV1,
     actorName: string,
     graphId?: string,
-  ) => Effect.Effect<ImportGraphSummary, DbError>
+  ) => Effect.Effect<ImportGraphSummary, NotFoundError | DbError>
   /** The latest entries of one component, newest first. */
   readonly listComponentHistory: (
     target: { readonly id: string } | { readonly graph: string | undefined; readonly slug: string },
@@ -789,6 +789,15 @@ export function pickGraph(graphs: ReadonlyArray<GraphItem>, slugOrId?: string): 
   return { graph, graphs }
 }
 
+/** The tables have no foreign key to their graph, so a write into a deleted one would stay unseen. */
+async function requireGraphTx(tx: TxDb, t: Tables, graphId: string): Promise<void> {
+  const [graph] = await tx
+    .select({ id: t.graphs.id })
+    .from(t.graphs)
+    .where(eq(t.graphs.id, graphId))
+  if (!graph) throw new NotFoundError({ entity: 'Graph', id: graphId })
+}
+
 const notFoundOr = (message: string) => (cause: unknown) =>
   cause instanceof NotFoundError ? cause : new DbError({ message, cause })
 
@@ -1219,6 +1228,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         try: () =>
           store.transaction(async (tx) => {
             const row = buildTagRow(input, new Date().toISOString())
+            await requireGraphTx(tx, t, row.graphId)
             await tx.insert(t.tags).values(row)
             return mapTagRow(row)
           }),
@@ -1227,14 +1237,17 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             ? new ConflictError({
                 message: `Tag "${input.slug}" already exists in ${input.scope} tags.`,
               })
-            : new DbError({ message: 'Failed to create tag', cause }),
+            : notFoundOr('Failed to create tag')(cause),
       }),
 
     ensureTag: (input) =>
       Effect.tryPromise({
-        try: () => store.transaction((tx) => ensureTagTx(tx, t, input)),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to ensure tag', cause }),
+        try: () =>
+          store.transaction(async (tx) => {
+            await requireGraphTx(tx, t, input.graphId ?? schema.DEFAULT_GRAPH_ID)
+            return ensureTagTx(tx, t, input)
+          }),
+        catch: notFoundOr('Failed to ensure tag'),
       }),
 
     updateTag: (input) =>
@@ -1311,6 +1324,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               createdAt: now,
               updatedAt: now,
             }
+            await requireGraphTx(tx, t, row.graphId)
             await tx.insert(t.customFields).values(row)
             return mapCustomFieldRow(row)
           }),
@@ -1319,7 +1333,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             ? new ConflictError({
                 message: `Custom field "${input.key}" already exists for ${input.scope}s.`,
               })
-            : new DbError({ message: 'Failed to create custom field', cause }),
+            : notFoundOr('Failed to create custom field')(cause),
       }),
 
     updateCustomField: (input) =>
@@ -1426,6 +1440,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               updatedAt: now,
             }
             const uniqueTags = Array.from(new Set(input.tagIds))
+            await requireGraphTx(tx, t, row.graphId)
             await tx.insert(t.components).values(row)
             if (uniqueTags.length > 0) {
               await tx.insert(t.componentTags).values(
@@ -1452,7 +1467,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             ? new ConflictError({
                 message: `Component with slug "${input.slug}" already exists.`,
               })
-            : new DbError({ message: 'Failed to create component', cause }),
+            : notFoundOr('Failed to create component')(cause),
       }),
 
     deleteComponent: (graphId, slug) =>
@@ -1762,6 +1777,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
+            await requireGraphTx(tx, t, graphId)
             const now = new Date().toISOString()
 
             // Preserve existing component IDs, positions, snapshots, history, subscriptions, and (optionally) events by slug for this graph only
@@ -2202,28 +2218,27 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               preservedSubscriptions,
             }
           }),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to import graph JSON', cause }),
+        catch: notFoundOr('Failed to import graph JSON'),
       }),
 
     listComponentHistory: (target, limit = 100) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
+            const wanted =
+              'id' in target
+                ? eq(t.components.id, target.id)
+                : and(
+                    eq(
+                      t.components.graphId,
+                      pickGraph(await readGraphs(tx, t), target.graph).graph.id,
+                    ),
+                    eq(t.components.slug, target.slug),
+                  )
             const [component] = await tx
               .select({ id: t.components.id })
               .from(t.components)
-              .where(
-                'id' in target
-                  ? eq(t.components.id, target.id)
-                  : and(
-                      eq(
-                        t.components.graphId,
-                        pickGraph(await readGraphs(tx, t), target.graph).graph.id,
-                      ),
-                      eq(t.components.slug, target.slug),
-                    ),
-              )
+              .where(wanted)
             if (!component) {
               throw new NotFoundError({
                 entity: 'Component',

@@ -2013,7 +2013,7 @@ export const BlastMeshServiceLive = Layer.effect(
             // A failed job is down already; keep its own message.
             return status !== 'overdue' && status !== 'fail' && isCheckinOverdue(c, nowMs)
           }
-          // A component can be deleted between the list and the change.
+          // A component or a graph can be deleted between the list and the change.
           const ignoreMissing = <A>(
             effect: Effect.Effect<A | null, DomainError>,
           ) =>
@@ -2030,14 +2030,16 @@ export const BlastMeshServiceLive = Layer.effect(
             // There from the start, so that their levels can be set before the first failure.
             if (missing.length > 0 && components.some((c) => listJobs(c).length > 0)) {
               for (const [slug, template] of missing) {
-                yield* repo.ensureTag({
-                  graphId: graph.id,
-                  scope: 'node',
-                  slug,
-                  ...template,
-                  animationType: null,
-                  computedRule: null,
-                })
+                yield* ignoreMissing(
+                  repo.ensureTag({
+                    graphId: graph.id,
+                    scope: 'node',
+                    slug,
+                    ...template,
+                    animationType: null,
+                    computedRule: null,
+                  }),
+                )
               }
               tags = yield* repo.listTags(graph.id)
             }

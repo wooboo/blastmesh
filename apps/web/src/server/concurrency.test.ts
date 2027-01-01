@@ -608,6 +608,82 @@ describe('atomic component and edge updates under concurrency', () => {
     expect(createdCount).toBeGreaterThan(0)
   })
 
+  it('leaves nothing behind in a graph that is being deleted', async () => {
+    const { run, runExit, store } = await setup()
+    await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    const json = JSON.stringify(await run((s) => s.exportGraph()))
+    const { t } = store
+    const changes = [
+      (s: BlastMeshServiceShape) =>
+        Effect.asVoid(
+          s.createNodeForApi(admin, { ...NODE, slug: 'other', graphSlug: 'second' }),
+        ),
+      (s: BlastMeshServiceShape, graphId: string) =>
+        Effect.asVoid(s.importGraph(admin, { graphId, json })),
+      (s: BlastMeshServiceShape) => Effect.asVoid(s.markOverdueCheckins(Date.now())),
+      (s: BlastMeshServiceShape, graphId: string) =>
+        Effect.asVoid(
+          s.createTag(admin, {
+            graphId,
+            scope: 'node',
+            slug: 'other',
+            name: 'Other',
+            description: '',
+            color: null,
+            lineWidth: null,
+            lineStyle: null,
+            animationType: null,
+            computedRule: null,
+          }),
+        ),
+      (s: BlastMeshServiceShape, graphId: string) =>
+        Effect.asVoid(
+          s.createCustomField(admin, {
+            graphId,
+            scope: 'node',
+            key: 'other',
+            label: 'Other',
+            fieldType: 'text',
+            options: [],
+            showOnGraph: false,
+            computedRule: null,
+          }),
+        ),
+    ]
+    for (const change of changes) {
+      for (let i = 0; i < 12; i++) {
+        const second = await run((s) =>
+          s.createGraph(admin, { name: 'Second', slug: 'second', description: '' }),
+        )
+        await run((s) =>
+          s.createNodeForApi(admin, {
+            ...NODE,
+            slug: 'nightly',
+            graphSlug: 'second',
+            customFields: { 'checkin.sync.max_age_minutes': 5 },
+          }),
+        )
+        const [, changed] = await Promise.all([
+          // Deletes the graph first, then a little later each time.
+          (async () => {
+            for (let n = 0; n < i; n++) await run((s) => s.listGraphs())
+            await run((s) => s.deleteGraph(admin, second.id))
+          })(),
+          runExit((s) => change(s, second.id)),
+        ])
+        if (Exit.isFailure(changed)) {
+          expect(Cause.findErrorOption(changed.cause)).toMatchObject({
+            value: { _tag: 'NotFoundError' },
+          })
+        }
+        for (const table of [t.components, t.tags, t.customFields]) {
+          const rows = await store.db.select({ graphId: table.graphId }).from(table)
+          expect(rows.filter((row) => row.graphId === second.id)).toEqual([])
+        }
+      }
+    }
+  })
+
   it.each(['status first', 'history first'])(
     'shows a status together with its check in the history of a node: %s',
     async (order) => {
