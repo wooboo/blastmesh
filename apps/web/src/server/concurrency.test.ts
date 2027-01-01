@@ -576,11 +576,33 @@ describe('atomic component and edge updates under concurrency', () => {
     expect(['worker', 'web']).toContain(nodes[0]?.slug)
   })
 
+  it('never answers the creation of a node with a node of another graph', async () => {
+    const { run, runExit } = await setup()
+    await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+    for (let i = 0; i < 10; i++) {
+      const second = await run((s) =>
+        s.createGraph(admin, { name: 'Second', slug: 'second', description: '' }),
+      )
+      const [created] = await Promise.all([
+        runExit((s) =>
+          s.createNodeForApi(admin, { ...NODE, name: 'Other', slug: 'web', graphSlug: 'second' }),
+        ),
+        // Deletes the graph a little later each time.
+        (async () => {
+          for (let n = 0; n < i; n++) await run((s) => s.listGraphs())
+          await run((s) => s.deleteGraph(admin, second.id))
+        })(),
+      ])
+      if (Exit.isSuccess(created)) expect(created.value.name).toBe('Other')
+    }
+  })
+
   it('never answers with an empty history for a node that is being deleted', async () => {
     const { run, runExit } = await setup()
     for (const read of [
       (s: BlastMeshServiceShape, id: string) =>
         Effect.map(s.getNodeHistory({ componentId: id, startMs: null, endMs: null }), (h) => h.entries),
+      (s: BlastMeshServiceShape, id: string) => s.listComponentHistory(id),
       (s: BlastMeshServiceShape) => s.listNodeHistoryBySlug('web'),
     ]) {
       const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))

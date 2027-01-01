@@ -2162,7 +2162,7 @@ export const BlastMeshServiceLive = Layer.effect(
               })
             }
           }
-          yield* service.createComponent(user, {
+          const created = yield* service.createComponent(user, {
             graphId: graph.id,
             slug: input.slug,
             name: input.name,
@@ -2173,10 +2173,12 @@ export const BlastMeshServiceLive = Layer.effect(
             tagIds,
             customFields: input.customFields,
           })
-          return yield* service.getNodeForApi(
-            input.slug.trim().toLowerCase(),
-            graph.slug,
-          )
+          const node = yield* service.getNodeForApi(created.slug, graph.slug)
+          // Deleted again before it could be read back, perhaps with its graph.
+          if (node.id !== created.id) {
+            return yield* new NotFoundError({ entity: 'Component', id: created.slug })
+          }
+          return node
         }),
 
       deleteNode: (user, slug, graphSlug) =>

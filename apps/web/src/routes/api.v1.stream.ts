@@ -23,6 +23,8 @@ async function computeScheduleFingerprint(): Promise<{
 
       for (const graph of allGraphs) {
         const snapshot = yield* svc.getMeshSnapshot(null, graph.slug)
+        // A graph deleted since it was listed comes back as another one.
+        if (snapshot.graph.id !== graph.id) continue
         const { tags, customFields, components, tagScheduleEval: evalRes } =
           snapshot
         const tagSlugById = new Map(tags.map((t) => [t.id, t.slug]))
