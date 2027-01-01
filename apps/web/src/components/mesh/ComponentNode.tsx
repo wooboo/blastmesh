@@ -1,5 +1,7 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
+import { useRef, useState } from 'react'
 import { CalendarClock, Flame, Plus, Search, Sparkles, Star } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ComponentProblem } from '@/domain/alert-tags'
 import type { ComponentImpactState } from '@/domain/propagation'
 import type { ComponentItem, TagItem } from '@/domain/schema'
@@ -32,6 +34,30 @@ export interface ComponentNodeData extends Record<string, unknown> {
   readonly summaryHeadline: string | null
   readonly summarySubtext: string | null
   readonly externalRef: string | null
+}
+
+/** The name of a node; hovering over a name that does not fit shows all of it. */
+function NodeName({ name, className }: { readonly name: string; readonly className: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = ref.current
+        setOpen(next && el !== null && el.scrollWidth > el.clientWidth)
+      }}
+    >
+      <TooltipTrigger asChild>
+        <div ref={ref} className={cn('truncate', className)}>
+          {name}
+        </div>
+      </TooltipTrigger>
+      <TooltipContent className="pointer-events-none" sideOffset={4}>
+        {name}
+      </TooltipContent>
+    </Tooltip>
+  )
 }
 
 export type BlastMeshNode = Node<ComponentNodeData, 'component'>
@@ -205,9 +231,7 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
               ) : (
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
               )}
-              <span className="truncate text-xs font-medium">
-                {component.name}
-              </span>
+              <NodeName name={component.name} className="text-xs font-medium" />
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -367,9 +391,10 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
 
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-sm font-semibold leading-tight">
-            {component.name}
-          </div>
+          <NodeName
+            name={component.name}
+            className="text-sm font-semibold leading-tight"
+          />
           <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
             {component.team}
           </div>
