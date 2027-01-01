@@ -761,6 +761,16 @@ export const GetComponentHistoryInputSchema = Schema.Struct({
 export type GetComponentHistoryInput =
   typeof GetComponentHistoryInputSchema.Type
 
+export const GetMeshHistoryInputSchema = Schema.Struct({
+  graph: Schema.String,
+  /** Without a start, since the oldest entry. */
+  startMs: Schema.NullOr(Schema.Finite),
+  endMs: Schema.NullOr(Schema.Finite),
+  /** Measured fields, such as a latency, to return as series. */
+  measurements: Schema.Array(Schema.String),
+})
+export type GetMeshHistoryInput = typeof GetMeshHistoryInputSchema.Type
+
 // --- URL search schemas (URL is the state) ---
 
 export const MeshModeSchema = Schema.Literals([
@@ -915,6 +925,74 @@ export const graphSearchValidator = {
           ? rec.graph.trim().toLowerCase()
           : GRAPH_SEARCH_DEFAULTS.graph,
     }
+  },
+}
+
+const HistoryRangeSchema = Schema.Literals([
+  '15m',
+  '1h',
+  '6h',
+  '24h',
+  'today',
+  'yesterday',
+  '7d',
+  '30d',
+  'last_month',
+  'all',
+  'custom',
+])
+
+export const HistorySearchSchema = Schema.Struct({
+  graph: Schema.String,
+  /** Component slugs. */
+  node: Schema.String,
+  nodeTag: Schema.String,
+  host: Schema.String,
+  team: Schema.String,
+  /** Tags and properties to show; "none" when nothing is chosen. */
+  tag: Schema.String,
+  field: Schema.String,
+  range: HistoryRangeSchema,
+  /** Local times of a custom range. */
+  from: Schema.String,
+  to: Schema.String,
+  groupBy: Schema.Literals(['subject', 'component']),
+  absent: Schema.Literals(['hide', 'show']),
+  changed: Schema.Boolean,
+})
+export type HistorySearch = typeof HistorySearchSchema.Type
+
+export const HISTORY_SEARCH_DEFAULTS: HistorySearch = {
+  graph: 'default',
+  node: 'all',
+  nodeTag: 'all',
+  host: 'all',
+  team: 'all',
+  tag: 'probe.status.up,probe.status.degraded,probe.status.down',
+  field: 'none',
+  range: '24h',
+  from: '',
+  to: '',
+  groupBy: 'subject',
+  absent: 'hide',
+  changed: false,
+}
+
+export const historySearchValidator = {
+  types: {
+    input: {} as Partial<HistorySearch>,
+    output: {} as HistorySearch,
+  },
+  parse: (raw: unknown): HistorySearch => {
+    const given = typeof raw === 'object' && raw !== null ? raw : {}
+    // A value that is not allowed falls back to its default, the others stay.
+    const valid = Object.entries(given).filter(
+      ([key, value]) =>
+        value !== '' &&
+        key in HISTORY_SEARCH_DEFAULTS &&
+        Schema.is(HistorySearchSchema)({ ...HISTORY_SEARCH_DEFAULTS, [key]: value }),
+    )
+    return { ...HISTORY_SEARCH_DEFAULTS, ...Object.fromEntries(valid) }
   },
 }
 

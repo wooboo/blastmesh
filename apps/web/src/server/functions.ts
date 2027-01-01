@@ -16,6 +16,7 @@ import {
   DeleteTagInputSchema,
   DeleteTagScheduleInputSchema,
   GetComponentHistoryInputSchema,
+  GetMeshHistoryInputSchema,
   ImportGraphInputSchema,
   SaveComponentPositionsInputSchema,
   AlertRecipientIdInputSchema,
@@ -446,6 +447,17 @@ export const getComponentHistoryFn = createServerFn({ method: 'GET' })
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         return yield* svc.listComponentHistory(data.componentId, data.limit)
+      }),
+    )
+  })
+
+export const getMeshHistoryFn = createServerFn({ method: 'GET' })
+  .validator(Schema.toStandardSchemaV1(GetMeshHistoryInputSchema))
+  .handler(async ({ data }) => {
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.getMeshHistory(data)
       }),
     )
   })

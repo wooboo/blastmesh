@@ -1,5 +1,6 @@
 import type { KeyboardEvent } from 'react'
-import { Map as MapIcon } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { History, Map as MapIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   FACET_LABELS,
@@ -9,6 +10,7 @@ import {
   type FacetOption,
   type SearchHit,
 } from '@/domain/mesh-navigation'
+import { formatMultiFilter } from '@/domain/schema'
 import { ColorDot, FacetChip } from './FilterChip'
 import { ProblemBadges } from './ProblemBadges'
 
@@ -27,6 +29,7 @@ export function MeshSearchPanel({
   facets,
   hits,
   narrowed,
+  graph,
   onToggle,
   onOpen,
   onShowOnMap,
@@ -39,6 +42,7 @@ export function MeshSearchPanel({
   readonly hits: ReadonlyArray<SearchHit>
   /** A query or a filter is set, so the map would show less than everything. */
   readonly narrowed: boolean
+  readonly graph: string
   readonly onToggle: (option: FacetOption) => void
   readonly onOpen: (slug: string) => void
   readonly onShowOnMap: () => void
@@ -63,10 +67,21 @@ export function MeshSearchPanel({
         ))}
 
         {narrowed && hits.length > 0 && (
-          <Button className="h-11 w-full md:h-9 md:w-auto" onClick={onShowOnMap}>
-            <MapIcon className="h-4 w-4" />
-            Show {hits.length === 1 ? 'it' : `these ${hits.length}`} on the map
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button className="h-11 flex-1 md:h-9 md:flex-none" onClick={onShowOnMap}>
+              <MapIcon className="h-4 w-4" />
+              Show {hits.length === 1 ? 'it' : `these ${hits.length}`} on the map
+            </Button>
+            <Button variant="outline" className="h-11 md:h-9" asChild>
+              <Link
+                to="/history"
+                search={{ graph, node: formatMultiFilter(hits.map((h) => h.item.component.slug)) }}
+              >
+                <History className="h-4 w-4" />
+                History
+              </Link>
+            </Button>
+          </div>
         )}
 
         <section aria-label="Components">

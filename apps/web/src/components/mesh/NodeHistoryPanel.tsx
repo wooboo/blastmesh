@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   BarChart3,
-  CalendarRange,
   History,
   List,
   RefreshCw,
@@ -10,12 +9,13 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { HistoryRangePicker } from '@/components/history/HistoryRangePicker'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
 import {
-  HISTORY_RANGE_PRESETS,
+  NO_RECORD,
+  UNSET,
   buildNodeHistoryVisuals,
   resolveHistoryRange,
   type HistoryRangePreset,
@@ -24,6 +24,7 @@ import {
   type TextPropertyTrack,
   type UptimeBeat,
 } from '@/domain/history-timeline'
+import { KEPT_ENTRIES } from '@/domain/history'
 import type {
   ComponentHistoryEntry,
   ComponentHistoryKind,
@@ -31,6 +32,13 @@ import type {
   CustomFieldDef,
   TagItem,
 } from '@/domain/schema'
+import {
+  colorForStateValue,
+  formatAxisStamp,
+  formatDuration,
+  parseLocalDateTimeInput,
+  toLocalDateTimeInput,
+} from '@/lib/history-format'
 import { cn } from '@/lib/utils'
 import { getComponentHistoryFn } from '@/server/functions'
 
@@ -42,83 +50,6 @@ const KIND_LABELS: Record<ComponentHistoryKind, string> = {
   fields: 'Properties',
   probe: 'Probe',
   import: 'JSON Import',
-}
-
-const HA_STATE_PALETTE = [
-  '#2563eb', // blue
-  '#16a34a', // green
-  '#7c3aed', // violet
-  '#0891b2', // cyan
-  '#d97706', // amber
-  '#db2777', // pink
-  '#0d9488', // teal
-  '#ea580c', // orange
-] as const
-
-function colorForStateValue(key: string, value: string): string {
-  if (value === '(unset)') return 'var(--muted)'
-  const lower = value.toLowerCase()
-  if (key.includes('error')) return '#dc2626'
-  if (lower === 'yes' || lower === 'true' || lower === 'ok' || lower === 'up') {
-    return '#16a34a'
-  }
-  if (lower === 'no' || lower === 'false' || lower === 'down') {
-    return '#dc2626'
-  }
-  if (lower === 'http' || lower === 'https') return '#2563eb'
-  if (lower === 'icmp' || lower === 'ping') return '#0891b2'
-  if (lower === 'tcp') return '#7c3aed'
-
-  let hash = 0
-  for (let i = 0; i < value.length; i++) {
-    hash = (hash * 31 + value.charCodeAt(i)) >>> 0
-  }
-  return HA_STATE_PALETTE[hash % HA_STATE_PALETTE.length]!
-}
-
-function formatAxisStamp(ms: number, spanMs: number): string {
-  const d = new Date(ms)
-  const now = new Date()
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  if (sameDay && spanMs < 24 * 60 * 60 * 1000) {
-    return d.toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: spanMs < 2 * 60 * 60 * 1000 ? '2-digit' : undefined,
-    })
-  }
-  return d.toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
-
-function toLocalDateTimeInput(ms: number): string {
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function parseLocalDateTimeInput(val: string): number | null {
-  if (!val) return null
-  const ms = Date.parse(val)
-  return Number.isFinite(ms) ? ms : null
-}
-
-function formatDuration(ms: number): string {
-  const sec = Math.max(1, Math.round(ms / 1000))
-  if (sec < 60) return `${sec}s`
-  const min = Math.floor(sec / 60)
-  if (min < 60) return `${min}m ${sec % 60}s`
-  const hr = Math.floor(min / 60)
-  if (hr < 24) return `${hr}h ${min % 60}m`
-  const days = Math.floor(hr / 24)
-  return `${days}d ${hr % 24}h`
 }
 
 function formatRelativeTime(iso: string): string {
@@ -257,7 +188,7 @@ function UptimeKumaTrackCard({
                     : count > 1
                       ? 'var(--card)'
                       : beat.activeTags[0]!.color,
-                opacity: count === 0 ? 0.42 : 0.94,
+                opacity: !beat.isRecorded ? 0.15 : count === 0 ? 0.42 : 0.94,
               }}
             >
               {count > 1 &&
@@ -511,7 +442,7 @@ function HaStateBarCard({
       >
         {track.segments.map((seg, idx) => {
           const bg = colorForStateValue(track.key, seg.value)
-          const isUnset = seg.value === '(unset)'
+          const isUnset = seg.value === UNSET || seg.value === NO_RECORD
           const showLabel = seg.pct >= 14
           return (
             <button
@@ -625,7 +556,7 @@ export function NodeHistoryPanel({
     let cancelled = false
     setLoading(true)
     setError(null)
-    getComponentHistoryFn({ data: { componentId: component.id, limit: 500 } })
+    getComponentHistoryFn({ data: { componentId: component.id, limit: KEPT_ENTRIES } })
       .then((rows) => {
         if (!cancelled) {
           setEntries(rows)
@@ -655,12 +586,6 @@ export function NodeHistoryPanel({
     () => parseLocalDateTimeInput(customTo),
     [customTo],
   )
-  const hasInvertedCustomRange =
-    rangePreset === 'custom' &&
-    customFromMs !== null &&
-    customToMs !== null &&
-    customToMs <= customFromMs
-
   const resolvedRange = useMemo(
     () => resolveHistoryRange(rangePreset, nowMs, customFromMs, customToMs),
     [rangePreset, nowMs, customFromMs, customToMs],
@@ -675,6 +600,7 @@ export function NodeHistoryPanel({
         fieldDefs,
         tags: nodeTags,
         nowMs,
+        recordedFromMs: entries.length > 0 ? Date.parse(entries[entries.length - 1]!.createdAt) : null,
         windowStartMs: resolvedRange.startMs,
         windowEndMs: resolvedRange.endMs,
       }),
@@ -869,73 +795,14 @@ export function NodeHistoryPanel({
         </Button>
       </div>
 
-      {/* Period presets & custom From / To range */}
-      <div className="space-y-2 rounded-lg border bg-muted/25 p-2.5">
-        <div className="flex flex-wrap items-center gap-1">
-          <CalendarRange className="mr-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          {HISTORY_RANGE_PRESETS.map((preset) => {
-            const active = rangePreset === preset.id
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                title={preset.title}
-                onClick={() => selectPreset(preset.id)}
-                className={cn(
-                  'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                  active
-                    ? 'bg-primary text-primary-foreground shadow-2xs'
-                    : 'bg-background/80 text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                {preset.label}
-              </button>
-            )
-          })}
-          {rangePreset === 'custom' && (
-            <span className="rounded-md bg-primary/15 px-2 py-1 text-[11px] font-medium text-primary">
-              Custom
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="w-8 shrink-0 font-medium">From</span>
-            <Input
-              type="datetime-local"
-              aria-label="History from date"
-              value={
-                rangePreset === 'custom'
-                  ? customFrom
-                  : toLocalDateTimeInput(visuals.rangeStartMs)
-              }
-              onChange={(e) => handleCustomFromChange(e.target.value)}
-              className="h-7 flex-1 bg-background px-2 text-[11px]"
-            />
-          </label>
-          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <span className="w-8 shrink-0 font-medium">To</span>
-            <Input
-              type="datetime-local"
-              aria-label="History to date"
-              value={
-                rangePreset === 'custom'
-                  ? customTo
-                  : toLocalDateTimeInput(visuals.rangeEndMs)
-              }
-              onChange={(e) => handleCustomToChange(e.target.value)}
-              className="h-7 flex-1 bg-background px-2 text-[11px]"
-            />
-          </label>
-        </div>
-
-        {hasInvertedCustomRange && (
-          <p className="text-[11px] text-amber-600 dark:text-amber-400">
-            End date is before start date — swapped automatically.
-          </p>
-        )}
-      </div>
+      <HistoryRangePicker
+        preset={rangePreset}
+        from={rangePreset === 'custom' ? customFrom : toLocalDateTimeInput(visuals.rangeStartMs)}
+        to={rangePreset === 'custom' ? customTo : toLocalDateTimeInput(visuals.rangeEndMs)}
+        onPresetChange={selectPreset}
+        onFromChange={handleCustomFromChange}
+        onToChange={handleCustomToChange}
+      />
 
       {/* Sub-tabs matching Fields tab: Tags + dot-prefixed property groups + All */}
       <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">

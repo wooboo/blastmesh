@@ -25,6 +25,7 @@ import {
 } from '@/domain/alert-tags'
 import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
 import { isValidCustomFieldKey } from '@/domain/field-groups'
+import { buildMeshHistory, type MeshHistory } from '@/domain/mesh-history'
 import {
   isJobFailing,
   isJobOverdue,
@@ -56,6 +57,7 @@ import type {
   ApplyNodeProbeStatusResult,
   CheckinBody,
   ComponentHistoryEntry,
+  GetMeshHistoryInput,
   ComponentItem,
   CreateComponentInput,
   CreateCustomFieldInput,
@@ -285,6 +287,8 @@ export interface BlastMeshServiceShape {
     user: SessionUser | null,
     input: SetAlertsMutedInput,
   ) => Effect.Effect<ReadonlyArray<string>, DomainError>
+  /** What the history view needs to draw many components at once. */
+  readonly getMeshHistory: (input: GetMeshHistoryInput) => Effect.Effect<MeshHistory, DomainError>
   readonly listComponentHistory: (
     componentId: string,
     limit?: number,
@@ -2251,6 +2255,19 @@ export const BlastMeshServiceLive = Layer.effect(
         Effect.gen(function* () {
           yield* repo.getComponentById(componentId)
           return yield* repo.listComponentHistory(componentId, limit)
+        }),
+
+      getMeshHistory: (input) =>
+        Effect.gen(function* () {
+          const { graph } = yield* resolveGraph(input.graph)
+          const components = yield* repo.listComponents(graph.id)
+          const tags = yield* repo.listTags(graph.id)
+          // All entries up to now: the past is worked out backwards from the current state.
+          const { entries, recordedFrom } = yield* repo.listHistoryOfComponents(
+            components.map((c) => c.id),
+            input.startMs === null ? null : new Date(input.startMs).toISOString(),
+          )
+          return buildMeshHistory({ ...input, components, tags, entries, recordedFrom, nowMs: Date.now() })
         }),
 
       listNodeHistoryBySlug: (slug, limit = 100, graphSlug) =>

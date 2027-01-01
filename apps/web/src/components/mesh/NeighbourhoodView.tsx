@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { Info, Map as MapIcon } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { History, Info, Map as MapIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
@@ -10,6 +11,7 @@ import {
   type Neighbourhood,
   type NeighbourLink,
 } from '@/domain/mesh-navigation'
+import { formatMultiFilter } from '@/domain/schema'
 import { cn } from '@/lib/utils'
 import { ColorDot, FilterChip } from './FilterChip'
 import { cardKey, linkTags, linkTypes, NeighbourhoodLinks } from './NeighbourhoodLinks'
@@ -33,6 +35,8 @@ export function NeighbourhoodControls({
   onToggleTag,
   onClearTags,
   onShowMap,
+  graph,
+  slugs,
 }: {
   readonly range: NeighbourhoodRange
   readonly onRangeChange: (range: NeighbourhoodRange) => void
@@ -40,12 +44,21 @@ export function NeighbourhoodControls({
   readonly onToggleTag: (option: LinkTagOption) => void
   readonly onClearTags: () => void
   readonly onShowMap: () => void
+  readonly graph: string
+  /** Components on screen. */
+  readonly slugs: ReadonlyArray<string>
 }) {
   return (
     <>
       <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={onShowMap}>
         <MapIcon className="h-4 w-4" />
         Map
+      </Button>
+      <Button variant="outline" size="sm" className="h-9 shrink-0" asChild>
+        <Link to="/history" search={{ graph, node: formatMultiFilter(slugs) }}>
+          <History className="h-4 w-4" />
+          History
+        </Link>
       </Button>
       <span id="mesh-steps" className="sr-only text-xs whitespace-nowrap text-muted-foreground md:not-sr-only md:ml-4">
         Steps away

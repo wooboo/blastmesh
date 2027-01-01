@@ -22,6 +22,8 @@ export interface UptimeBeat {
   readonly activeTags: ReadonlyArray<BeatTagItem>
   readonly hasSimultaneous: boolean
   readonly label: string
+  /** False before the history starts: nothing is known about that time. */
+  readonly isRecorded: boolean
 }
 
 export interface TagGroupMemberSummary {
@@ -60,6 +62,10 @@ export interface NumericPropertyTrack {
   readonly avg: number
   readonly latest: number
 }
+
+/** Value of a text property before the history starts. */
+export const NO_RECORD = '(no record)'
+export const UNSET = '(unset)'
 
 export interface StateSegment {
   readonly value: string
@@ -218,7 +224,7 @@ function isCheckedAtKey(key: string): boolean {
 }
 
 function formatStateValue(v: CustomFieldValue | null): string {
-  if (v === null) return '(unset)'
+  if (v === null) return UNSET
   if (typeof v === 'boolean') return v ? 'Yes' : 'No'
   return String(v)
 }
@@ -244,6 +250,10 @@ export function buildNodeHistoryVisuals(params: {
   readonly tags?: ReadonlyArray<TagItem>
   readonly nowMs?: number
   readonly maxBeats?: number
+  /** Same number of beats whatever the history holds, so that components line up. */
+  readonly beatCount?: number
+  /** The state before this time is unknown, rather than equal to the oldest known one. */
+  readonly recordedFromMs?: number | null
   readonly windowStartMs?: number | null
   readonly windowEndMs?: number | null
 }): NodeHistoryVisuals {
@@ -338,6 +348,7 @@ export function buildNodeHistoryVisuals(params: {
   const rangeEndMs = Math.max(rangeStartMs + 1_000, rawEndMs)
   const effectiveNowEndMs = Math.min(rangeEndMs, Math.max(nowMs, autoEndMs))
   const totalDurationMs = Math.max(1, rangeEndMs - rangeStartMs)
+  const knownStartMs = Math.max(rangeStartMs, params.recordedFromMs ?? rangeStartMs)
 
   // Helper: state at any timestamp t (latest point with ts <= t, or preTimelineState if before earliest point)
   function stateAt(t: number): StatePoint {
@@ -359,7 +370,7 @@ export function buildNodeHistoryVisuals(params: {
 
   // --- 1. Uptime Kuma Tag Tracks (grouped by dot-prefix `<group>.<tag>.<status>` + standalone tags) ---
   const allSeenTags = new Set<string>(params.currentTagSlugs)
-  for (const t of stateAt(rangeStartMs).tags) allSeenTags.add(t)
+  for (const t of stateAt(knownStartMs).tags) allSeenTags.add(t)
   for (const t of stateAt(effectiveNowEndMs).tags) allSeenTags.add(t)
   for (const e of entriesInWindow) {
     for (const t of e.tagsAdded) allSeenTags.add(t)
@@ -370,7 +381,7 @@ export function buildNodeHistoryVisuals(params: {
     (pt) => pt.ts >= rangeStartMs && pt.ts <= rangeEndMs,
   )
 
-  const beatCount = Math.min(
+  const beatCount = params.beatCount ?? Math.min(
     maxBeats,
     Math.max(
       hasExplicitStart || hasExplicitEnd ? 24 : 12,
@@ -403,20 +414,20 @@ export function buildNodeHistoryVisuals(params: {
   // Build windowed state intervals spanning [rangeStartMs, effectiveNowEndMs]
   // used both for exact tag duration percentages and for property timelines
   const windowedStates: Array<StatePoint> = []
-  const startState = stateAt(rangeStartMs)
-  if (rangeStartMs <= effectiveNowEndMs) {
+  const startState = stateAt(knownStartMs)
+  if (knownStartMs <= effectiveNowEndMs) {
     windowedStates.push({
-      ts: rangeStartMs,
+      ts: knownStartMs,
       tags: startState.tags,
       fields: startState.fields,
     })
     for (const pt of timelineInWindow) {
-      if (pt.ts > rangeStartMs && pt.ts <= effectiveNowEndMs) {
+      if (pt.ts > knownStartMs && pt.ts <= effectiveNowEndMs) {
         windowedStates.push(pt)
       }
     }
   }
-  const knownSpanMs = Math.max(0, effectiveNowEndMs - rangeStartMs)
+  const knownSpanMs = Math.max(0, effectiveNowEndMs - knownStartMs)
 
   for (const groupName of sortedGroupNames) {
     const memberSlugs = groupedSlugs.get(groupName)!
@@ -455,8 +466,9 @@ export function buildNodeHistoryVisuals(params: {
       const endMs = Math.round(rangeStartMs + (i + 1) * slotMs)
       const activeSet = new Set<string>()
       let hasSimultaneous = false
+      const isRecorded = startMs <= effectiveNowEndMs && endMs > knownStartMs
 
-      if (startMs <= effectiveNowEndMs) {
+      if (isRecorded) {
         const checkTags = (tagSet: ReadonlySet<string>) => {
           let countHere = 0
           for (const slug of memberSlugs) {
@@ -468,8 +480,11 @@ export function buildNodeHistoryVisuals(params: {
           if (countHere >= 2) hasSimultaneous = true
         }
 
-        const sampleMs = Math.min(effectiveNowEndMs, startMs + slotMs * 0.5)
-        checkTags(stateAt(startMs).tags)
+        const sampleMs = Math.max(
+          knownStartMs,
+          Math.min(effectiveNowEndMs, startMs + slotMs * 0.5),
+        )
+        checkTags(stateAt(Math.max(knownStartMs, startMs)).tags)
         checkTags(stateAt(sampleMs).tags)
         for (const pt of timelineInWindow) {
           if (pt.ts >= startMs && pt.ts <= Math.min(endMs, effectiveNowEndMs)) {
@@ -483,8 +498,9 @@ export function buildNodeHistoryVisuals(params: {
         .filter((s) => activeSet.has(s))
         .map((s) => memberMeta.get(s)!)
 
-      const label =
-        activeTags.length === 0
+      const label = !isRecorded
+        ? 'No record'
+        : activeTags.length === 0
           ? 'No status'
           : activeTags.length === 1
             ? activeTags[0]!.name
@@ -500,6 +516,7 @@ export function buildNodeHistoryVisuals(params: {
         activeTags,
         hasSimultaneous,
         label,
+        isRecorded,
       })
     }
 
@@ -557,8 +574,12 @@ export function buildNodeHistoryVisuals(params: {
       const startMs = Math.round(rangeStartMs + i * slotMs)
       const endMs = Math.round(rangeStartMs + (i + 1) * slotMs)
       let active = false
-      if (startMs <= effectiveNowEndMs) {
-        const sampleMs = Math.min(effectiveNowEndMs, startMs + slotMs * 0.5)
+      const isRecorded = startMs <= effectiveNowEndMs && endMs > knownStartMs
+      if (isRecorded) {
+        const sampleMs = Math.max(
+          knownStartMs,
+          Math.min(effectiveNowEndMs, startMs + slotMs * 0.5),
+        )
         active = stateAt(sampleMs).tags.has(slug)
         if (!active) {
           for (const pt of timelineInWindow) {
@@ -580,7 +601,12 @@ export function buildNodeHistoryVisuals(params: {
         active,
         activeTags: active ? [meta] : [],
         hasSimultaneous: false,
-        label: active ? `${meta.name} (active)` : `${meta.name} (absent)`,
+        label: !isRecorded
+          ? 'No record'
+          : active
+            ? `${meta.name} (active)`
+            : `${meta.name} (absent)`,
+        isRecorded,
       })
     }
 
@@ -606,7 +632,7 @@ export function buildNodeHistoryVisuals(params: {
 
   // --- 2. Numeric & Text Property Tracks ---
   const allKeys = new Set<string>(Object.keys(params.currentCustomFields))
-  for (const k of Object.keys(stateAt(rangeStartMs).fields)) allKeys.add(k)
+  for (const k of Object.keys(stateAt(knownStartMs).fields)) allKeys.add(k)
   for (const e of asc) {
     for (const ch of e.fieldChanges) {
       allKeys.add(ch.key)
@@ -702,9 +728,12 @@ export function buildNodeHistoryVisuals(params: {
     // Skip keys that were always "(unset)" in this window
     if (
       rawSegments.length === 0 ||
-      rawSegments.every((s) => s.value === '(unset)')
+      rawSegments.every((s) => s.value === UNSET)
     ) {
       continue
+    }
+    if (knownStartMs > rangeStartMs) {
+      rawSegments.unshift({ value: NO_RECORD, startMs: rangeStartMs, endMs: knownStartMs })
     }
 
     const segments: Array<StateSegment> = rawSegments.map((s) => {
@@ -720,7 +749,7 @@ export function buildNodeHistoryVisuals(params: {
       key,
       label,
       segments,
-      latest: segments[segments.length - 1]?.value ?? '(unset)',
+      latest: segments[segments.length - 1]?.value ?? UNSET,
     })
   }
 

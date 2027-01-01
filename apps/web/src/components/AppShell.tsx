@@ -6,6 +6,7 @@ import {
   Check,
   ChevronsUpDown,
   FolderGit2,
+  History,
   KeyRound,
   Layers,
   LogOut,
@@ -122,6 +123,7 @@ export function AppShell({
       pathname === '/' ||
       pathname === '/calendar' ||
       pathname === '/alerts' ||
+      pathname === '/history' ||
       pathname === '/components' ||
       pathname === '/settings'
         ? pathname
@@ -252,6 +254,7 @@ export function AppShell({
 
   const navItems = [
     { to: '/' as const, label: 'Mesh', icon: Network },
+    { to: '/history' as const, label: 'History', icon: History },
     { to: '/calendar' as const, label: 'Calendar', icon: CalendarClock },
     { to: '/alerts' as const, label: 'Alerts', icon: BellRing },
     { to: '/components' as const, label: 'Components', icon: Layers },

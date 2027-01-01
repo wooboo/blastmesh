@@ -1,11 +1,17 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, min } from 'drizzle-orm'
 import { Context, Effect, Layer } from 'effect'
 import { getDb, type AppDatabase } from '@/db/client'
 import * as schema from '@/db/schema'
 import { defaultAlertLevel } from '@/domain/alert-tags'
 import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
-import { diffCustomFields, diffTagSlugs } from '@/domain/history'
+import {
+  diffCustomFields,
+  diffTagSlugs,
+  isSample,
+  KEPT_ENTRIES,
+  KEPT_SAMPLES,
+} from '@/domain/history'
 import type {
   ComponentHistoryEntry,
   ComponentHistoryKind,
@@ -197,6 +203,17 @@ export interface BlastMeshRepoShape {
     componentId: string,
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DbError>
+  /** Entries of several components, oldest first, and since when each has any. */
+  readonly listHistoryOfComponents: (
+    componentIds: ReadonlyArray<string>,
+    sinceIso: string | null,
+  ) => Effect.Effect<
+    {
+      readonly entries: ReadonlyArray<ComponentHistoryEntry>
+      readonly recordedFrom: ReadonlyMap<string, string>
+    },
+    DbError
+  >
 }
 
 export class BlastMeshRepo extends Context.Service<
@@ -1911,15 +1928,17 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
           }
           db.transaction((tx) => {
             tx.insert(schema.componentHistory).values(row).run()
-            // Cap retention at 500 newest entries per component
             const overflow = tx
-              .select({ id: schema.componentHistory.id })
+              .select()
               .from(schema.componentHistory)
               .where(eq(schema.componentHistory.componentId, params.componentId))
               .orderBy(desc(schema.componentHistory.createdAt))
-              .limit(1000)
-              .offset(500)
+              .limit(KEPT_ENTRIES)
+              .offset(KEPT_SAMPLES)
               .all()
+              .filter(
+                (r, i) => KEPT_SAMPLES + i >= KEPT_ENTRIES || isSample(mapHistoryRow(r)),
+              )
             if (overflow.length > 0) {
               tx.delete(schema.componentHistory)
                 .where(
@@ -1940,7 +1959,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
     listComponentHistory: (componentId, limit = 100) =>
       Effect.try({
         try: () => {
-          const clamped = Math.max(1, Math.min(500, Math.round(limit)))
+          const clamped = Math.max(1, Math.min(KEPT_ENTRIES, Math.round(limit)))
           return db
             .select()
             .from(schema.componentHistory)
@@ -1952,6 +1971,39 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         },
         catch: (cause) =>
           new DbError({ message: 'Failed to list component history', cause }),
+      }),
+
+    listHistoryOfComponents: (componentIds, sinceIso) =>
+      Effect.try({
+        try: () => {
+          const ofComponents = inArray(schema.componentHistory.componentId, [...componentIds])
+          const recordedFrom = new Map(
+            db
+              .select({
+                id: schema.componentHistory.componentId,
+                from: min(schema.componentHistory.createdAt),
+              })
+              .from(schema.componentHistory)
+              .where(ofComponents)
+              .groupBy(schema.componentHistory.componentId)
+              .all()
+              .flatMap((r) => (r.from === null ? [] : [[r.id, r.from] as const])),
+          )
+          const entries = db
+            .select()
+            .from(schema.componentHistory)
+            .where(
+              sinceIso === null
+                ? ofComponents
+                : and(ofComponents, gte(schema.componentHistory.createdAt, sinceIso)),
+            )
+            .orderBy(asc(schema.componentHistory.createdAt))
+            .all()
+            .map(mapHistoryRow)
+          return { entries, recordedFrom }
+        },
+        catch: (cause) =>
+          new DbError({ message: 'Failed to list the history of components', cause }),
       }),
 
     listTagSchedules: (graphId = schema.DEFAULT_GRAPH_ID) =>

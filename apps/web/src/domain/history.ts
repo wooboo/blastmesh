@@ -1,4 +1,4 @@
-import type { CustomFieldsMap, FieldChange } from './schema'
+import type { ComponentHistoryEntry, CustomFieldsMap, FieldChange } from './schema'
 
 export function diffTagSlugs(
   before: ReadonlyArray<string>,
@@ -39,7 +39,8 @@ export function diffCustomFields(
   return changes
 }
 
-function isCheckedAtKey(key: string): boolean {
+/** Time of the last check: it changes with every check and says nothing else. */
+export function isCheckedAtKey(key: string): boolean {
   return (
     key === 'probe_checked_at' ||
     /^checkin\.([a-z0-9_]+\.)?last_at$/.test(key) ||
@@ -50,6 +51,28 @@ function isCheckedAtKey(key: string): boolean {
 function isLatencyKey(key: string): boolean {
   return key === 'probe_latency_ms' || key.endsWith('.latency_ms')
 }
+
+/** A value measured again and again, which would crowd every other change out of the history. */
+export function isMeasurementKey(key: string): boolean {
+  return isCheckedAtKey(key) || isLatencyKey(key)
+}
+
+/** An entry with measurements only. */
+export function isSample(
+  entry: Pick<ComponentHistoryEntry, 'kind' | 'tagsAdded' | 'tagsRemoved' | 'fieldChanges'>,
+): boolean {
+  return (
+    entry.kind !== 'created' &&
+    entry.tagsAdded.length === 0 &&
+    entry.tagsRemoved.length === 0 &&
+    entry.fieldChanges.every((ch) => isMeasurementKey(ch.key))
+  )
+}
+
+/** Samples are kept while they are among this many newest entries of a component. */
+export const KEPT_SAMPLES = 500
+/** Everything else is kept much longer. */
+export const KEPT_ENTRIES = 3000
 
 /**
  * Decide whether a probe update is meaningful enough to record in component history:

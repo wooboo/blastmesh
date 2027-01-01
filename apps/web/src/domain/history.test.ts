@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   diffCustomFields,
   diffTagSlugs,
+  isSample,
   shouldRecordProbeHistory,
 } from './history'
 
@@ -76,5 +77,20 @@ describe('node history diffing & probe throttling', () => {
         nowIso: now,
       }),
     ).toBe(true)
+  })
+
+  it('tells measurements from changes worth keeping', () => {
+    const entry = (key: string) => ({
+      kind: 'probe' as const,
+      tagsAdded: [],
+      tagsRemoved: [],
+      fieldChanges: [
+        { key: 'probe.result.checked_at', before: 'a', after: 'b' },
+        { key, before: 1, after: 2 },
+      ],
+    })
+    expect(isSample(entry('probe.result.latency_ms'))).toBe(true)
+    expect(isSample(entry('probe.result.http_status'))).toBe(false)
+    expect(isSample({ ...entry('probe.result.latency_ms'), tagsAdded: ['x'] })).toBe(false)
   })
 })

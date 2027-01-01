@@ -14,6 +14,7 @@ import { Route as AlertsRouteImport } from './routes/alerts'
 import { Route as CalendarRouteImport } from './routes/calendar'
 import { Route as ComponentsRouteImport } from './routes/components'
 import { Route as HealthzRouteImport } from './routes/healthz'
+import { Route as HistoryRouteImport } from './routes/history'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ApiAuthCallbackRouteImport } from './routes/api.auth.callback'
 import { Route as ApiAuthDevLoginRouteImport } from './routes/api.auth.dev-login'
@@ -55,6 +56,11 @@ const ComponentsRoute = ComponentsRouteImport.update({
 const HealthzRoute = HealthzRouteImport.update({
   id: '/healthz',
   path: '/healthz',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HistoryRoute = HistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -150,6 +156,7 @@ export interface FileRoutesByFullPath {
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
+  '/history': typeof HistoryRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -174,6 +181,7 @@ export interface FileRoutesByTo {
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
+  '/history': typeof HistoryRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -199,6 +207,7 @@ export interface FileRoutesById {
   '/calendar': typeof CalendarRoute
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
+  '/history': typeof HistoryRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -225,6 +234,7 @@ export interface FileRouteTypes {
     | '/calendar'
     | '/components'
     | '/healthz'
+    | '/history'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -249,6 +259,7 @@ export interface FileRouteTypes {
     | '/calendar'
     | '/components'
     | '/healthz'
+    | '/history'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -273,6 +284,7 @@ export interface FileRouteTypes {
     | '/calendar'
     | '/components'
     | '/healthz'
+    | '/history'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -298,6 +310,7 @@ export interface RootRouteChildren {
   CalendarRoute: typeof CalendarRoute
   ComponentsRoute: typeof ComponentsRoute
   HealthzRoute: typeof HealthzRoute
+  HistoryRoute: typeof HistoryRoute
   SettingsRoute: typeof SettingsRoute
   ApiAuthCallbackRoute: typeof ApiAuthCallbackRoute
   ApiAuthDevLoginRoute: typeof ApiAuthDevLoginRoute
@@ -346,6 +359,13 @@ declare module '@tanstack/react-router' {
       path: '/healthz'
       fullPath: '/healthz'
       preLoaderRoute: typeof HealthzRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/history': {
+      id: '/history'
+      path: '/history'
+      fullPath: '/history'
+      preLoaderRoute: typeof HistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -528,6 +548,7 @@ const rootRouteChildren: RootRouteChildren = {
   CalendarRoute: CalendarRoute,
   ComponentsRoute: ComponentsRoute,
   HealthzRoute: HealthzRoute,
+  HistoryRoute: HistoryRoute,
   SettingsRoute: SettingsRoute,
   ApiAuthCallbackRoute: ApiAuthCallbackRoute,
   ApiAuthDevLoginRoute: ApiAuthDevLoginRoute,

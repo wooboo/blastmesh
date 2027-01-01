@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { ChevronDown, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -26,6 +28,8 @@ interface MultiSelectFilterProps {
   readonly allLabel: string
   readonly pluralNoun: string
   readonly ariaLabel: string
+  /** Adds a search box, for long lists. */
+  readonly searchable?: boolean
   readonly className?: string
 }
 
@@ -36,11 +40,16 @@ export function MultiSelectFilter({
   allLabel,
   pluralNoun,
   ariaLabel,
+  searchable = false,
   className,
 }: MultiSelectFilterProps) {
+  const [query, setQuery] = useState('')
   const selected = parseMultiFilter(value)
   const selectedSet = new Set(selected)
   const selectedOptions = options.filter((o) => selectedSet.has(o.value))
+
+  const needle = query.trim().toLowerCase()
+  const visibleOptions = options.filter((o) => o.label.toLowerCase().includes(needle))
 
   function toggleValue(val: string) {
     const next = selectedSet.has(val)
@@ -50,7 +59,7 @@ export function MultiSelectFilter({
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={() => setQuery('')}>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -103,7 +112,7 @@ export function MultiSelectFilter({
           <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-y-auto">
+      <DropdownMenuContent align="start" className={cn('max-h-72 overflow-y-auto', searchable ? 'w-72' : 'w-56')}>
         <div className="flex items-center justify-between px-2 py-1">
           <DropdownMenuLabel className="p-0 text-[11px] font-medium text-muted-foreground">
             Match any (OR)
@@ -120,12 +129,26 @@ export function MultiSelectFilter({
           )}
         </div>
         <DropdownMenuSeparator />
+        {searchable && (
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            // The menu would take the letters for its own search by first letter.
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape' && e.key !== 'ArrowDown' && e.key !== 'Tab') e.stopPropagation()
+            }}
+            placeholder="Search..."
+            aria-label={`Search: ${ariaLabel}`}
+            autoComplete="off"
+            className="mb-1 h-9 text-xs md:h-8"
+          />
+        )}
         {options.length === 0 ? (
           <div className="px-2 py-2 text-xs text-muted-foreground">
             No options available
           </div>
         ) : (
-          options.map((opt) => (
+          visibleOptions.map((opt) => (
             <DropdownMenuCheckboxItem
               key={opt.value}
               checked={selectedSet.has(opt.value)}

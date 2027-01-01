@@ -315,6 +315,8 @@ function MeshPage() {
                 onToggleTag={toggleLinkTag}
                 onClearTags={() => updateSearch({ depTag: 'all' }, true)}
                 onShowMap={() => updateSearch({ focus: '' })}
+                graph={search.graph}
+                slugs={neighbourhood.shown.levels.flat().map((c) => c.item.component.slug)}
               />
             ) : (
               <>
@@ -412,6 +414,7 @@ function MeshPage() {
           facets={facets}
           hits={hits}
           narrowed={query.trim() !== '' || activeFacets.length > 0}
+          graph={search.graph}
           onToggle={toggleFacet}
           onOpen={openComponent}
           onShowOnMap={() => {
