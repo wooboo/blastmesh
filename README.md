@@ -2,6 +2,8 @@
 
 Self-hosted open-source dependency and downtime impact map for multi-team engineering organizations.
 
+> **Alpha.** Versions 0.x.y may change without backward compatibility. Breaking changes and deprecations are listed in the [release notes](https://github.com/wooboo/blastmesh/releases), so read them before you upgrade.
+
 Teams register the components they own, connect them with **typed dependencies** (`hard`, `degraded`, `async`, `deployment`), report unplanned outages, and publish planned maintenance or releases. Users watch the components they care about and immediately see animated upstream impact paths flowing into their applications.
 
 ## Features in this skeleton
@@ -44,7 +46,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
   - `GET /api/v1/alerts` (open incidents and recent notifications, without recipients), `POST /api/v1/alerts/send-test?recipient=default` (admin only)
   - `GET /api/graph/export`, `POST /api/v1/graph/import` (full portable graph JSON sync)
 - **`packages/sdk` (`@blastmesh/sdk`)**: Zero-dependency TypeScript SDK (`createBlastMeshClient`) for reading/writing node & edge properties, tags, probe statuses, and full graph JSON.
-- **`packages/probe` (`@blastmesh/probe`)**: Headless uptime monitoring worker built on `@blastmesh/sdk`. Reads nodes from BlastMesh, probes `endpoint` (`http://`, `https://`, `ping://` / `icmp://`, `tcp://host:port`) or `ping_host` (ICMP ping), and updates status tags (`probe-up`, `probe-degraded`, `probe-down`) and latency metrics back on the graph.
+- **`packages/probe` (`@blastmesh/probe`)**: Headless uptime monitoring worker built on `@blastmesh/sdk`. Reads nodes from BlastMesh, probes the custom fields `probe.http.url`, `probe.tcp.address` (`host:port`) or `probe.icmp.host`, and updates status tags (`probe.status.up`, `probe.status.degraded`, `probe.status.down`) and latency metrics back on the graph.
 
 ## Getting Started (Local Development)
 
@@ -58,7 +60,7 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000). On first start, BlastMesh runs Drizzle SQLite migrations automatically and seeds a sample banking ecosystem unless `BLASTMESH_SEED=false`.
 
-To run the headless uptime prober against your local BlastMesh instance (set the `endpoint` custom field URL on any node in the UI or via JSON):
+To run the headless uptime prober against your local BlastMesh instance (set the custom field `probe.http.url` on any node in the UI or via JSON):
 
 ```bash
 pnpm build
@@ -147,7 +149,7 @@ Each channel is optional, and several can be active at once. Every channel retri
 | `BLASTMESH_PUBLIC_URL` | Link in messages; falls back to the origin of `OIDC_REDIRECT_URI` |
 | `TZ` | Time zone of the times in messages, e.g. `Europe/Paris` |
 | `ALERTS_ENABLED` | `false` switches alerting off |
-| `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down,probe-down`). A tag of your own also needs an alert level in Settings. |
+| `ALERT_DOWN_TAGS` | Tags that mean down (default `probe.status.down`). A tag of your own also needs an alert level in Settings. |
 | `ALERT_INTERVAL_SECONDS`, `ALERT_GRACE_SECONDS`, `ALERT_RECOVERY_SECONDS`, `ALERT_UPDATE_SECONDS`, `ALERT_REMINDER_SECONDS`, `ALERT_PROBE_STALE_SECONDS` | Timing overrides |
 
 **Telegram**: admins find step-by-step instructions under "Set up Telegram" on `/alerts`: creating the bot with @BotFather, then connecting a person or a group. A one-time link (valid for 15 minutes) finds the chat ID, so nobody has to call the bot API by hand. BlastMesh reads the bot's messages with `getUpdates`, so give it a bot of its own, without a webhook.
@@ -166,15 +168,33 @@ pnpm start:web    # Start built @blastmesh/web production server
 pnpm start:probe  # Start built @blastmesh/probe headless worker
 pnpm probe:once   # Run one probe cycle and exit
 pnpm db:generate  # Generate Drizzle SQL migrations after schema edits
+pnpm check:deprecations # List what is going to be removed, and when
 ```
 
 ## Docker & Kubernetes / AKS
 
-Run both `web` and `probe` locally with Docker Compose:
+Every [release](https://github.com/wooboo/blastmesh/releases) has images for `amd64` and `arm64`:
+
+- `ghcr.io/wooboo/blastmesh-web`
+- `ghcr.io/wooboo/blastmesh-probe`
+
+Use the same version of both. The tag `0.1.0` is one release, `0.1` gets its fixes, and `latest` is the newest release, breaking changes included.
+
+Try both with Docker Compose and sample data:
 
 ```bash
-docker compose up --build
+docker compose up
 ```
+
+**Upgrading**: back up the database first, then change the tag. Migrations run on start and only lead forward, so going back to an older version means restoring the backup. Without stopping BlastMesh, `better-sqlite3` can write a consistent copy:
+
+```bash
+docker compose exec web node -e "require('better-sqlite3')('/data/blastmesh.db').backup('/data/backup.db')"
+```
+
+The version in use is at the bottom of Settings and in `GET /healthz`.
+
+To run your own changes, use `docker compose up --build`.
 
 Or build individual images from the monorepo root:
 
@@ -184,6 +204,10 @@ docker build -f packages/probe/Dockerfile -t blastmesh-probe:local .
 ```
 
 Configure Kubernetes liveness and readiness probes against `GET /healthz` on both `@blastmesh/web` (port `3000`) and `@blastmesh/probe` (port `3001`).
+
+## Contributing
+
+Commit messages, compatibility and releases are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
