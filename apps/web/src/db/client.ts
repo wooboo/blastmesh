@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
@@ -44,16 +45,27 @@ export async function createStore(
   dbPath: string,
   options?: { readonly runSeed?: boolean; readonly migrationsFolder?: string },
 ): Promise<Store> {
+  // Two better-sqlite3 connections cannot share ':memory:', so back it with a temporary file.
+  let tempDir: string | null = null
+  let actualPath = dbPath
   if (dbPath === ':memory:') {
-    throw new Error(
-      'createStore requires a file path (not ":memory:") so reader and writer connections share the database.',
-    )
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-mem-'))
+    actualPath = path.join(tempDir, 'blastmesh.db')
+  } else {
+    const dir = path.dirname(path.resolve(dbPath))
+    fs.mkdirSync(dir, { recursive: true })
   }
 
-  const dir = path.dirname(path.resolve(dbPath))
-  fs.mkdirSync(dir, { recursive: true })
+  let cleaned = false
+  const removeTemp = () => {
+    if (!tempDir || cleaned) return
+    cleaned = true
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+  const onExit = () => removeTemp()
+  if (tempDir) process.once('exit', onExit)
 
-  const writer = new Database(dbPath)
+  const writer = new Database(actualPath)
   let reader: Database.Database | null = null
 
   try {
@@ -69,11 +81,11 @@ export async function createStore(
       migrate(writerDrizzle, { migrationsFolder })
     }
 
-    reader = new Database(dbPath, { readonly: true })
+    reader = new Database(actualPath, { readonly: true })
     reader.pragma('busy_timeout = 5000')
     const readerDrizzle = drizzle(reader, { schema })
 
-    const inTx = new AsyncLocalStorage<boolean>()
+    const inTx = new AsyncLocalStorage<{ active: boolean }>()
     let tail: Promise<unknown> = Promise.resolve()
 
     const writerDb = writerDrizzle as unknown as TxDb
@@ -84,20 +96,23 @@ export async function createStore(
       db: readerDb,
       t: schema,
       transaction: <A>(f: (tx: TxDb) => Promise<A>): Promise<A> => {
-        if (inTx.getStore()) {
+        if (inTx.getStore()?.active) {
           return Promise.reject(
             new Error('Nested store.transaction() is not allowed (would deadlock).'),
           )
         }
         const run = tail.then(async () => {
+          const scope = { active: true }
           writer.exec('BEGIN IMMEDIATE')
           try {
-            const result = await inTx.run(true, () => f(writerDb))
+            const result = await inTx.run(scope, () => f(writerDb))
             writer.exec('COMMIT')
             return result
           } catch (err) {
             if (writer.inTransaction) writer.exec('ROLLBACK')
             throw err
+          } finally {
+            scope.active = false
           }
         })
         tail = run.catch(() => {})
@@ -115,6 +130,8 @@ export async function createStore(
       close: () => {
         readerConn.close()
         writer.close()
+        if (tempDir) process.off('exit', onExit)
+        removeTemp()
       },
     }
 
@@ -126,6 +143,8 @@ export async function createStore(
   } catch (err) {
     reader?.close()
     writer.close()
+    if (tempDir) process.off('exit', onExit)
+    removeTemp()
     throw err
   }
 }

@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { Cause, Effect, Exit } from 'effect'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { makeRepo } from '@/server/repo'
 import { createStore } from './client'
 import { DEFAULT_GRAPH_ID } from './schema'
 import { createTestStore, type TestStore } from './test-store'
@@ -113,7 +115,7 @@ describe('SQLite Store', () => {
     expect(remaining.map((r) => [r.id, r.name])).toEqual([['tag-open', 'In flight']])
   })
 
-  it('rejects nested transactions instead of deadlocking', async () => {
+  it('rejects nested transactions but allows work started inside one to run after it finishes', async () => {
     const testStore = await createTestStore({ runSeed: false })
     opened.push(testStore)
     const { store } = testStore
@@ -123,6 +125,20 @@ describe('SQLite Store', () => {
         await store.transaction(async () => 'never')
       }),
     ).rejects.toThrow(/Nested store\.transaction/i)
+
+    let releaseAfterTx!: () => void
+    const afterTxGate = new Promise<void>((r) => {
+      releaseAfterTx = r
+    })
+    let deferred!: Promise<string>
+
+    await store.transaction(async () => {
+      // Inherits the AsyncLocalStorage context, but executes its own transaction after this one ends.
+      deferred = afterTxGate.then(() => store.transaction(async () => 'after-tx-ok'))
+    })
+
+    releaseAfterTx()
+    await expect(deferred).resolves.toBe('after-tx-ok')
   })
 
   it('serializes concurrent read-modify-write transactions without losing updates', async () => {
@@ -162,12 +178,48 @@ describe('SQLite Store', () => {
     expect(final?.value).toBe(25)
   })
 
-  it('rejects :memory: paths and reports positive usedBytes on disk', async () => {
-    await expect(createStore(':memory:')).rejects.toThrow(':memory:')
+  it('supports :memory: via a temporary file removed on close and reports positive usedBytes', async () => {
+    const spy = vi.spyOn(fs, 'mkdtempSync')
+    try {
+      const store = await createStore(':memory:', { runSeed: true })
+      const tempDir = spy.mock.results[0]?.value as string
+      expect(tempDir).toBeTruthy()
+      expect(fs.existsSync(tempDir)).toBe(true)
+      expect(await store.dialect.usedBytes()).toBeGreaterThan(0)
+      expect((await store.db.select().from(store.t.components)).length).toBeGreaterThan(0)
 
-    const testStore = await createTestStore({ runSeed: true })
+      store.close()
+      expect(fs.existsSync(tempDir)).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('detects unique constraint violations and maps them to ConflictError', async () => {
+    const testStore = await createTestStore({ runSeed: false })
     opened.push(testStore)
-    expect(await testStore.store.dialect.usedBytes()).toBeGreaterThan(0)
+    const { store } = testStore
+    const repo = makeRepo(store)
+
+    expect(store.dialect.isUniqueViolation(new Error('UNIQUE constraint failed: graphs.slug'))).toBe(
+      true,
+    )
+    expect(store.dialect.isUniqueViolation(new Error('other error'))).toBe(false)
+
+    await Effect.runPromise(
+      repo.createGraph({ name: 'Staging', slug: 'staging', description: '' }),
+    )
+    const duplicate = await Effect.runPromiseExit(
+      repo.createGraph({ name: 'Staging 2', slug: 'staging', description: '' }),
+    )
+    expect(Exit.isFailure(duplicate)).toBe(true)
+    if (Exit.isFailure(duplicate)) {
+      const err = Cause.findErrorOption(duplicate.cause)
+      expect(err._tag).toBe('Some')
+      if (err._tag === 'Some') {
+        expect(err.value._tag).toBe('ConflictError')
+      }
+    }
   })
 
   it('opens an existing database without losing data', async () => {
