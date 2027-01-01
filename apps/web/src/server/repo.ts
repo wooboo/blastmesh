@@ -724,6 +724,8 @@ async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<Readonl
   return rows.map(mapTagRow)
 }
 
+// The readers of components and dependencies need two queries, so only inside a transaction do an
+// item and its tags come from the same moment.
 async function readComponents(
   db: ReadDb,
   t: Tables,
