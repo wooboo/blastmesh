@@ -138,6 +138,12 @@ interface MeshCanvasProps {
   readonly onMutated?: () => Promise<void>
 }
 
+function hoveredId(target: EventTarget | null, selector: string): string | null {
+  return target instanceof Element
+    ? (target.closest(selector)?.getAttribute('data-id') ?? null)
+    : null
+}
+
 export function MeshCanvas({
   snapshot,
   search,
@@ -153,6 +159,29 @@ export function MeshCanvas({
   const [pinnedEdgeKey, setPinnedEdgeKey] = useState<string | null>(null)
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+  // The browser can skip the leave event of an element that is redrawn under the pointer, which
+  // left the highlight on. So every move on the page tells what is hovered.
+  useEffect(() => {
+    const onMove = (evt: PointerEvent) => {
+      if (evt.pointerType === 'touch') return
+      setHoveredNodeId(hoveredId(evt.target, '.react-flow__node'))
+      setHoveredEdgeId(hoveredId(evt.target, '.react-flow__edge'))
+    }
+    const onLeavePage = () => {
+      setHoveredNodeId(null)
+      setHoveredEdgeId(null)
+    }
+    const page = document.documentElement
+    page.addEventListener('pointermove', onMove)
+    page.addEventListener('pointerleave', onLeavePage)
+    return () => {
+      page.removeEventListener('pointermove', onMove)
+      page.removeEventListener('pointerleave', onLeavePage)
+    }
+  }, [])
+  // React Flow removes every edge until it has measured its nodes again when a node comes back
+  // without its size. Hovering makes new node objects, so they have to carry the size.
+  const measuredRef = useRef(new Map<string, { width: number; height: number }>())
   const [isConnecting, setIsConnecting] = useState(false)
   const [quickAddRequest, setQuickAddRequest] =
     useState<QuickAddNodeRequest | null>(null)
@@ -1040,6 +1069,7 @@ export function MeshCanvas({
         id: comp.id,
         type: 'component',
         position: { x: pos.x, y: pos.y },
+        measured: measuredRef.current.get(comp.id),
         data: {
           component: comp,
           impact,
@@ -1353,6 +1383,9 @@ export function MeshCanvas({
               nextPatch[ch.id] = ch.position
               changed = true
             }
+            if (ch.type === 'dimensions' && ch.dimensions) {
+              measuredRef.current.set(ch.id, ch.dimensions)
+            }
           }
           if (changed) {
             setDragPositions((prev) => ({ ...prev, ...nextPatch }))
@@ -1387,13 +1420,6 @@ export function MeshCanvas({
           const slug = node.data?.component.slug
           if (slug) onFocusSlug(slug)
         }}
-        onNodeMouseEnter={(_evt, node) => {
-          setHoveredEdgeId(null)
-          setHoveredNodeId(node.id)
-        }}
-        onNodeMouseLeave={() => {
-          setHoveredNodeId(null)
-        }}
         onEdgeClick={(_evt, edge) => {
           setPinnedNodeId(null)
           setPinnedEdgeKey((prev) => (prev === edge.id ? null : edge.id))
@@ -1405,13 +1431,6 @@ export function MeshCanvas({
             setPinnedEdgeKey(edge.id)
             handleInspectEdge(edgeSlugKey)
           }
-        }}
-        onEdgeMouseEnter={(_evt, edge) => {
-          setHoveredNodeId(null)
-          setHoveredEdgeId(edge.id)
-        }}
-        onEdgeMouseLeave={() => {
-          setHoveredEdgeId(null)
         }}
       >
         <AutoFitView
