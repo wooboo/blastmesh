@@ -1,7 +1,9 @@
 import { createServerFn } from '@tanstack/react-start'
 import { getRequestHeaders } from '@tanstack/react-start/server'
 import { Cause, Effect, Exit, Schema } from 'effect'
+import { getDb } from '@/db/client'
 import type { DomainError } from '@/domain/errors'
+import { HistoryRetentionSchema } from '@/domain/retention'
 import {
   CreateComponentInputSchema,
   CreateCustomFieldInputSchema,
@@ -15,7 +17,7 @@ import {
   DeleteGraphInputSchema,
   DeleteTagInputSchema,
   DeleteTagScheduleInputSchema,
-  GetComponentHistoryInputSchema,
+  GetNodeHistoryInputSchema,
   GetMeshHistoryInputSchema,
   ImportGraphInputSchema,
   SaveComponentPositionsInputSchema,
@@ -45,6 +47,8 @@ import {
 } from './alerts/engine'
 import { checkTelegramJoinLink, createTelegramJoinLink } from './alerts/telegram-link'
 import { getAuthConfig, resolveSessionFromHeaders } from './auth'
+import { changeRetention } from './history-maintenance'
+import { getRetention, readUsage } from './measurements'
 import { appRuntime } from './runtime'
 import { BlastMeshService, type MeshSnapshot } from './service'
 
@@ -440,13 +444,13 @@ export const importGraphFn = createServerFn({ method: 'POST' })
     )
   })
 
-export const getComponentHistoryFn = createServerFn({ method: 'GET' })
-  .validator(Schema.toStandardSchemaV1(GetComponentHistoryInputSchema))
+export const getNodeHistoryFn = createServerFn({ method: 'GET' })
+  .validator(Schema.toStandardSchemaV1(GetNodeHistoryInputSchema))
   .handler(async ({ data }) => {
     return runService(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
-        return yield* svc.listComponentHistory(data.componentId, data.limit)
+        return yield* svc.getNodeHistory(data)
       }),
     )
   })
@@ -460,6 +464,20 @@ export const getMeshHistoryFn = createServerFn({ method: 'GET' })
         return yield* svc.getMeshHistory(data)
       }),
     )
+  })
+
+export const getRetentionFn = createServerFn({ method: 'GET' }).handler(async () => {
+  const db = getDb()
+  return { retention: getRetention(db), usage: readUsage(db, Date.now()) }
+})
+
+export const saveRetentionFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(HistoryRetentionSchema))
+  .handler(async ({ data }) => {
+    if (getCurrentUser()?.role !== 'admin') {
+      throw new Error('Only admins can change how long the history is kept.')
+    }
+    changeRetention(getDb(), data)
   })
 
 export const getAlertsOverviewFn = createServerFn({ method: 'GET' }).handler(

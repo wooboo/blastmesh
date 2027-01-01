@@ -1,4 +1,4 @@
-import type { ComponentHistoryEntry, CustomFieldsMap, FieldChange } from './schema'
+import type { CustomFieldsMap, FieldChange } from './schema'
 
 export function diffTagSlugs(
   before: ReadonlyArray<string>,
@@ -48,70 +48,32 @@ export function isCheckedAtKey(key: string): boolean {
   )
 }
 
-function isLatencyKey(key: string): boolean {
+export function isLatencyKey(key: string): boolean {
   return key === 'probe_latency_ms' || key.endsWith('.latency_ms')
 }
 
-/** A value measured again and again, which would crowd every other change out of the history. */
+/** A value of every single check. It is kept as a measurement, not as a change. */
 export function isMeasurementKey(key: string): boolean {
   return isCheckedAtKey(key) || isLatencyKey(key)
 }
 
-/** An entry with measurements only. */
-export function isSample(
-  entry: Pick<ComponentHistoryEntry, 'kind' | 'tagsAdded' | 'tagsRemoved' | 'fieldChanges'>,
-): boolean {
-  return (
-    entry.kind !== 'created' &&
-    entry.tagsAdded.length === 0 &&
-    entry.tagsRemoved.length === 0 &&
-    entry.fieldChanges.every((ch) => isMeasurementKey(ch.key))
-  )
+export function withoutMeasurements(
+  changes: ReadonlyArray<FieldChange>,
+): ReadonlyArray<FieldChange> {
+  return changes.filter((ch) => !isMeasurementKey(ch.key))
 }
 
-/** Samples are kept while they are among this many newest entries of a component. */
-export const KEPT_SAMPLES = 500
-/** Everything else is kept much longer. */
-export const KEPT_ENTRIES = 3000
+/** More of them for one page would take the server and the browser too long. */
+export const MAX_LISTED_CHANGES = 20_000
 
-/**
- * Decide whether a probe update is meaningful enough to record in component history:
- * - Always record tag transitions (`probe-up` <-> `probe-down` <-> `probe-degraded`).
- * - Always record changes to non-heartbeat fields (error, http_status, kind, endpoint, etc.).
- * - Always record significant latency shifts (>= 25ms AND >= 20% delta).
- * - Record periodic heartbeat samples if >= 15 minutes passed since last recorded entry.
- */
-export function shouldRecordProbeHistory(params: {
-  readonly tagChanged: boolean
-  readonly fieldChanges: ReadonlyArray<FieldChange>
-  readonly lastRecordedAtIso: string | null
-  readonly nowIso?: string
-}): boolean {
-  if (params.tagChanged) return true
-  if (params.fieldChanges.length === 0) return false
-
-  for (const ch of params.fieldChanges) {
-    if (isCheckedAtKey(ch.key)) continue
-    if (isLatencyKey(ch.key)) {
-      if (typeof ch.before !== 'number' || typeof ch.after !== 'number') {
-        return true
-      }
-      const delta = Math.abs(ch.after - ch.before)
-      const base = Math.max(1, ch.before)
-      if (delta >= 10 && delta / base >= 0.15) {
-        return true
-      }
-      continue
-    }
-    // Any other property change (error, http_status, kind, config) is always meaningful
-    return true
-  }
-
-  // Only checked_at / minor latency jitter changed — record a heartbeat every 2m
-  // so Uptime Kuma bars and numeric charts stay smooth without spamming every 30s tick
-  if (!params.lastRecordedAtIso) return true
-  const prevMs = Date.parse(params.lastRecordedAtIso)
-  const nowMs = params.nowIso ? Date.parse(params.nowIso) : Date.now()
-  if (Number.isNaN(prevMs)) return true
-  return nowMs - prevMs >= 2 * 60 * 1000
+/** The newest entries that fit, and since when they are complete. Takes them oldest first. */
+export function limitChanges<T extends { readonly createdAt: string }>(
+  entries: ReadonlyArray<T>,
+): { readonly entries: ReadonlyArray<T>; readonly completeFromMs: number | null } {
+  if (entries.length <= MAX_LISTED_CHANGES) return { entries, completeFromMs: null }
+  const kept = entries.slice(-MAX_LISTED_CHANGES)
+  return { entries: kept, completeFromMs: Date.parse(kept[0]!.createdAt) }
 }
+
+/** Stops a component that keeps changing from filling the disk before its changes expire. */
+export const MAX_CHANGES_PER_COMPONENT = 20_000

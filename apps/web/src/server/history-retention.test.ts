@@ -1,36 +1,194 @@
+import { eq, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
-import { expect, it } from 'vitest'
-import { createDatabase } from '@/db/client'
-import { KEPT_SAMPLES } from '@/domain/history'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { createDatabase, type AppDatabase } from '@/db/client'
+import { componentHistory, components } from '@/db/schema'
+import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
+import { changeRetention } from './history-maintenance'
+import {
+  flushChecks,
+  getRetention,
+  listChecks,
+  pruneHistory,
+  readSeries,
+  readUsage,
+  recordCheck,
+  rollUp,
+} from './measurements'
 import { makeSqliteRepo } from './repo'
 
-it('drops old measurements but keeps the changes between them', async () => {
-  const { db } = createDatabase(':memory:', { runSeed: true })
+const KEY = 'probe.result.latency_ms'
+const MIN = 60_000
+const DAY = 24 * 60 * MIN
+const START = Date.parse('2026-06-01T00:00:00Z')
+
+let db: AppDatabase
+let id: string
+
+beforeEach(() => {
+  db = createDatabase(':memory:', { runSeed: true }).db
+  id = db.select().from(components).get()!.id
+})
+
+/** One check every 30 seconds; the value is the number of the hour. */
+function check(fromMs: number, toMs: number, value = (ms: number) => Math.floor((ms - START) / (60 * MIN))) {
+  for (let ms = fromMs; ms < toMs; ms += MIN / 2) {
+    recordCheck(db, { componentId: id, values: [[KEY, value(ms)]], statusSlugs: ['probe.status.up'] }, ms)
+  }
+  flushChecks(db)
+}
+
+function compact(nowMs: number, retention: HistoryRetention = DEFAULT_RETENTION) {
+  rollUp(db, retention, nowMs)
+  pruneHistory(db, retention, nowMs)
+}
+
+const series = (startMs: number, endMs: number) =>
+  readSeries(db, { componentIds: [id], keys: [KEY], startMs, endMs }).get(id)?.[KEY] ?? []
+
+const rowsOf = (step: number) =>
+  db.all<{ t: number; n: number; sum: number; min: number; max: number }>(
+    sql`SELECT t, n, sum, min, max FROM check_averages WHERE step = ${step} ORDER BY t`,
+  )
+
+describe('history of checks', () => {
+  it('keeps every check with its status, then only averages', () => {
+    for (let day = 0; day < 4; day++) {
+      check(START + day * DAY, START + (day + 1) * DAY)
+      compact(START + (day + 1) * DAY)
+    }
+    const now = START + 4 * DAY
+    const recent = { componentId: id, endMs: now, limit: 10_000 }
+    expect(listChecks(db, { ...recent, startMs: now - DAY })).toHaveLength(2880)
+    expect(listChecks(db, { ...recent, startMs: now - DAY })[0]).toEqual({
+      at: now - MIN / 2,
+      key: KEY,
+      value: 95,
+      statusTags: ['probe.status.up'],
+    })
+    expect(listChecks(db, { ...recent, startMs: START, endMs: START + DAY })).toEqual([])
+
+    expect(rowsOf(300)).toHaveLength(4 * 288)
+    expect(rowsOf(3600)[30]).toEqual({ t: START / 1000 + 30 * 3600, n: 120, sum: 30 * 120, min: 30, max: 30 })
+    // Averages of averages weigh every check the same.
+    expect(rowsOf(86_400).map((r) => [r.n, r.sum / r.n, r.min, r.max])).toEqual([
+      [2880, 11.5, 0, 23],
+      [2880, 35.5, 24, 47],
+      [2880, 59.5, 48, 71],
+      [2880, 83.5, 72, 95],
+    ])
+  })
+
+  it('averages a period once, after it has ended', () => {
+    check(START, START + 7 * MIN, () => 10)
+    compact(START + 7 * MIN)
+    expect(rowsOf(300).map((r) => r.n)).toEqual([10])
+    check(START + 7 * MIN, START + 10 * MIN, () => 20)
+    compact(START + 10 * MIN)
+    compact(START + 10 * MIN)
+    expect(rowsOf(300).map((r) => [r.n, r.sum])).toEqual([
+      [10, 100],
+      [10, 40 + 120],
+    ])
+  })
+
+  it('draws one line from all levels, with breaks where nothing was measured', () => {
+    check(START, START + 20 * DAY)
+    compact(START + 20 * DAY)
+    check(START + 20 * DAY + 120 * MIN, START + 20 * DAY + 180 * MIN)
+    const now = START + 20 * DAY + 180 * MIN
+    compact(now)
+
+    const all = series(START, now)
+    expect(all.length).toBeLessThan(400)
+    expect(all[0]![0]).toBe(START)
+    expect(all.at(-1)![1]).toBe(482)
+    const times = all.map(([at]) => at)
+    expect(times).toEqual([...times].sort((a, b) => a - b))
+    expect(new Set(times).size).toBe(times.length)
+
+    const day = series(now - 6 * 60 * MIN, now)
+    expect(day.filter(([, v]) => v === null)).toHaveLength(1)
+    // Long ago only the hours are left.
+    expect(series(START + DAY, START + DAY + 180 * MIN).map(([, v]) => v)).toEqual([24, 25, 26, 27])
+  })
+
+  it('keeps a failed check without counting it as a measurement', () => {
+    recordCheck(db, { componentId: id, values: [[KEY, null]], statusSlugs: ['probe.status.down'] }, START)
+    recordCheck(db, { componentId: id, values: [], statusSlugs: [] }, START + 1000)
+    compact(START + 10 * MIN)
+    expect(rowsOf(300)).toEqual([])
+    const listed = listChecks(db, { componentId: id, startMs: START, endMs: START + MIN, limit: 9 })
+    expect(listed.map((c) => [c.key, c.value, c.statusTags])).toEqual([
+      ['', null, []],
+      [KEY, null, ['probe.status.down']],
+    ])
+  })
+
+  it('fills a new level from the old ones before they go', () => {
+    const now = Math.floor(Date.now() / DAY) * DAY
+    check(now - 10 * DAY, now, () => 7)
+    compact(now)
+    const next: HistoryRetention = {
+      checksDays: 1,
+      tiers: [
+        { stepMinutes: 10, keepDays: 30 },
+        { stepMinutes: 120, keepDays: 200 },
+      ],
+      changesDays: 30,
+    }
+    changeRetention(db, next)
+    expect(getRetention(db)).toEqual(next)
+    expect(readUsage(db, now).averages.map((a) => a.stepMinutes)).toEqual([10, 120])
+    // Checks reach back two days; the averages of 5 minutes reach back all ten.
+    expect(rowsOf(600).length).toBeGreaterThanOrEqual(1440)
+    expect(rowsOf(600).every((r) => r.n === 20)).toBe(true)
+    expect(() => changeRetention(db, { ...next, tiers: [] })).toThrow('at least one')
+  })
+
+  it('uses the freed space again instead of growing', () => {
+    const size = () => db.get<{ page_count: number }>(sql`PRAGMA page_count`).page_count
+    const sizes: Array<number> = []
+    for (let day = 0; day < 12; day++) {
+      check(START + day * DAY, START + (day + 1) * DAY)
+      compact(START + (day + 1) * DAY, {
+        ...DEFAULT_RETENTION,
+        checksDays: 2,
+        tiers: [{ stepMinutes: 5, keepDays: 3 }],
+      })
+      sizes.push(size())
+    }
+    expect(sizes.at(-1)! - sizes[4]!).toBeLessThanOrEqual(2)
+  })
+})
+
+it('keeps changes by age and remembers since when it knows', async () => {
   const repo = makeSqliteRepo(db)
   const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect)
-  const component = (await run(repo.listComponents()))[0]!
-  const record = (key: string, tagsAdded: ReadonlyArray<string>, i: number) =>
+  const record = (key: string, tagsAdded: ReadonlyArray<string> = []) =>
     run(
       repo.recordComponentHistory({
-        componentId: component.id,
+        componentId: id,
         kind: 'probe',
         actor: 'probe',
         tagsAdded,
         tagsRemoved: [],
-        fieldChanges: [{ key, before: i, after: i + 1 }],
+        fieldChanges: [{ key, before: 1, after: 2 }],
       }),
     )
-  await record('probe.result.latency_ms', [], -1)
-  await new Promise((r) => setTimeout(r, 5))
-  await record('probe.result.http_status', ['probe-down'], 0)
-  await new Promise((r) => setTimeout(r, 5))
-  for (let i = 0; i < KEPT_SAMPLES + 20; i++) await record('probe.result.latency_ms', [], i)
+  await record(KEY)
+  await record('probe.result.checked_at')
+  expect(await run(repo.listComponentHistory(id))).toEqual([])
 
-  const kept = await run(repo.listComponentHistory(component.id, 3000))
-  expect(kept).toHaveLength(KEPT_SAMPLES + 1)
-  expect(kept.at(-1)?.tagsAdded).toEqual(['probe-down'])
+  await record('probe.result.http_status')
+  const old = new Date(Date.now() - 400 * DAY).toISOString()
+  db.update(componentHistory).set({ createdAt: old }).run()
+  db.update(components).set({ historyFrom: old }).where(eq(components.id, id)).run()
+  await record(KEY, ['probe-down'])
+  pruneHistory(db, DEFAULT_RETENTION, Date.now())
 
-  const { entries, recordedFrom } = await run(repo.listHistoryOfComponents([component.id], null))
-  expect(entries[0]?.tagsAdded).toEqual(['probe-down'])
-  expect(recordedFrom.get(component.id)).toBe(entries[0]?.createdAt)
+  const { entries, recordedFrom } = await run(repo.listHistoryOfComponents([id], null))
+  expect(entries.map((e) => [e.tagsAdded, e.fieldChanges])).toEqual([[['probe-down'], []]])
+  const knownDays = (Date.now() - Date.parse(recordedFrom.get(id)!)) / DAY
+  expect(Math.round(knownDays)).toBe(DEFAULT_RETENTION.changesDays)
 })

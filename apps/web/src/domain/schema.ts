@@ -754,20 +754,57 @@ export const ComponentHistoryEntrySchema = Schema.Struct({
 })
 export type ComponentHistoryEntry = typeof ComponentHistoryEntrySchema.Type
 
-export const GetComponentHistoryInputSchema = Schema.Struct({
+/** What happened in one entry, without who did it. */
+export type HistoryChange = Pick<
+  ComponentHistoryEntry,
+  'kind' | 'tagsAdded' | 'tagsRemoved' | 'fieldChanges' | 'createdAt'
+>
+
+export const GetNodeHistoryInputSchema = Schema.Struct({
   componentId: Schema.String,
-  limit: Schema.Number,
+  /** Without a start, since the oldest entry. */
+  startMs: Schema.NullOr(Schema.Finite),
+  endMs: Schema.NullOr(Schema.Finite),
 })
-export type GetComponentHistoryInput =
-  typeof GetComponentHistoryInputSchema.Type
+export type GetNodeHistoryInput = typeof GetNodeHistoryInputSchema.Type
+
+/** Time, average, lowest and highest value; null where nothing was measured. */
+export type SeriesPoint = readonly [
+  at: number,
+  value: number | null,
+  min: number | null,
+  max: number | null,
+]
+
+/** One check of a component. */
+export interface CheckItem {
+  readonly at: number
+  readonly key: string
+  readonly value: number | null
+  readonly statusTags: ReadonlyArray<string>
+}
+
+export interface NodeHistory {
+  readonly startMs: number
+  readonly endMs: number
+  readonly nowMs: number
+  /** Newest first, from the start up to now. */
+  readonly entries: ReadonlyArray<ComponentHistoryEntry>
+  /** Nothing is known about the time before. */
+  readonly recordedFromMs: number | null
+  readonly series: Readonly<Record<string, ReadonlyArray<SeriesPoint>>>
+  /** The newest checks of the period. */
+  readonly checks: ReadonlyArray<CheckItem>
+}
 
 export const GetMeshHistoryInputSchema = Schema.Struct({
   graph: Schema.String,
   /** Without a start, since the oldest entry. */
   startMs: Schema.NullOr(Schema.Finite),
   endMs: Schema.NullOr(Schema.Finite),
-  /** Measured fields, such as a latency, to return as series. */
-  measurements: Schema.Array(Schema.String),
+  /** Changes of these tags and properties; measured ones, such as a latency, come as series. */
+  tags: Schema.Array(Schema.String),
+  fields: Schema.Array(Schema.String),
 })
 export type GetMeshHistoryInput = typeof GetMeshHistoryInputSchema.Type
 

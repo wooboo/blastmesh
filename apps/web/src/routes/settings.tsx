@@ -5,6 +5,7 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import { Bell, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { RetentionCard } from '@/components/history/RetentionCard'
 import { GraphJsonDialog } from '@/components/GraphJsonDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -789,6 +790,16 @@ function SettingsPage() {
         {renderTagList('Dependency Tags', 'dependency', depTags)}
         {renderTagList('Node Tags', 'node', nodeTags)}
       </div>
+
+      <section id="history" className="scroll-mt-20 space-y-3 pt-2">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">History</h2>
+          <p className="text-sm text-muted-foreground">
+            Older checks are averaged in steps. Of their statuses only the changes stay.
+          </p>
+        </div>
+        <RetentionCard editable={session.user?.role === 'admin'} />
+      </section>
 
       {/* Custom Fields Catalog */}
       <div className="space-y-3 pt-2">

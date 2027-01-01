@@ -39,7 +39,8 @@ import {
 import {
   diffCustomFields,
   diffTagSlugs,
-  shouldRecordProbeHistory,
+  isLatencyKey,
+  limitChanges,
 } from '@/domain/history'
 import {
   computeImpactPropagation,
@@ -58,6 +59,8 @@ import type {
   CheckinBody,
   ComponentHistoryEntry,
   GetMeshHistoryInput,
+  GetNodeHistoryInput,
+  NodeHistory,
   ComponentItem,
   CreateComponentInput,
   CreateCustomFieldInput,
@@ -289,6 +292,7 @@ export interface BlastMeshServiceShape {
   ) => Effect.Effect<ReadonlyArray<string>, DomainError>
   /** What the history view needs to draw many components at once. */
   readonly getMeshHistory: (input: GetMeshHistoryInput) => Effect.Effect<MeshHistory, DomainError>
+  readonly getNodeHistory: (input: GetNodeHistoryInput) => Effect.Effect<NodeHistory, DomainError>
   readonly listComponentHistory: (
     componentId: string,
     limit?: number,
@@ -336,6 +340,23 @@ type StatusChange = Omit<ApplyNodeProbeStatusInput, 'statusTag' | 'autoCreateTag
   /** Used for every status tag that does not exist yet. */
   readonly autoCreateTag: ((slug: string) => ProbeAutoCreateTag) | null
   readonly graphSlug?: string | undefined
+  /** The component itself was checked, so the result is kept even when nothing changed. */
+  readonly isCheck?: boolean
+}
+
+/** Newest checks listed for one component. */
+const LISTED_CHECKS = 200
+
+/** A period without a start begins with the oldest record. */
+function resolvePeriod(
+  input: { readonly startMs: number | null; readonly endMs: number | null },
+  recordedFrom: ReadonlyArray<string>,
+) {
+  const nowMs = Date.now()
+  const startMs =
+    input.startMs ??
+    recordedFrom.map((iso) => Date.parse(iso)).reduce((a, b) => Math.min(a, b), nowMs - 60_000)
+  return { nowMs, startMs, endMs: Math.max(startMs + 1_000, input.endMs ?? nowMs) }
 }
 
 function validateTagStyle(color: string | null, lineWidth: number | null) {
@@ -582,22 +603,21 @@ export const BlastMeshServiceLive = Layer.effect(
           component.customFields,
           nextCustomFields,
         )
-        const recent = yield* repo.listComponentHistory(component.id, 1)
-        const lastRecordedAtIso = recent[0]?.createdAt ?? null
-        if (
-          shouldRecordProbeHistory({
-            tagChanged,
-            fieldChanges,
-            lastRecordedAtIso,
-          })
-        ) {
-          yield* repo.recordComponentHistory({
+        yield* repo.recordComponentHistory({
+          componentId: component.id,
+          kind: 'probe',
+          actor: user?.name ?? 'probe',
+          tagsAdded: tagDiff.added,
+          tagsRemoved: tagDiff.removed,
+          fieldChanges,
+        })
+        if (input.isCheck) {
+          yield* repo.recordCheck({
             componentId: component.id,
-            kind: 'probe',
-            actor: user?.name ?? 'probe',
-            tagsAdded: tagDiff.added,
-            tagsRemoved: tagDiff.removed,
-            fieldChanges,
+            values: Object.entries(input.customFields ?? {})
+              .filter(([key]) => isLatencyKey(key))
+              .map(([key, v]) => [key, typeof v === 'number' ? v : null] as const),
+            statusSlugs,
           })
         }
 
@@ -2016,6 +2036,7 @@ export const BlastMeshServiceLive = Layer.effect(
           return yield* applyStatus(user, {
             ...rest,
             statusTags: [statusTag],
+            isCheck: true,
             autoCreateTag: autoCreateTag && (() => autoCreateTag),
           })
         }),
@@ -2065,6 +2086,7 @@ export const BlastMeshServiceLive = Layer.effect(
             slug,
             graphSlug: graph.slug,
             statusTags: [up ? STATUS_TAG_UP : STATUS_TAG_DOWN],
+            isCheck: true,
             managedTags: [STATUS_TAG_UP, STATUS_TAG_DOWN],
             autoCreateTag: () => (up ? STATUS_TAG_UP_STYLE : STATUS_TAG_DOWN_STYLE),
             customFields: Object.fromEntries(
@@ -2262,12 +2284,56 @@ export const BlastMeshServiceLive = Layer.effect(
           const { graph } = yield* resolveGraph(input.graph)
           const components = yield* repo.listComponents(graph.id)
           const tags = yield* repo.listTags(graph.id)
+          const componentIds = components.map((c) => c.id)
           // All entries up to now: the past is worked out backwards from the current state.
           const { entries, recordedFrom } = yield* repo.listHistoryOfComponents(
-            components.map((c) => c.id),
+            componentIds,
             input.startMs === null ? null : new Date(input.startMs).toISOString(),
           )
-          return buildMeshHistory({ ...input, components, tags, entries, recordedFrom, nowMs: Date.now() })
+          const period = resolvePeriod(input, [...recordedFrom.values()])
+          const keys = input.fields.filter(isLatencyKey)
+          const series =
+            keys.length === 0 ? new Map() : yield* repo.readSeries({ ...period, componentIds, keys })
+          return buildMeshHistory({
+            ...period,
+            components,
+            tags,
+            entries,
+            recordedFrom,
+            series,
+            tagSlugs: input.tags,
+            fieldKeys: input.fields,
+          })
+        }),
+
+      getNodeHistory: (input) =>
+        Effect.gen(function* () {
+          const component = yield* repo.getComponentById(input.componentId)
+          const all = yield* repo.listHistoryOfComponents(
+            [component.id],
+            input.startMs === null ? null : new Date(input.startMs).toISOString(),
+          )
+          const { recordedFrom } = all
+          const { entries, completeFromMs } = limitChanges(all.entries)
+          const from = recordedFrom.get(component.id)
+          const period = resolvePeriod(input, [...recordedFrom.values()])
+          const series = yield* repo.readSeries({
+            ...period,
+            componentIds: [component.id],
+            keys: null,
+          })
+          return {
+            ...period,
+            entries: [...entries].reverse(),
+            recordedFromMs:
+              from === undefined ? completeFromMs : Math.max(Date.parse(from), completeFromMs ?? 0),
+            series: series.get(component.id) ?? {},
+            checks: yield* repo.listChecks({
+              ...period,
+              componentId: component.id,
+              limit: LISTED_CHECKS,
+            }),
+          }
         }),
 
       listNodeHistoryBySlug: (slug, limit = 100, graphSlug) =>

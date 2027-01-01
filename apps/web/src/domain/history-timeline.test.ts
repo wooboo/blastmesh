@@ -157,10 +157,7 @@ describe('buildNodeHistoryVisuals', () => {
     const visuals = buildNodeHistoryVisuals({
       entries: [
         {
-          id: 'h1',
-          componentId: 'c1',
           kind: 'tags',
-          actor: 'admin',
           tagsAdded: ['probe.status.up', 'probe.status.down'],
           tagsRemoved: [],
           fieldChanges: [],

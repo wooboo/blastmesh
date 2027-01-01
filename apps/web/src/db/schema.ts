@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  primaryKey,
   real,
   sqliteTable,
   text,
@@ -111,6 +112,8 @@ export const components = sqliteTable(
     customFieldsJson: text('custom_fields_json').notNull().default('{}'),
     posX: real('pos_x'),
     posY: real('pos_y'),
+    /** Nothing is known about the time before. */
+    historyFrom: text('history_from'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -249,6 +252,66 @@ export const componentHistory = sqliteTable(
     ),
   ],
 )
+
+/** One measured value of a component. Samples refer to it by number to stay small. */
+export const historySeries = sqliteTable(
+  'history_series',
+  {
+    // Never reused, so samples of a deleted component stay unreachable until they expire.
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    // No foreign key: graph import deletes and re-inserts components with the same id.
+    componentId: text('component_id').notNull(),
+    /** Empty for checks that measure nothing. */
+    key: text('key').notNull(),
+  },
+  (table) => [uniqueIndex('history_series_comp_key_idx').on(table.componentId, table.key)],
+)
+
+export const historyStatuses = sqliteTable('history_statuses', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  slug: text('slug').notNull().unique(),
+})
+
+/*
+ * The time leads the key of both tables and they have no other index (WITHOUT ROWID, added by hand
+ * in the migration). New rows go to the end and expired ones leave as one block at the start, so
+ * few pages are written and the freed ones are used again. Rows are never changed afterwards.
+ */
+
+/** Every single check. */
+export const checks = sqliteTable(
+  'checks',
+  {
+    /** Unix seconds. */
+    t: integer('t').notNull(),
+    series: integer('series').notNull(),
+    value: real('value'),
+    status: integer('status'),
+  },
+  (table) => [primaryKey({ columns: [table.t, table.series] })],
+)
+
+/** Averages of the checks over periods of `step` seconds that start at `t`. */
+export const checkAverages = sqliteTable(
+  'check_averages',
+  {
+    step: integer('step').notNull(),
+    t: integer('t').notNull(),
+    series: integer('series').notNull(),
+    n: integer('n').notNull(),
+    sum: real('sum').notNull(),
+    min: real('min').notNull(),
+    max: real('max').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.step, table.t, table.series] })],
+)
+
+/** Settings changed in the app. */
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value', { mode: 'json' }).notNull(),
+  updatedAt: text('updated_at').notNull(),
+})
 
 export const tagSchedules = sqliteTable(
   'tag_schedules',

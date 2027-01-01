@@ -57,16 +57,25 @@ const COMPONENTS = [
   component('db', ['s.up'], { mode: 'a' }),
   component('new', ['s.up']),
 ]
+type MeshHistorySeries = Parameters<typeof buildMeshHistory>[0]['series']
+
 const ENTRIES = [
   entry('api', 20, { tagsAdded: ['s.down'], tagsRemoved: ['s.up'] }),
   entry('api', 19, { tagsAdded: ['s.up'], tagsRemoved: ['s.down'] }),
   entry('api', 6, { fieldChanges: [{ key: 'mode', before: 'a', after: 'b' }] }),
-  entry('api', 2, { fieldChanges: [{ key: 'r.latency_ms', before: 10, after: 900 }] }),
-  entry('api', 1.99, { fieldChanges: [{ key: 'r.latency_ms', before: 900, after: 20 }] }),
   entry('new', 6, { kind: 'created', tagsAdded: ['s.up'] }),
 ]
 
-function history(hours: number, measurements: ReadonlyArray<string> = []) {
+const SERIES = new Map([
+  ['c:api', { 'r.latency_ms': [[NOW - 2 * HOUR, 45, 10, 900] as const] }],
+])
+
+interface Chosen {
+  readonly tagSlugs?: ReadonlyArray<string>
+  readonly fieldKeys?: ReadonlyArray<string>
+}
+
+function history(hours: number, chosen: Chosen = {}, series: MeshHistorySeries = new Map()) {
   return buildMeshHistory({
     components: COMPONENTS,
     tags: TAGS,
@@ -78,23 +87,23 @@ function history(hours: number, measurements: ReadonlyArray<string> = []) {
     ]),
     startMs: NOW - hours * HOUR,
     endMs: NOW,
-    measurements,
+    series,
+    tagSlugs: chosen.tagSlugs ?? [],
+    fieldKeys: chosen.fieldKeys ?? [],
     nowMs: NOW,
   })
 }
 
 function view(
   hours: number,
-  options: Partial<Parameters<typeof buildHistoryView>[0]>,
-  measurements?: ReadonlyArray<string>,
+  { tagSlugs, fieldKeys, ...options }: Chosen & Partial<Parameters<typeof buildHistoryView>[0]>,
+  series?: MeshHistorySeries,
 ) {
   return buildHistoryView({
-    history: history(hours, measurements),
+    history: history(hours, { tagSlugs, fieldKeys }, series),
     components: COMPONENTS,
     tags: TAGS,
     fieldDefs: [],
-    tagSlugs: [],
-    fieldKeys: [],
     groupBy: 'subject',
     hideAbsent: true,
     onlyChanged: false,
@@ -149,12 +158,24 @@ describe('history of many components', () => {
     ])
   })
 
-  it('returns measurements only on request and keeps short peaks', () => {
-    expect(history(24).components[0]!.series).toEqual({})
-    expect(history(24).components[0]!.entries).toHaveLength(3)
-    const v = view(24, { fieldKeys: ['r.latency_ms'] }, ['r.latency_ms'])
+  it('draws averages and keeps short peaks in their range', () => {
+    const v = view(24, { fieldKeys: ['r.latency_ms'] }, SERIES)
     expect(slugs(v)).toEqual([['api']])
-    expect(v.sections[0]!.rows[0]!.track).toMatchObject({ kind: 'number', max: 900 })
+    expect(v.sections[0]!.rows[0]!.track).toMatchObject({
+      kind: 'number',
+      latest: 45,
+      min: 10,
+      max: 900,
+    })
+  })
+
+  it('sends only the chosen changes, but names all subjects', () => {
+    const h = history(24, { tagSlugs: ['s.down'] })
+    expect(h.components[0]!.entries.map((e) => [e.tagsAdded, e.tagsRemoved])).toEqual([
+      [['s.down'], []],
+      [[], ['s.down']],
+    ])
+    expect(h.changedFields).toEqual(['mode'])
   })
 
   it('offers tags and properties that are or were in use, problems first', () => {

@@ -8,7 +8,7 @@ Teams register the components they own, connect them with **typed dependencies**
 
 - **Interactive dependency mesh (`/`)**: Dagre-laid-out React Flow graph. Active outages and planned downtimes animate distinctly along affected dependency edges toward watched components (with `prefers-reduced-motion` support). The toolbar on the map picks which nodes, events and links to show.
 - **Finding your way in a large graph**: the search box (press `/`) looks through names, tags, hosts, teams, custom fields and descriptions, with filters by health, tag, host and team. Opening a result shows the component with what it needs above and what needs it below, one, two or all steps away; a tap moves on to a neighbour. Lines show every dependency between the components on screen, and dependency tags filter them; the path from a match to the component stays, in grey. "Show on the map" narrows the map instead. All of it is in the URL. "Runs on" uses dependencies with the tag `hosts`.
-- **History (`/history`)**: tags and properties of many components over time, on one time axis. Choose the components, the tags and properties, and the period; components that never had a chosen tag in that period can be hidden, and so can everything that stayed the same. The search on the map and a component's neighbourhood link to it. Changes are kept up to the last 3000 per component; measurements such as latency only among its last 500 entries.
+- **History (`/history`)**: tags and properties of many components over time, on one time axis. Choose the components, the tags and properties, and the period; components that never had a chosen tag in that period can be hidden, and so can everything that stayed the same. The search on the map and a component's neighbourhood link to it. How long it is kept is set in Settings; see [History storage](#history-storage).
 - **Planned & active calendar (`/calendar`)**: chronological list of active outages, planned downtimes, and releases showing which of your watched components are affected.
 - **Alerts (`/alerts`)**: open incidents, recipients, and delivery history for ntfy, email, and Telegram. See [Alerts](#alerts).
 - **Component registry (`/components`)**: view and register system components and typed dependencies.
@@ -92,6 +92,22 @@ Set `checkin.<job>.tag` to choose the tag of a failing job, or send `tag` with a
 When one run reports for several components, such as a backup of many databases, give the run a job of its own and set `checkin.<job>.upstream` to it (`<slug>#<job>`) on every other component. If the run dies, only the run alerts: it explains the jobs that are overdue because of it. A job that reports `fail` always alerts itself. Report the run first.
 
 `BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
+
+## History storage
+
+Admins set in **Settings → History** how long each level is kept. The defaults:
+
+| Level | Kept for |
+| --- | --- |
+| Every check: its status and latency | 2 days |
+| Averages of 5 minutes, with the lowest and highest value | 14 days |
+| Averages of 1 hour | 90 days |
+| Averages of 1 day (UTC) | 365 days |
+| Changes of tags and properties, with their exact time | 365 days |
+
+Changes are recorded as they happen, so after the first level only the changes of a status remain. A component that never stops changing keeps its newest 20,000 changes. With 40 measured components checked every 30 seconds, a full year takes about 35 MB.
+
+The tables are laid out to write little: checks are collected in memory and written once a minute in one transaction, the time leads the key, so new rows go to the end and expired ones leave as one block, and no row is changed later. SQLite uses the freed pages again, so the file stops growing, but it does not shrink. A crash loses at most the last minute of checks, never a change.
 
 ## Alerts
 

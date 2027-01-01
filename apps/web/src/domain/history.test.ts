@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   diffCustomFields,
   diffTagSlugs,
-  isSample,
-  shouldRecordProbeHistory,
+  limitChanges,
+  MAX_LISTED_CHANGES,
+  withoutMeasurements,
 } from './history'
 
-describe('node history diffing & probe throttling', () => {
+describe('node history diffing', () => {
   it('computes tag and custom field diffs accurately', () => {
     expect(diffTagSlugs(['a', 'b'], ['b', 'c'])).toEqual({
       added: ['c'],
@@ -25,72 +26,31 @@ describe('node history diffing & probe throttling', () => {
     ])
   })
 
-  it('suppresses routine probe heartbeat jitter while keeping meaningful changes', () => {
-    const now = '2026-12-16T17:05:00.000Z'
-    const thirtySecAgo = '2026-12-16T17:04:30.000Z'
-    const fiveMinAgo = '2026-12-16T17:00:00.000Z'
-
-    // Minor latency jitter + checked_at 30s later -> skip
-    expect(
-      shouldRecordProbeHistory({
-        tagChanged: false,
-        fieldChanges: [
-          { key: 'probe.result.checked_at', before: thirtySecAgo, after: now },
-          { key: 'probe.result.latency_ms', before: 30, after: 33 },
-        ],
-        lastRecordedAtIso: thirtySecAgo,
-        nowIso: now,
-      }),
-    ).toBe(false)
-
-    // Significant latency spike (+40ms, >15%) -> record
-    expect(
-      shouldRecordProbeHistory({
-        tagChanged: false,
-        fieldChanges: [
-          { key: 'probe.result.checked_at', before: thirtySecAgo, after: now },
-          { key: 'probe.result.latency_ms', before: 30, after: 70 },
-        ],
-        lastRecordedAtIso: thirtySecAgo,
-        nowIso: now,
-      }),
-    ).toBe(true)
-
-    // Tag transition -> always record
-    expect(
-      shouldRecordProbeHistory({
-        tagChanged: true,
-        fieldChanges: [],
-        lastRecordedAtIso: thirtySecAgo,
-        nowIso: now,
-      }),
-    ).toBe(true)
-
-    // Periodic heartbeat after >= 2m -> record
-    expect(
-      shouldRecordProbeHistory({
-        tagChanged: false,
-        fieldChanges: [
-          { key: 'probe.result.checked_at', before: fiveMinAgo, after: now },
-        ],
-        lastRecordedAtIso: fiveMinAgo,
-        nowIso: now,
-      }),
-    ).toBe(true)
+  it('tells measurements from changes', () => {
+    const change = (key: string) => ({ key, before: 1, after: 2 })
+    const kept = withoutMeasurements(
+      [
+        'probe.result.latency_ms',
+        'probe.result.checked_at',
+        'checkin.last_at',
+        'checkin.backup.last_at',
+        'probe.result.http_status',
+        'checkin.backup.duration_seconds',
+      ].map(change),
+    )
+    expect(kept.map((ch) => ch.key)).toEqual([
+      'probe.result.http_status',
+      'checkin.backup.duration_seconds',
+    ])
   })
 
-  it('tells measurements from changes worth keeping', () => {
-    const entry = (key: string) => ({
-      kind: 'probe' as const,
-      tagsAdded: [],
-      tagsRemoved: [],
-      fieldChanges: [
-        { key: 'probe.result.checked_at', before: 'a', after: 'b' },
-        { key, before: 1, after: 2 },
-      ],
-    })
-    expect(isSample(entry('probe.result.latency_ms'))).toBe(true)
-    expect(isSample(entry('probe.result.http_status'))).toBe(false)
-    expect(isSample({ ...entry('probe.result.latency_ms'), tagsAdded: ['x'] })).toBe(false)
+  it('lists the newest changes and says since when they are complete', () => {
+    const entries = Array.from({ length: MAX_LISTED_CHANGES + 5 }, (_, i) => ({
+      createdAt: new Date(i * 1000).toISOString(),
+    }))
+    expect(limitChanges(entries.slice(5)).completeFromMs).toBeNull()
+    const limited = limitChanges(entries)
+    expect(limited.entries).toHaveLength(MAX_LISTED_CHANGES)
+    expect(limited.completeFromMs).toBe(5000)
   })
 })

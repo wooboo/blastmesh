@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq, gte, inArray, min } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm'
 import { Context, Effect, Layer } from 'effect'
 import { getDb, type AppDatabase } from '@/db/client'
 import * as schema from '@/db/schema'
@@ -8,11 +8,11 @@ import { ConflictError, DbError, NotFoundError } from '@/domain/errors'
 import {
   diffCustomFields,
   diffTagSlugs,
-  isSample,
-  KEPT_ENTRIES,
-  KEPT_SAMPLES,
+  MAX_CHANGES_PER_COMPONENT,
+  withoutMeasurements,
 } from '@/domain/history'
 import type {
+  CheckItem,
   ComponentHistoryEntry,
   ComponentHistoryKind,
   ComponentItem,
@@ -52,6 +52,7 @@ import {
   type TagComputedRule,
 } from '@/domain/schema'
 import { Schema } from 'effect'
+import { listChecks, readSeries, recordCheck } from './measurements'
 
 export interface BlastMeshRepoShape {
   readonly listGraphs: () => Effect.Effect<ReadonlyArray<GraphItem>, DbError>
@@ -191,6 +192,7 @@ export interface BlastMeshRepoShape {
     actorName: string,
     graphId?: string,
   ) => Effect.Effect<ImportGraphSummary, DbError>
+  /** Records what changed. Measurements do not count; `recordCheck` keeps those. */
   readonly recordComponentHistory: (params: {
     readonly componentId: string
     readonly kind: ComponentHistoryKind
@@ -198,12 +200,12 @@ export interface BlastMeshRepoShape {
     readonly tagsAdded: ReadonlyArray<string>
     readonly tagsRemoved: ReadonlyArray<string>
     readonly fieldChanges: ReadonlyArray<FieldChange>
-  }) => Effect.Effect<ComponentHistoryEntry, DbError>
+  }) => Effect.Effect<void, DbError>
   readonly listComponentHistory: (
     componentId: string,
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, DbError>
-  /** Entries of several components, oldest first, and since when each has any. */
+  /** Entries of several components, oldest first, and since when each was recorded. */
   readonly listHistoryOfComponents: (
     componentIds: ReadonlyArray<string>,
     sinceIso: string | null,
@@ -214,6 +216,16 @@ export interface BlastMeshRepoShape {
     },
     DbError
   >
+  /** Keeps a check with its status, whether or not anything changed. */
+  readonly recordCheck: (
+    check: Parameters<typeof recordCheck>[1],
+  ) => Effect.Effect<void, DbError>
+  readonly readSeries: (
+    params: Parameters<typeof readSeries>[1],
+  ) => Effect.Effect<ReturnType<typeof readSeries>, DbError>
+  readonly listChecks: (
+    params: Parameters<typeof listChecks>[1],
+  ) => Effect.Effect<ReadonlyArray<CheckItem>, DbError>
 }
 
 export class BlastMeshRepo extends Context.Service<
@@ -428,7 +440,7 @@ function mapHistoryRow(
     actor: row.actor,
     tagsAdded: parseStringArrayJson(row.tagsAddedJson),
     tagsRemoved: parseStringArrayJson(row.tagsRemovedJson),
-    fieldChanges: parseFieldChangesJson(row.fieldChangesJson),
+    fieldChanges: withoutMeasurements(parseFieldChangesJson(row.fieldChangesJson)),
     createdAt: row.createdAt,
   }
 }
@@ -900,6 +912,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
             customFieldsJson: JSON.stringify(input.customFields),
             posX: null,
             posY: null,
+            historyFrom: now,
             createdAt: now,
             updatedAt: now,
           }
@@ -1450,7 +1463,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
             const oldPosBySlug = new Map(
               existingComponents.map((c) => [
                 c.slug,
-                { posX: c.posX, posY: c.posY },
+                { posX: c.posX, posY: c.posY, historyFrom: c.historyFrom },
               ]),
             )
             const oldStateBySlug = new Map(
@@ -1663,6 +1676,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                   customFieldsJson: JSON.stringify(comp.customFields),
                   posX: prevPos?.posX ?? null,
                   posY: prevPos?.posY ?? null,
+                  historyFrom: prevPos?.historyFrom ?? now,
                   createdAt: now,
                   updatedAt: now,
                 })
@@ -1807,7 +1821,9 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
               if (!componentId) continue
               const prev = oldStateBySlug.get(comp.slug)
               if (!prev) {
-                const fieldChanges = diffCustomFields({}, comp.customFields)
+                const fieldChanges = withoutMeasurements(
+                  diffCustomFields({}, comp.customFields),
+                )
                 if (comp.tags.length > 0 || fieldChanges.length > 0) {
                   tx.insert(schema.componentHistory)
                     .values({
@@ -1826,9 +1842,8 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
                 }
               } else {
                 const tagDiff = diffTagSlugs(prev.tags, comp.tags)
-                const fieldChanges = diffCustomFields(
-                  prev.customFields,
-                  comp.customFields,
+                const fieldChanges = withoutMeasurements(
+                  diffCustomFields(prev.customFields, comp.customFields),
                 )
                 if (
                   tagDiff.added.length > 0 ||
@@ -1915,42 +1930,22 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
     recordComponentHistory: (params) =>
       Effect.try({
         try: () => {
-          const now = new Date().toISOString()
-          const row = {
-            id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-            componentId: params.componentId,
-            kind: params.kind,
-            actor: params.actor,
-            tagsAddedJson: JSON.stringify(params.tagsAdded),
-            tagsRemovedJson: JSON.stringify(params.tagsRemoved),
-            fieldChangesJson: JSON.stringify(params.fieldChanges),
-            createdAt: now,
-          }
-          db.transaction((tx) => {
-            tx.insert(schema.componentHistory).values(row).run()
-            const overflow = tx
-              .select()
-              .from(schema.componentHistory)
-              .where(eq(schema.componentHistory.componentId, params.componentId))
-              .orderBy(desc(schema.componentHistory.createdAt))
-              .limit(KEPT_ENTRIES)
-              .offset(KEPT_SAMPLES)
-              .all()
-              .filter(
-                (r, i) => KEPT_SAMPLES + i >= KEPT_ENTRIES || isSample(mapHistoryRow(r)),
-              )
-            if (overflow.length > 0) {
-              tx.delete(schema.componentHistory)
-                .where(
-                  inArray(
-                    schema.componentHistory.id,
-                    overflow.map((r) => r.id),
-                  ),
-                )
-                .run()
-            }
-          })
-          return mapHistoryRow(row)
+          const fieldChanges = withoutMeasurements(params.fieldChanges)
+          const isEmpty =
+            params.tagsAdded.length + params.tagsRemoved.length + fieldChanges.length === 0
+          if (isEmpty && params.kind !== 'created') return
+          db.insert(schema.componentHistory)
+            .values({
+              id: `hist-${crypto.randomUUID().slice(0, 10)}`,
+              componentId: params.componentId,
+              kind: params.kind,
+              actor: params.actor,
+              tagsAddedJson: JSON.stringify(params.tagsAdded),
+              tagsRemovedJson: JSON.stringify(params.tagsRemoved),
+              fieldChangesJson: JSON.stringify(fieldChanges),
+              createdAt: new Date().toISOString(),
+            })
+            .run()
         },
         catch: (cause) =>
           new DbError({ message: 'Failed to record component history', cause }),
@@ -1959,7 +1954,7 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
     listComponentHistory: (componentId, limit = 100) =>
       Effect.try({
         try: () => {
-          const clamped = Math.max(1, Math.min(KEPT_ENTRIES, Math.round(limit)))
+          const clamped = Math.max(1, Math.min(MAX_CHANGES_PER_COMPONENT, Math.round(limit)))
           return db
             .select()
             .from(schema.componentHistory)
@@ -1976,18 +1971,19 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
     listHistoryOfComponents: (componentIds, sinceIso) =>
       Effect.try({
         try: () => {
-          const ofComponents = inArray(schema.componentHistory.componentId, [...componentIds])
+          const ids = [...componentIds]
+          const ofComponents = inArray(schema.componentHistory.componentId, ids)
           const recordedFrom = new Map(
             db
               .select({
-                id: schema.componentHistory.componentId,
-                from: min(schema.componentHistory.createdAt),
+                id: schema.components.id,
+                historyFrom: schema.components.historyFrom,
+                createdAt: schema.components.createdAt,
               })
-              .from(schema.componentHistory)
-              .where(ofComponents)
-              .groupBy(schema.componentHistory.componentId)
+              .from(schema.components)
+              .where(inArray(schema.components.id, ids))
               .all()
-              .flatMap((r) => (r.from === null ? [] : [[r.id, r.from] as const])),
+              .map((r) => [r.id, r.historyFrom ?? r.createdAt] as const),
           )
           const entries = db
             .select()
@@ -2004,6 +2000,24 @@ export function makeSqliteRepo(db: AppDatabase): BlastMeshRepoShape {
         },
         catch: (cause) =>
           new DbError({ message: 'Failed to list the history of components', cause }),
+      }),
+
+    recordCheck: (check) =>
+      Effect.try({
+        try: () => recordCheck(db, check),
+        catch: (cause) => new DbError({ message: 'Failed to record a check', cause }),
+      }),
+
+    readSeries: (params) =>
+      Effect.try({
+        try: () => readSeries(db, params),
+        catch: (cause) => new DbError({ message: 'Failed to read measurements', cause }),
+      }),
+
+    listChecks: (params) =>
+      Effect.try({
+        try: () => listChecks(db, params),
+        catch: (cause) => new DbError({ message: 'Failed to list checks', cause }),
       }),
 
     listTagSchedules: (graphId = schema.DEFAULT_GRAPH_ID) =>

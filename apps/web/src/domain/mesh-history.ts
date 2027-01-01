@@ -1,10 +1,9 @@
 import { parseFieldKey } from './field-groups'
-import { isCheckedAtKey, isMeasurementKey } from './history'
+import { isCheckedAtKey, isMeasurementKey, limitChanges } from './history'
 import {
   buildNodeHistoryVisuals,
   NO_RECORD,
   UNSET,
-  type NumericPoint,
   type StateSegment,
   type TagHistoryTrack,
 } from './history-timeline'
@@ -13,19 +12,18 @@ import type {
   ComponentItem,
   CustomFieldDef,
   CustomFieldsMap,
+  HistoryChange,
+  SeriesPoint,
   TagItem,
 } from './schema'
-
-/** Time and value; null where nothing was measured. */
-export type SeriesPoint = readonly [number, number | null]
 
 export interface ComponentPast {
   readonly slug: string
   /** What the component has now. */
   readonly tags: ReadonlyArray<string>
   readonly fields: CustomFieldsMap
-  /** Oldest first, without measurements. */
-  readonly entries: ReadonlyArray<ComponentHistoryEntry>
+  /** Oldest first, only with the chosen tags and properties. */
+  readonly entries: ReadonlyArray<HistoryChange>
   /** Nothing is known about the time before. */
   readonly recordedFromMs: number | null
   readonly series: Readonly<Record<string, ReadonlyArray<SeriesPoint>>>
@@ -35,6 +33,12 @@ export interface MeshHistory {
   readonly nowMs: number
   readonly startMs: number
   readonly endMs: number
+  /** What the changes are about. */
+  readonly tagSlugs: ReadonlyArray<string>
+  readonly fieldKeys: ReadonlyArray<string>
+  /** Everything that changed in the period, chosen or not. */
+  readonly changedTags: ReadonlyArray<string>
+  readonly changedFields: ReadonlyArray<string>
   readonly components: ReadonlyArray<ComponentPast>
 }
 
@@ -49,71 +53,52 @@ function groupBy<T>(items: ReadonlyArray<T>, keyOf: (item: T) => string): Map<st
   return groups
 }
 
-const SERIES_POINTS = 120
-/** Probes report every few minutes at most; after such a break the value is not carried on. */
-const MAX_SAMPLE_GAP_MS = 60 * 60_000
-
-function buildSeries(
-  key: string,
-  current: unknown,
-  entries: ReadonlyArray<ComponentHistoryEntry>,
-  startMs: number,
-  endMs: number,
-): ReadonlyArray<SeriesPoint> {
-  const samples = entries.filter((e) => e.fieldChanges.some((ch) => isMeasurementKey(ch.key)))
-  const changeIn = (e: ComponentHistoryEntry) => e.fieldChanges.find((ch) => ch.key === key)
-  const first = samples.find(changeIn)
-  const asNumber = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-  let value = asNumber(first ? changeIn(first)!.before : current)
-
-  const slotMs = Math.max(1, (endMs - startMs) / SERIES_POINTS)
-  const points: Array<[number, number | null]> = []
-  let slot = -1
-  for (const sample of samples) {
-    const change = changeIn(sample)
-    if (change) value = asNumber(change.after)
-    const ts = Date.parse(sample.createdAt)
-    if (ts > endMs) break
-    const last = points.at(-1)
-    if (last && ts - last[0] > MAX_SAMPLE_GAP_MS) points.push([last[0] + 1, null])
-    const nextSlot = Math.floor((ts - startMs) / slotMs)
-    // The highest value of a slot stands for it, so that short peaks stay visible.
-    if (last && nextSlot === slot) {
-      if (value !== null && (last[1] === null || value > last[1])) last[1] = value
-    } else {
-      points.push([ts, value])
-    }
-    slot = nextSlot
-  }
-  return points.some(([, v]) => v !== null) ? points : []
-}
-
-/** Server side: the entries are many, but nearly all of them are measurements. */
 export function buildMeshHistory(params: {
   readonly components: ReadonlyArray<ComponentItem>
   readonly tags: ReadonlyArray<TagItem>
   /** Oldest first, from the start up to now. */
   readonly entries: ReadonlyArray<ComponentHistoryEntry>
   readonly recordedFrom: ReadonlyMap<string, string>
-  readonly startMs: number | null
-  readonly endMs: number | null
-  readonly measurements: ReadonlyArray<string>
+  /** Measurements by component id and key. */
+  readonly series: ReadonlyMap<string, ComponentPast['series']>
+  readonly tagSlugs: ReadonlyArray<string>
+  readonly fieldKeys: ReadonlyArray<string>
+  readonly startMs: number
+  readonly endMs: number
   readonly nowMs: number
 }): MeshHistory {
-  const { nowMs } = params
-  const oldest = [...params.recordedFrom.values()].map((iso) => Date.parse(iso))
-  const startMs = params.startMs ?? oldest.reduce((a, b) => Math.min(a, b), nowMs - 60_000)
-  const endMs = Math.max(startMs + 1_000, params.endMs ?? nowMs)
+  const tagSlugs = new Set(params.tagSlugs)
+  const fieldKeys = new Set(params.fieldKeys)
+  const changedTags = new Set<string>()
+  const changedFields = new Set<string>()
+  const chosen = params.entries.flatMap((e) => {
+    for (const slug of [...e.tagsAdded, ...e.tagsRemoved]) changedTags.add(slug)
+    for (const ch of e.fieldChanges) changedFields.add(ch.key)
+    const change = {
+      componentId: e.componentId,
+      kind: e.kind,
+      tagsAdded: e.tagsAdded.filter((t) => tagSlugs.has(t)),
+      tagsRemoved: e.tagsRemoved.filter((t) => tagSlugs.has(t)),
+      fieldChanges: e.fieldChanges.filter((ch) => fieldKeys.has(ch.key)),
+      createdAt: e.createdAt,
+    }
+    const isEmpty =
+      change.tagsAdded.length + change.tagsRemoved.length + change.fieldChanges.length === 0
+    return isEmpty && e.kind !== 'created' ? [] : [change]
+  })
+  const { entries, completeFromMs } = limitChanges(chosen)
   const slugByTagId = new Map(params.tags.map((t) => [t.id, t.slug]))
-  const entriesOf = groupBy(params.entries, (e) => e.componentId)
-  const measurements = params.measurements.filter(isMeasurementKey)
+  const entriesOf = groupBy(entries, (e) => e.componentId)
 
   return {
-    nowMs,
-    startMs,
-    endMs,
+    nowMs: params.nowMs,
+    startMs: params.startMs,
+    endMs: params.endMs,
+    tagSlugs: params.tagSlugs,
+    fieldKeys: params.fieldKeys,
+    changedTags: [...changedTags],
+    changedFields: [...changedFields],
     components: params.components.map((c) => {
-      const entries = entriesOf.get(c.id) ?? []
       const from = params.recordedFrom.get(c.id)
       return {
         slug: c.slug,
@@ -121,21 +106,10 @@ export function buildMeshHistory(params: {
         fields: Object.fromEntries(
           Object.entries(c.customFields).filter(([key]) => !isCheckedAtKey(key)),
         ),
-        entries: entries.flatMap((e) => {
-          const fieldChanges = e.fieldChanges.filter((ch) => !isMeasurementKey(ch.key))
-          const isEmpty =
-            fieldChanges.length + e.tagsAdded.length + e.tagsRemoved.length === 0
-          return isEmpty && e.kind !== 'created' ? [] : [{ ...e, fieldChanges }]
-        }),
-        recordedFromMs: from === undefined ? null : Date.parse(from),
-        series: Object.fromEntries(
-          measurements
-            .filter((key) => key in c.customFields)
-            .map((key) => [
-              key,
-              buildSeries(key, c.customFields[key], entries, startMs, endMs),
-            ]),
-        ),
+        entries: (entriesOf.get(c.id) ?? []).map(({ componentId: _, ...change }) => change),
+        recordedFromMs:
+          from === undefined ? completeFromMs : Math.max(Date.parse(from), completeFromMs ?? 0),
+        series: params.series.get(c.id) ?? {},
       }
     }),
   }
@@ -177,7 +151,7 @@ export interface HistoryView {
 export const HISTORY_BEATS = 60
 
 function numberTrack(points: ReadonlyArray<SeriesPoint>): HistoryRow['track'] {
-  const values = points.flatMap(([, v]) => (v === null ? [] : [v]))
+  const values = points.flatMap(([, v, low, high]) => (v === null ? [] : [v, low ?? v, high ?? v]))
   return {
     kind: 'number',
     points,
@@ -194,14 +168,12 @@ export function buildHistoryView(params: {
   readonly components: ReadonlyArray<Pick<ComponentItem, 'slug' | 'name'>>
   readonly tags: ReadonlyArray<TagItem>
   readonly fieldDefs: ReadonlyArray<CustomFieldDef>
-  readonly tagSlugs: ReadonlyArray<string>
-  readonly fieldKeys: ReadonlyArray<string>
   readonly groupBy: 'subject' | 'component'
   readonly hideAbsent: boolean
   readonly onlyChanged: boolean
 }): HistoryView {
-  const { history, fieldKeys } = params
-  const { startMs, endMs, nowMs } = history
+  const { history } = params
+  const { startMs, endMs, nowMs, tagSlugs, fieldKeys } = history
   const pastBySlug = new Map(history.components.map((c) => [c.slug, c]))
   const tagBySlug = new Map(
     params.tags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]),
@@ -209,7 +181,7 @@ export function buildHistoryView(params: {
   const fieldLabel = new Map(params.fieldDefs.map((f) => [f.key, f.label]))
 
   // Tags with one prefix, such as probe.status.up and .down, share a row.
-  const tagGroups = groupBy(params.tagSlugs, (slug) => parseFieldKey(slug).group ?? slug)
+  const tagGroups = groupBy(tagSlugs, (slug) => parseFieldKey(slug).group ?? slug)
   const subjects = [
     ...[...tagGroups].map(([key, slugs]) => ({
       key: `tag:${key}`,
@@ -224,9 +196,9 @@ export function buildHistoryView(params: {
       field: key,
     })),
   ]
-  const chosenTags = new Set(params.tagSlugs)
+  const chosenTags = new Set(tagSlugs)
   const chosenFields = new Set(fieldKeys)
-  const isInPeriod = (e: ComponentHistoryEntry) => {
+  const isInPeriod = (e: HistoryChange) => {
     const ts = Date.parse(e.createdAt)
     return ts > startMs && ts <= endMs
   }
@@ -234,12 +206,7 @@ export function buildHistoryView(params: {
   function rowsOf(component: Pick<ComponentItem, 'slug' | 'name'>): ReadonlyArray<HistoryRow> {
     const past = pastBySlug.get(component.slug)
     if (!past) return []
-    const entries = past.entries.map((e) => ({
-      ...e,
-      tagsAdded: e.tagsAdded.filter((t) => chosenTags.has(t)),
-      tagsRemoved: e.tagsRemoved.filter((t) => chosenTags.has(t)),
-      fieldChanges: e.fieldChanges.filter((ch) => chosenFields.has(ch.key)),
-    }))
+    const { entries } = past
     const visuals = buildNodeHistoryVisuals({
       entries,
       currentTagSlugs: past.tags.filter((t) => chosenTags.has(t)),
@@ -283,7 +250,7 @@ export function buildHistoryView(params: {
       if (isMeasurementKey(field) || numeric) {
         const track = numberTrack(
           numeric
-            ? numeric.points.map((p: NumericPoint) => [p.ts, p.value] as const)
+            ? numeric.points.map((p): SeriesPoint => [p.ts, p.value, null, null])
             : (past.series[field] ?? []),
         )
         const isKnown = track.kind === 'number' && track.points.length > 0
@@ -375,15 +342,11 @@ export function listHistorySubjects(
   readonly tags: ReadonlyArray<HistorySubjectOption>
   readonly fields: ReadonlyArray<HistorySubjectOption>
 } {
-  const slugs = new Set<string>()
-  const keys = new Set<string>()
+  const slugs = new Set(history.changedTags)
+  const keys = new Set(history.changedFields)
   for (const c of history.components) {
     for (const slug of c.tags) slugs.add(slug)
     for (const key of Object.keys(c.fields)) keys.add(key)
-    for (const e of c.entries) {
-      for (const slug of [...e.tagsAdded, ...e.tagsRemoved]) slugs.add(slug)
-      for (const ch of e.fieldChanges) keys.add(ch.key)
-    }
   }
   const tagBySlug = new Map(tags.filter((t) => t.scope === 'node').map((t) => [t.slug, t]))
   const label = new Map(fieldDefs.map((f) => [f.key, f.label]))

@@ -50,6 +50,13 @@
       "when": 1798756409799,
       "tag": "0006_tag_alert_level",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798811700530,
+      "tag": "0007_measured_history",
+      "breakpoints": true
     }
   ]
 }

@@ -9,7 +9,6 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { isMeasurementKey } from '@/domain/history'
 import { resolveHistoryRange } from '@/domain/history-timeline'
 import { buildHistoryView, listHistorySubjects, type MeshHistory } from '@/domain/mesh-history'
 import { buildMeshIndex, filterMesh, listFacetOptions } from '@/domain/mesh-navigation'
@@ -52,11 +51,11 @@ const formatChosen = (values: ReadonlyArray<string>) =>
   values.length === 0 ? 'none' : formatMultiFilter(values)
 
 /** The history of the whole graph for the period in the URL. */
-function useMeshHistory(search: HistorySearch, measurements: string) {
+function useMeshHistory(search: HistorySearch) {
   const { paused } = useRealtime()
   const [history, setHistory] = useState<MeshHistory | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const { graph, range, from, to } = search
+  const { graph, range, from, to, tag, field } = search
 
   useEffect(() => {
     let isCurrent = true
@@ -69,7 +68,7 @@ function useMeshHistory(search: HistorySearch, measurements: string) {
       )
       try {
         const next = await getMeshHistoryFn({
-          data: { graph, ...period, measurements: measurements.split(',').filter(Boolean) },
+          data: { graph, ...period, tags: parseChosen(tag), fields: parseChosen(field) },
         })
         if (!isCurrent) return
         setHistory(next)
@@ -86,7 +85,7 @@ function useMeshHistory(search: HistorySearch, measurements: string) {
       isCurrent = false
       clearInterval(timer)
     }
-  }, [graph, range, from, to, measurements, paused])
+  }, [graph, range, from, to, tag, field, paused])
 
   return { history, error }
 }
@@ -102,10 +101,7 @@ function HistoryPage() {
 
   const tagSlugs = useMemo(() => parseChosen(search.tag), [search.tag])
   const fieldKeys = useMemo(() => parseChosen(search.field), [search.field])
-  const { history, error } = useMeshHistory(
-    search,
-    fieldKeys.filter(isMeasurementKey).sort().join(','),
-  )
+  const { history, error } = useMeshHistory(search)
 
   const index = useMemo(() => buildMeshIndex(snapshot), [snapshot])
   const { node, nodeTag, host, team } = search
@@ -141,8 +137,6 @@ function HistoryPage() {
         components,
         tags: snapshot.tags,
         fieldDefs: snapshot.customFields,
-        tagSlugs,
-        fieldKeys,
         groupBy: search.groupBy,
         hideAbsent: search.absent === 'hide',
         onlyChanged: search.changed,
@@ -152,8 +146,6 @@ function HistoryPage() {
       components,
       snapshot.tags,
       snapshot.customFields,
-      tagSlugs,
-      fieldKeys,
       search.groupBy,
       search.absent,
       search.changed,

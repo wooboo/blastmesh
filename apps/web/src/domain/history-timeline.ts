@@ -1,9 +1,11 @@
 import { parseFieldKey } from './field-groups'
+import { isCheckedAtKey } from './history'
 import type {
-  ComponentHistoryEntry,
   CustomFieldDef,
   CustomFieldsMap,
   CustomFieldValue,
+  HistoryChange,
+  SeriesPoint,
   TagItem,
 } from './schema'
 
@@ -51,6 +53,11 @@ export interface TagHistoryTrack {
 export interface NumericPoint {
   readonly ts: number
   readonly value: number
+  /** Lowest and highest value behind an average. */
+  readonly min?: number
+  readonly max?: number
+  /** Nothing was measured right before it. */
+  readonly isAfterBreak?: boolean
 }
 
 export interface NumericPropertyTrack {
@@ -80,6 +87,38 @@ export interface TextPropertyTrack {
   readonly label: string
   readonly segments: ReadonlyArray<StateSegment>
   readonly latest: string
+}
+
+/** Measurements as a chart; null when there are none. */
+export function buildSeriesTrack(
+  key: string,
+  label: string,
+  series: ReadonlyArray<SeriesPoint>,
+): NumericPropertyTrack | null {
+  const points = series.flatMap(([ts, value, min, max], i): ReadonlyArray<NumericPoint> =>
+    value === null
+      ? []
+      : [
+          {
+            ts,
+            value,
+            min: min ?? value,
+            max: max ?? value,
+            isAfterBreak: series[i - 1]?.[1] === null,
+          },
+        ],
+  )
+  if (points.length === 0) return null
+  const avg = points.reduce((sum, p) => sum + p.value, 0) / points.length
+  return {
+    key,
+    label,
+    points,
+    min: points.reduce((a, p) => Math.min(a, p.min ?? p.value), Infinity),
+    max: points.reduce((a, p) => Math.max(a, p.max ?? p.value), -Infinity),
+    avg: Math.round(avg * 10) / 10,
+    latest: points.at(-1)!.value,
+  }
 }
 
 export type HistoryRangePreset =
@@ -219,10 +258,6 @@ function fallbackTagColor(slug: string, leaf: string): string {
   return FALLBACK_TAG_PALETTE[hash % FALLBACK_TAG_PALETTE.length]!
 }
 
-function isCheckedAtKey(key: string): boolean {
-  return key === 'probe_checked_at' || key.endsWith('.checked_at')
-}
-
 function formatStateValue(v: CustomFieldValue | null): string {
   if (v === null) return UNSET
   if (typeof v === 'boolean') return v ? 'Yes' : 'No'
@@ -243,7 +278,7 @@ interface StatePoint {
  * 3. Home Assistant-style contiguous horizontal state bars for text/boolean properties
  */
 export function buildNodeHistoryVisuals(params: {
-  readonly entries: ReadonlyArray<ComponentHistoryEntry>
+  readonly entries: ReadonlyArray<HistoryChange>
   readonly currentTagSlugs: ReadonlyArray<string>
   readonly currentCustomFields: CustomFieldsMap
   readonly fieldDefs: ReadonlyArray<CustomFieldDef>

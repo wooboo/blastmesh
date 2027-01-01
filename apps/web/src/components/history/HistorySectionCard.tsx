@@ -84,13 +84,15 @@ function NumberBar({
   const x = (ts: number) => (((ts - period.startMs) / span) * 1000).toFixed(1)
   const y = (v: number) => (range === 0 ? 14 : 26 - ((v - track.min) / range) * 24).toFixed(1)
   let path = ''
+  let spread = ''
   let drawing = false
-  for (const [ts, value] of track.points) {
+  for (const [ts, value, min, max] of track.points) {
     if (value === null) {
       drawing = false
       continue
     }
     path += drawing ? `L${x(ts)} ${y(value)}` : `M${x(ts)} ${y(value)}`
+    if (min !== null && max !== null && min < max) spread += `M${x(ts)} ${y(min)}V${y(max)}`
     drawing = true
   }
   return (
@@ -100,6 +102,13 @@ function NumberBar({
       className="block h-7 w-full rounded-sm bg-muted/40 text-blue-600 dark:text-blue-400"
       aria-hidden
     >
+      <path
+        d={spread}
+        stroke="currentColor"
+        strokeOpacity="0.3"
+        strokeWidth="3"
+        vectorEffect="non-scaling-stroke"
+      />
       <path
         d={path}
         fill="none"
@@ -172,7 +181,10 @@ function describeAt(row: HistoryRow, ts: number, period: Period): string {
     return segment ? `${segment.value} · ${stamp(segment.startMs)} – ${stamp(segment.endMs)}` : ''
   }
   const point = track.points.filter(([at]) => at <= ts).at(-1)
-  return point && point[1] !== null ? `${point[1]} · ${stamp(point[0])}` : `No record · ${stamp(ts)}`
+  if (!point || point[1] === null) return `No record · ${stamp(ts)}`
+  const [at, value, min, max] = point
+  const spread = min !== null && max !== null && min < max ? ` (${min}–${max})` : ''
+  return `${value}${spread} · ${stamp(at)}`
 }
 
 const Row = memo(function Row({

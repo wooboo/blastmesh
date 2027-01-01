@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   BarChart3,
+  HeartPulse,
   History,
   List,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   NO_RECORD,
   UNSET,
   buildNodeHistoryVisuals,
+  buildSeriesTrack,
   resolveHistoryRange,
   type HistoryRangePreset,
   type NumericPropertyTrack,
@@ -24,12 +26,13 @@ import {
   type TextPropertyTrack,
   type UptimeBeat,
 } from '@/domain/history-timeline'
-import { KEPT_ENTRIES } from '@/domain/history'
+import { isCheckedAtKey, isMeasurementKey } from '@/domain/history'
 import type {
-  ComponentHistoryEntry,
+  CheckItem,
   ComponentHistoryKind,
   ComponentItem,
   CustomFieldDef,
+  NodeHistory,
   TagItem,
 } from '@/domain/schema'
 import {
@@ -40,9 +43,12 @@ import {
   toLocalDateTimeInput,
 } from '@/lib/history-format'
 import { cn } from '@/lib/utils'
-import { getComponentHistoryFn } from '@/server/functions'
+import { getNodeHistoryFn } from '@/server/functions'
 
-type HistoryViewMode = 'visuals' | 'log'
+type HistoryViewMode = 'visuals' | 'log' | 'checks'
+
+/** More rows than this only slow the page down. */
+const LISTED_ENTRIES = 300
 
 const KIND_LABELS: Record<ComponentHistoryKind, string> = {
   created: 'Created',
@@ -278,12 +284,21 @@ function NumericChartCard({
     return { x, y, pt }
   })
 
+  const yOf = (value: number) => padTop + innerH - ((value - valMin) / valSpan) * innerH
   const linePath = coords
-    .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+    .map(
+      (c, idx) =>
+        `${idx === 0 || c.pt.isAfterBreak ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`,
+    )
+    .join(' ')
+  const hasSpread = coords.some((c) => (c.pt.min ?? 0) < (c.pt.max ?? 0))
+  const spreadPath = coords
+    .filter((c) => c.pt.min !== undefined && c.pt.max !== undefined && c.pt.min < c.pt.max)
+    .map((c) => `M ${c.x.toFixed(1)} ${yOf(c.pt.min!).toFixed(1)} V ${yOf(c.pt.max!).toFixed(1)}`)
     .join(' ')
 
   const areaPath =
-    coords.length > 0
+    coords.length > 0 && !hasSpread && !coords.some((c) => c.pt.isAfterBreak)
       ? `${linePath} L ${coords[coords.length - 1]!.x.toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${coords[0]!.x.toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`
       : ''
 
@@ -344,6 +359,9 @@ function NumericChartCard({
         })}
 
         {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
+        {spreadPath && (
+          <path d={spreadPath} stroke="#2563eb" strokeOpacity="0.3" strokeWidth="2" />
+        )}
         {linePath && (
           <path
             d={linePath}
@@ -380,7 +398,10 @@ function NumericChartCard({
       <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
         {activePoint ? (
           <span className="font-mono font-medium text-foreground">
-            {activePoint.pt.value} @ {formatAxisStamp(activePoint.pt.ts, spanMs)}
+            {activePoint.pt.value}
+            {(activePoint.pt.min ?? 0) < (activePoint.pt.max ?? 0) &&
+              ` (${activePoint.pt.min}–${activePoint.pt.max})`}{' '}
+            @ {formatAxisStamp(activePoint.pt.ts, spanMs)}
           </span>
         ) : (
           <>
@@ -505,6 +526,53 @@ function HaStateBarCard({
   )
 }
 
+const NO_ENTRIES: NodeHistory['entries'] = []
+
+function CheckList({
+  checks,
+  tagBySlug,
+}: {
+  readonly checks: ReadonlyArray<CheckItem>
+  readonly tagBySlug: ReadonlyMap<string, TagItem>
+}) {
+  if (checks.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
+        No single checks in this period. Older ones are kept as averages and changes only.
+      </p>
+    )
+  }
+  return (
+    <div className="space-y-1.5">
+      <ul className="divide-y rounded-lg border bg-card text-xs">
+        {checks.map((c) => (
+          <li key={`${c.at}-${c.key}`} className="flex items-center gap-3 px-3 py-1.5">
+            <time
+              dateTime={new Date(c.at).toISOString()}
+              className="shrink-0 text-muted-foreground tabular-nums"
+            >
+              {new Date(c.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'medium' })}
+            </time>
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+              {c.statusTags.map((slug) => (
+                <span key={slug} className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-2 w-2 rounded-full bg-muted-foreground"
+                    style={{ backgroundColor: tagBySlug.get(slug)?.color ?? undefined }}
+                  />
+                  {tagBySlug.get(slug)?.name ?? slug}
+                </span>
+              ))}
+            </span>
+            {c.value !== null && <span className="shrink-0 tabular-nums">{c.value} ms</span>}
+          </li>
+        ))}
+      </ul>
+      <p className="text-[11px] text-muted-foreground">The newest {checks.length} checks.</p>
+    </div>
+  )
+}
+
 interface NodeHistoryPanelProps {
   readonly component: ComponentItem
   readonly tags: ReadonlyArray<TagItem>
@@ -518,9 +586,7 @@ export function NodeHistoryPanel({
   fieldDefs,
   refreshToken,
 }: NodeHistoryPanelProps) {
-  const [entries, setEntries] = useState<ReadonlyArray<ComponentHistoryEntry>>(
-    [],
-  )
+  const [history, setHistory] = useState<NodeHistory | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<HistoryViewMode>('visuals')
@@ -528,7 +594,6 @@ export function NodeHistoryPanel({
   const [rangePreset, setRangePreset] = useState<HistoryRangePreset>('all')
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const [manualReload, setManualReload] = useState(0)
 
   const nodeTags = useMemo(
@@ -552,16 +617,18 @@ export function NodeHistoryPanel({
     [component.tagIds, tagSlugById],
   )
 
+  const isCustom = rangePreset === 'custom'
+  const customFromMs = isCustom ? parseLocalDateTimeInput(customFrom) : null
+  const customToMs = isCustom ? parseLocalDateTimeInput(customTo) : null
+
   useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError(null)
-    getComponentHistoryFn({ data: { componentId: component.id, limit: KEPT_ENTRIES } })
-      .then((rows) => {
-        if (!cancelled) {
-          setEntries(rows)
-          setNowMs(Date.now())
-        }
+    const period = resolveHistoryRange(rangePreset, Date.now(), customFromMs, customToMs)
+    getNodeHistoryFn({ data: { componentId: component.id, ...period } })
+      .then((next) => {
+        if (!cancelled) setHistory(next)
       })
       .catch((err) => {
         if (!cancelled) {
@@ -576,45 +643,29 @@ export function NodeHistoryPanel({
     return () => {
       cancelled = true
     }
-  }, [component.id, refreshToken, manualReload])
+  }, [component.id, refreshToken, manualReload, rangePreset, customFromMs, customToMs])
 
-  const customFromMs = useMemo(
-    () => parseLocalDateTimeInput(customFrom),
-    [customFrom],
-  )
-  const customToMs = useMemo(
-    () => parseLocalDateTimeInput(customTo),
-    [customTo],
-  )
-  const resolvedRange = useMemo(
-    () => resolveHistoryRange(rangePreset, nowMs, customFromMs, customToMs),
-    [rangePreset, nowMs, customFromMs, customToMs],
-  )
-
-  const visuals = useMemo(
-    () =>
-      buildNodeHistoryVisuals({
-        entries,
-        currentTagSlugs,
-        currentCustomFields: component.customFields,
-        fieldDefs,
-        tags: nodeTags,
-        nowMs,
-        recordedFromMs: entries.length > 0 ? Date.parse(entries[entries.length - 1]!.createdAt) : null,
-        windowStartMs: resolvedRange.startMs,
-        windowEndMs: resolvedRange.endMs,
-      }),
-    [
+  const entries = history?.entries ?? NO_ENTRIES
+  const visuals = useMemo(() => {
+    const changes = buildNodeHistoryVisuals({
       entries,
       currentTagSlugs,
-      component.customFields,
+      currentCustomFields: Object.fromEntries(
+        Object.entries(component.customFields).filter(([key]) => !isMeasurementKey(key)),
+      ),
       fieldDefs,
-      nodeTags,
-      nowMs,
-      resolvedRange.startMs,
-      resolvedRange.endMs,
-    ],
-  )
+      tags: nodeTags,
+      nowMs: history?.nowMs,
+      recordedFromMs: history?.recordedFromMs ?? null,
+      windowStartMs: history?.startMs ?? null,
+      windowEndMs: history?.endMs ?? null,
+    })
+    const labels = new Map(fieldDefs.map((f) => [f.key, f.label]))
+    const measured = Object.entries(history?.series ?? {}).flatMap(
+      ([key, points]) => buildSeriesTrack(key, labels.get(key) ?? key, points) ?? [],
+    )
+    return { ...changes, numericTracks: [...measured, ...changes.numericTracks] }
+  }, [entries, history, currentTagSlugs, component.customFields, fieldDefs, nodeTags])
 
   const isLiveEnd =
     rangePreset !== 'custom' &&
@@ -622,17 +673,9 @@ export function NodeHistoryPanel({
     rangePreset !== 'last_month'
 
   function selectPreset(next: Exclude<HistoryRangePreset, 'custom'>) {
-    const freshNow = Date.now()
-    setNowMs(freshNow)
     setRangePreset(next)
-    if (next === 'all') {
-      setCustomFrom('')
-      setCustomTo('')
-    } else {
-      const r = resolveHistoryRange(next, freshNow)
-      setCustomFrom(r.startMs !== null ? toLocalDateTimeInput(r.startMs) : '')
-      setCustomTo(r.endMs !== null ? toLocalDateTimeInput(r.endMs) : '')
-    }
+    setCustomFrom('')
+    setCustomTo('')
   }
 
   function handleCustomFromChange(val: string) {
@@ -652,21 +695,12 @@ export function NodeHistoryPanel({
   }
 
   const windowedEntries = useMemo(() => {
-    if (resolvedRange.startMs === null && resolvedRange.endMs === null) {
-      return entries
-    }
+    if (!history) return []
     return entries.filter((e) => {
       const ts = Date.parse(e.createdAt)
-      if (Number.isNaN(ts)) return false
-      if (resolvedRange.startMs !== null && ts < resolvedRange.startMs) {
-        return false
-      }
-      if (resolvedRange.endMs !== null && ts > resolvedRange.endMs) {
-        return false
-      }
-      return true
+      return ts >= history.startMs && ts <= history.endMs
     })
-  }, [entries, resolvedRange.startMs, resolvedRange.endMs])
+  }, [entries, history])
 
   const historyGroups = useMemo(() => {
     const keySet = new Set<string>()
@@ -674,9 +708,7 @@ export function NodeHistoryPanel({
     for (const t of visuals.textTracks) keySet.add(t.key)
     for (const e of windowedEntries) {
       for (const ch of e.fieldChanges) {
-        if (ch.key === 'probe_checked_at' || ch.key.endsWith('.checked_at')) {
-          continue
-        }
+        if (isCheckedAtKey(ch.key)) continue
         keySet.add(ch.key)
       }
     }
@@ -766,7 +798,7 @@ export function NodeHistoryPanel({
           variant="outline"
           value={viewMode}
           onValueChange={(v) => {
-            if (v === 'visuals' || v === 'log') setViewMode(v)
+            if (v === 'visuals' || v === 'log' || v === 'checks') setViewMode(v)
           }}
           aria-label="History view mode"
         >
@@ -777,6 +809,10 @@ export function NodeHistoryPanel({
           <ToggleGroupItem value="log" className={`gap-1.5 ${segItemClass}`}>
             <List className="h-3.5 w-3.5" />
             Audit Log ({windowedEntries.length})
+          </ToggleGroupItem>
+          <ToggleGroupItem value="checks" className={`gap-1.5 ${segItemClass}`}>
+            <HeartPulse className="h-3.5 w-3.5" />
+            Checks
           </ToggleGroupItem>
         </ToggleGroup>
 
@@ -805,7 +841,12 @@ export function NodeHistoryPanel({
       />
 
       {/* Sub-tabs matching Fields tab: Tags + dot-prefixed property groups + All */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">
+      <div
+        className={cn(
+          'flex flex-wrap items-center gap-1.5 border-b pb-2.5',
+          viewMode === 'checks' && 'hidden',
+        )}
+      >
         <button
           type="button"
           onClick={() => setActiveSubTab('tags')}
@@ -865,12 +906,14 @@ export function NodeHistoryPanel({
         </div>
       )}
 
-      {loading && entries.length === 0 ? (
+      {loading && !history ? (
         <div className="space-y-2.5">
           <Skeleton className="h-20 rounded-lg" />
           <Skeleton className="h-28 rounded-lg" />
           <Skeleton className="h-20 rounded-lg" />
         </div>
+      ) : viewMode === 'checks' ? (
+        <CheckList checks={history?.checks ?? []} tagBySlug={tagBySlug} />
       ) : viewMode === 'visuals' ? (
         <div className="space-y-4">
           {/* 1. Uptime Kuma Tag Heartbeats */}
@@ -962,7 +1005,7 @@ export function NodeHistoryPanel({
               <p className="font-medium text-foreground">
                 No audit entries in selected tab &amp; range
               </p>
-              {rangePreset !== 'all' && entries.length > 0 && (
+              {rangePreset !== 'all' && (
                 <Button
                   type="button"
                   size="sm"
@@ -970,13 +1013,13 @@ export function NodeHistoryPanel({
                   className="h-7 text-xs"
                   onClick={() => selectPreset('all')}
                 >
-                  Show all ({entries.length})
+                  Show all
                 </Button>
               )}
             </div>
           ) : (
             <div className="space-y-2.5">
-              {filteredLog.map((entry) => {
+              {filteredLog.slice(0, LISTED_ENTRIES).map((entry) => {
                 const showTagsInRow =
                   effectiveSubTab === 'all' || effectiveSubTab === 'tags'
                 const visibleFieldChanges =
@@ -1116,6 +1159,12 @@ export function NodeHistoryPanel({
                   </div>
                 )
               })}
+              {filteredLog.length > LISTED_ENTRIES && (
+                <p className="text-center text-xs text-muted-foreground">
+                  The newest {LISTED_ENTRIES} of {filteredLog.length}. Choose a shorter period to
+                  see the older ones.
+                </p>
+              )}
             </div>
           )}
         </div>
