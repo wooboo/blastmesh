@@ -12,6 +12,7 @@ import {
 
 const FLUSH_MS = 60_000
 const PRUNE_MS = 60 * 60_000
+/** A period is averaged only once, and other processes write their checks up to a minute late. */
 const ROLLUP_LAG_MS = 2 * 60_000
 const HISTORY_JOB = 'history'
 const HISTORY_PRUNE_JOB = 'history-prune'
@@ -37,22 +38,21 @@ export async function changeRetention(
 }
 
 /**
- * Flushes this process's checks in a transaction of their own, then claims the `history` round to
- * average finished periods and (once an hour, via `history-prune`) delete expired rows.
+ * Averages finished periods and once an hour deletes old rows, in one process at a time. Each
+ * process writes its own checks before, in a transaction of their own, so that a failure here does
+ * not keep them in memory. A failure also undoes the start of the round, so the next tick retries.
  */
 export async function runMaintenanceTick(store: Store): Promise<void> {
   await flushChecks(store)
   await store.transaction(async (tx) => {
     const historyRound = await startRoundTx(tx, store, HISTORY_JOB, FLUSH_MS)
     if (!historyRound) return
-    // Averages wait two minutes because a period is averaged only once and other processes write
-    // their checks late. Prune uses the same earlier time so nothing is deleted before it is averaged.
-    const cutoffMs = historyRound.nowMs - ROLLUP_LAG_MS
+    const upToMs = historyRound.nowMs - ROLLUP_LAG_MS
     const retention = await getRetentionTx(tx, store.t)
-    await rollUpTx(tx, store.t, retention, cutoffMs)
+    await rollUpTx(tx, store.t, retention, upToMs)
     const pruneRound = await startRoundTx(tx, store, HISTORY_PRUNE_JOB, PRUNE_MS)
     if (pruneRound) {
-      await pruneHistoryTx(tx, store.t, retention, cutoffMs)
+      await pruneHistoryTx(tx, store.t, retention, upToMs)
       await finishRoundTx(tx, store, pruneRound)
     }
     await finishRoundTx(tx, store, historyRound)

@@ -1,12 +1,10 @@
-import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import os from 'node:os'
-import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
-import { afterEach, describe, expect, it } from 'vitest'
-import { createStore, type Store } from '@/db/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Store } from '@/db/client'
+import { createStorePair } from '@/db/test-store'
 import { DEFAULT_RECIPIENT_ID } from '@/domain/alert-routing'
 import type { SessionUser } from '@/domain/schema'
 import { healthzResponse } from '@/routes/healthz'
@@ -19,8 +17,8 @@ import {
   ALERTS_JOB,
   deliverChannel,
   deliverDue,
+  describeEngine,
   evaluateAlertRound,
-  getAlertEngineHealth,
   loadAlertConfig,
   sendTestNotification,
   type AlertConfig,
@@ -63,7 +61,16 @@ afterEach(async () => {
   while (cleanups.length > 0) {
     await cleanups.pop()!()
   }
+  // The engine keeps the channels it read from the environment.
+  delete (globalThis as Record<string, unknown>)['__blastmesh_alert_engine__']
+  delete (globalThis as Record<string, unknown>)['__blastmesh_store_promise__']
 })
+
+/** Makes `getStore()` answer with this store. */
+function useStore(store: Store): void {
+  const slot = { promise: Promise.resolve(store) }
+  ;(globalThis as Record<string, unknown>)['__blastmesh_store_promise__'] = slot
+}
 
 function saveEnv(...keys: Array<string>): void {
   const saved = keys.map((k) => [k, process.env[k]] as const)
@@ -115,16 +122,9 @@ async function startFakeNtfy(
 }
 
 async function openPairedStores(getClock: () => number) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-rounds-'))
-  const dbPath = path.join(dir, 'shared.db')
-  const storeA = await createStore(dbPath, { runSeed: false, now: getClock })
-  const storeB = await createStore(dbPath, { runSeed: false, now: getClock })
-  cleanups.push(() => {
-    storeB.close()
-    storeA.close()
-    fs.rmSync(dir, { recursive: true, force: true })
-  })
-  return { storeA, storeB, dbPath }
+  const pair = await createStorePair(getClock)
+  cleanups.push(pair.cleanup)
+  return pair
 }
 
 function makeRunService(store: Store): RunService {
@@ -208,7 +208,7 @@ async function setNodeUp(runService: RunService, slug: string, graphSlug = 'defa
 }
 
 describe('claimed job rounds and claimed deliveries', () => {
-  it('1. two engines ticking together across several rounds evaluate once, create once, and deliver once', async () => {
+  it('two engines ticking together across several rounds evaluate once, create once, and deliver once', async () => {
     saveEnv('NTFY_URL')
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
@@ -274,7 +274,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(await listNotifications(storeA)).toHaveLength(2)
   })
 
-  it('2. a late round taken over after 60 s saves no states, incidents, or messages and publishes nothing', async () => {
+  it('a late round taken over after 60 s saves no states, incidents, or messages and publishes nothing', async () => {
     saveEnv('NTFY_URL')
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
@@ -326,7 +326,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(events.filter((e) => e.reason === 'alerts:changed')).toEqual([])
   })
 
-  it('3. takes over an unfinished round at 60 s (not before), retries failed evaluation at normal interval, and recovers on clock set back', async () => {
+  it('takes over an unfinished round at 60 s (not before), retries failed evaluation at normal interval, and recovers on clock set back', async () => {
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
     const config = testConfig({ intervalMs: 15_000 })
@@ -399,7 +399,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(rAfterBack!.run).toBe(rFinished!.run + 1)
   })
 
-  it('4. a disappeared sender holds its claim for 2 min, then another sender claims and sends it with attempts counted', async () => {
+  it('a disappeared sender holds its claim for 2 min, then another sender claims and sends it with attempts counted', async () => {
     saveEnv('NTFY_URL')
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
@@ -456,7 +456,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(reclaimed?.attempts).toBe(2)
   })
 
-  it('5. late success after another sender claimed always wins; late failure and other failure change nothing', async () => {
+  it('late success after another sender claimed always wins; late failure and other failure change nothing', async () => {
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
 
@@ -544,7 +544,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     })
   })
 
-  it('6. keeps per-recipient order with two concurrent senders, orders one round, isolates failing recipients, and lets newer messages pass failed ones', async () => {
+  it('keeps per-recipient order with two concurrent senders, orders one round, isolates failing recipients, and lets newer messages pass failed ones', async () => {
     saveEnv('NTFY_URL')
     let clock = T0
     const { storeA, storeB } = await openPairedStores(() => clock)
@@ -686,7 +686,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     ])
   })
 
-  it('7. filters out a graph deleted between listing graphs and snapshotting during evaluation', async () => {
+  it('filters out a graph deleted between listing graphs and snapshotting during evaluation', async () => {
     saveEnv('NTFY_URL')
     let clock = T0
     const { storeA } = await openPairedStores(() => clock)
@@ -753,7 +753,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(await listNotifications(storeA)).toHaveLength(1)
   })
 
-  it('8. test notification reports each channel while another run of one channel is in progress and another channel fails', async () => {
+  it('test notification reports each channel while another run of one channel is in progress and another channel fails', async () => {
     saveEnv('NTFY_URL', 'TELEGRAM_BOT_TOKEN', 'TELEGRAM_API_URL', 'TELEGRAM_CHAT_ID')
     let clock = T0
     const { storeA } = await openPairedStores(() => clock)
@@ -796,8 +796,7 @@ describe('claimed job rounds and claimed deliveries', () => {
     process.env.TELEGRAM_API_URL = `http://127.0.0.1:${tgPort}`
     process.env.TELEGRAM_CHAT_ID = '12345'
 
-    const channels = loadAlertChannels(process.env)
-    const config = testConfig()
+    useStore(storeA)
 
     // Start an ongoing delivery on ntfy that blocks on the first message.
     await createNotification(storeA, 'alert', {
@@ -805,17 +804,11 @@ describe('claimed job rounds and claimed deliveries', () => {
       message: { title: 'Slow earlier alert', body: 'body', severity: 'info' },
       channels: ['ntfy'],
     })
-    const ongoingDelivery = deliverDue(storeA, channels, config)
+    const ongoingDelivery = deliverDue(storeA)
     await ntfyInProgress
 
     // While ntfy is mid-run, trigger sendTestNotification for both ntfy and failing telegram.
-    const testPromise = sendTestNotification(
-      DEFAULT_RECIPIENT_ID,
-      'critical',
-      storeA,
-      channels,
-      config,
-    )
+    const testPromise = sendTestNotification(DEFAULT_RECIPIENT_ID, 'critical')
     // Let the test notification be queued and telegram fail before releasing the blocked ntfy send.
     await new Promise((r) => setTimeout(r, 80))
     releaseFirstNtfy()
@@ -839,110 +832,83 @@ describe('claimed job rounds and claimed deliveries', () => {
     expect(ntfy.received.map((m) => m.title)).toContain('🔔 Test: Critical')
   })
 
-  it('10. reports health as ok from another process, starting, stalled, disabled, and unknown (with 503)', async () => {
+  it('gives up on an attempt before its claim ends', async () => {
     let clock = T0
-    const { storeA, storeB } = await openPairedStores(() => clock)
-    const config = testConfig({ intervalMs: 15_000 }) // limit = max(120 s, 60 s) = 120 s
-
-    // Disabled takes precedence.
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config: { ...config, enabled: false },
-        startedAt: null,
-      }),
-    ).toEqual({ status: 'disabled', lastEvaluatedAt: null })
-
-    // Starting: no success yet, within limit since engine started (monotonic perf clock).
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: 1_000,
-        perfNow: 1_000 + 120_000,
-      }),
-    ).toEqual({ status: 'starting', lastEvaluatedAt: null })
-
-    // Stalled: past limit since engine started, or engine never started.
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: 1_000,
-        perfNow: 1_000 + 120_001,
-      }),
-    ).toEqual({ status: 'stalled', lastEvaluatedAt: null })
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: null,
-        perfNow: 5_000,
-      }),
-    ).toEqual({ status: 'stalled', lastEvaluatedAt: null })
-
-    // Ok from another process's round (Store B succeeded, Store A never even started).
-    const round = await storeB.transaction(async (tx) => {
-      const r = await startRoundTx(tx, storeB, ALERTS_JOB, config.intervalMs)
-      if (r) await finishRoundTx(tx, storeB, r)
-      return r
+    const { storeA } = await openPairedStores(() => clock)
+    await createNotification(storeA, 'alert', {
+      recipient: { id: DEFAULT_RECIPIENT_ID, name: 'Default' },
+      message: { title: 'Hangs', body: 'body', severity: 'warning' },
+      channels: ['ntfy'],
     })
-    expect(round).not.toBeNull()
-    clock = T0 + 120_000
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: null,
-      }),
-    ).toEqual({ status: 'ok', lastEvaluatedAt: new Date(T0).toISOString() })
+    saveEnv('NTFY_URL')
+    process.env.NTFY_URL = 'http://127.0.0.1:9/ops-default'
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    cleanups.push(() => void vi.useRealTimers())
 
-    // Past limit after last success: starting if this process just started, else stalled.
-    clock = T0 + 120_001
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: 500,
-        perfNow: 1_500,
-      }),
-    ).toEqual({ status: 'starting', lastEvaluatedAt: new Date(T0).toISOString() })
-    expect(
-      await getAlertEngineHealth({
-        store: storeA,
-        config,
-        startedAt: 500,
-        perfNow: 500 + 120_001,
-      }),
-    ).toEqual({ status: 'stalled', lastEvaluatedAt: new Date(T0).toISOString() })
-
-    // Unknown when the database cannot be read, and /healthz answers 503.
-    const brokenStore: Store = {
-      ...storeA,
-      dialect: {
-        ...storeA.dialect,
-        now: async () => {
-          throw new Error('database unavailable')
-        },
+    let sending = false
+    const run = deliverChannel(storeA, {
+      id: 'ntfy',
+      send: () => {
+        sending = true
+        return new Promise(() => {})
       },
+    })
+    while (!sending) await Promise.resolve()
+    const beforeClaimEnds = DELIVERY_CLAIM_MS - 20_000
+    clock += beforeClaimEnds
+    await vi.advanceTimersByTimeAsync(beforeClaimEnds)
+    await run
+
+    const [hung] = await listNotifications(storeA)
+    expect(hung?.deliveries[0]).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      lastError: 'ntfy: timed out',
+    })
+  })
+
+  it('tells from the last round of any process whether the engine works', () => {
+    const config = testConfig({ intervalMs: 15_000 }) // Stalls after 120 s.
+    const last = new Date(T0).toISOString()
+    const status = (succeededAt: string | null, nowMs: number, uptimeMs: number | null) =>
+      describeEngine(config, succeededAt, nowMs, uptimeMs).status
+    expect(status(null, T0, 120_000)).toBe('starting')
+    expect(status(null, T0, 120_001)).toBe('stalled')
+    expect(status(null, T0, null)).toBe('stalled')
+    expect(status(last, T0 + 120_000, null)).toBe('ok')
+    // The last round was before a long stop.
+    expect(status(last, T0 + 120_001, 1_000)).toBe('starting')
+    expect(status(last, T0 + 120_001, 120_001)).toBe('stalled')
+    expect(describeEngine({ ...config, intervalMs: 60_000 }, last, T0 + 240_000, null)).toEqual({
+      status: 'ok',
+      lastEvaluatedAt: last,
+    })
+  })
+
+  it('answers /healthz with the round of another process, and 503 without one or a database', async () => {
+    saveEnv('ALERTS_ENABLED')
+    delete process.env.ALERTS_ENABLED
+    const { storeA, storeB } = await openPairedStores(() => T0)
+    const health = async () => {
+      const res = await healthzResponse()
+      return [res.status, ((await res.json()) as { alerts: unknown }).alerts]
     }
-    const unknown = await getAlertEngineHealth({ store: brokenStore, config })
-    expect(unknown).toEqual({ status: 'unknown', lastEvaluatedAt: null })
+    useStore(storeA)
+    expect(await health()).toEqual([503, { status: 'stalled', lastEvaluatedAt: null }])
 
-    const resUnknown = await healthzResponse({
-      checkDb: async () => true,
-      checkAlerts: () => getAlertEngineHealth({ store: brokenStore, config }),
-    })
-    expect(resUnknown.status).toBe(503)
-    expect(await resUnknown.json()).toMatchObject({
-      status: 'degraded',
-      alerts: { status: 'unknown', lastEvaluatedAt: null },
-    })
+    expect(await evaluateAlertRound(storeB, testConfig(), makeRunService(storeB))).toBe(true)
+    expect(await health()).toEqual([
+      200,
+      { status: 'ok', lastEvaluatedAt: new Date(T0).toISOString() },
+    ])
 
-    const resOk = await healthzResponse({
-      checkDb: async () => true,
-      checkAlerts: async () => ({ status: 'ok', lastEvaluatedAt: new Date(T0).toISOString() }),
+    useStore({
+      ...storeA,
+      dialect: { ...storeA.dialect, now: () => Promise.reject(new Error('unavailable')) },
     })
-    expect(resOk.status).toBe(200)
+    expect(await health()).toEqual([503, { status: 'unknown', lastEvaluatedAt: null }])
+
+    process.env.ALERTS_ENABLED = 'false'
+    expect(await health()).toEqual([200, { status: 'disabled', lastEvaluatedAt: null }])
   })
 })

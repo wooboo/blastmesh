@@ -1,15 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { checkDbHealth } from '@/db/client'
-import { getAlertEngineHealth, type AlertEngineHealth } from '@/server/alerts/engine'
+import { getAlertEngineHealth } from '@/server/alerts/engine'
 import { getAuthConfig } from '@/server/auth'
 import { APP_COMMIT, APP_VERSION } from '@/lib/version'
 
-export async function healthzResponse(deps?: {
-  readonly checkDb?: () => Promise<boolean>
-  readonly checkAlerts?: () => Promise<AlertEngineHealth>
-}): Promise<Response> {
-  const dbOk = await (deps?.checkDb ?? checkDbHealth)()
-  const alerts = await (deps?.checkAlerts ?? getAlertEngineHealth)()
+export async function healthzResponse(): Promise<Response> {
+  const dbOk = await checkDbHealth()
+  const alerts = await getAlertEngineHealth()
   const ok = dbOk && alerts.status !== 'stalled' && alerts.status !== 'unknown'
   const auth = getAuthConfig()
   return Response.json(
@@ -29,7 +26,7 @@ export async function healthzResponse(deps?: {
 export const Route = createFileRoute('/healthz')({
   server: {
     handlers: {
-      GET: () => healthzResponse(),
+      GET: healthzResponse,
     },
   },
 })

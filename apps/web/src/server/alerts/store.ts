@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, lte, notInArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lt, lte, notInArray, sql } from 'drizzle-orm'
 import type { Store, Tables, TxDb } from '@/db/client'
 import type * as schema from '@/db/schema'
 import type { AlertMessage } from '@/domain/alert-routing'
@@ -188,8 +188,7 @@ export async function commitEvaluation(
         .insert(t.alertIncidents)
         .values(next.incidents.slice(i, i + INSERT_BATCH_SIZE).map((inc) => ({ ...inc })))
     }
-    // Offset createdAt by 1 ms per message so multiple messages in one round keep a defined order,
-    // while nextAttemptAt stays at round.nowMs so every message is due right away.
+    // One ms apart, so that the messages of a round have an order.
     for (let i = 0; i < next.notifications.length; i++) {
       await createNotificationTx(tx, t, 'alert', next.notifications[i]!, round.nowMs + i, round.nowMs)
     }
@@ -198,29 +197,23 @@ export async function commitEvaluation(
 }
 
 /**
- * Claims the oldest due delivery of `channel` for a recipient not in `exceptRecipients` and with
- * no actively claimed pending delivery on this channel (one message in flight per recipient and
- * channel, oldest first).
- *
- * A message that failed waits for its retry (`claimed_until` is cleared and `next_attempt_at` is
- * in the future) and does not hold up newer ones: otherwise one message that a service refuses
- * would block every later alert for three days.
+ * Reserves the oldest due message of a channel, so that no other process sends it too. `attempts`
+ * tells this claim from a later one. Each recipient gets one message at a time, which keeps the
+ * order. A failed message waiting for its retry does not hold up newer ones: otherwise one that
+ * the service refuses would block every later alert for three days.
  */
 export async function claimDelivery(
   store: Store,
   channel: AlertChannelId,
   exceptRecipients: Iterable<string> = [],
 ): Promise<ClaimedDelivery | null> {
-  const excluded = [...exceptRecipients]
   return store.transaction(async (tx) => {
     const { t } = store
     const nowMs = await store.dialect.now(tx)
     const nowIso = new Date(nowMs).toISOString()
-    const claimUntilIso = new Date(nowMs + DELIVERY_CLAIM_MS).toISOString()
-    // A claim further in the future than claim + 60 s means the clock was set back; treat as expired.
-    const maxClaimUntilIso = new Date(
-      nowMs + DELIVERY_CLAIM_MS + CLAIM_FUTURE_SLACK_MS,
-    ).toISOString()
+    const claimedUntil = new Date(nowMs + DELIVERY_CLAIM_MS).toISOString()
+    // A claim that ends later than any can was made before the clock was set back.
+    const latestEnd = new Date(nowMs + DELIVERY_CLAIM_MS + CLAIM_FUTURE_SLACK_MS).toISOString()
 
     const busyRecipients = tx
       .select({ recipientId: t.alertNotifications.recipientId })
@@ -233,9 +226,8 @@ export async function claimDelivery(
         and(
           eq(t.alertDeliveries.channel, channel),
           eq(t.alertDeliveries.status, 'pending'),
-          isNotNull(t.alertDeliveries.claimedUntil),
           gt(t.alertDeliveries.claimedUntil, nowIso),
-          lte(t.alertDeliveries.claimedUntil, maxClaimUntilIso),
+          lte(t.alertDeliveries.claimedUntil, latestEnd),
         ),
       )
 
@@ -259,9 +251,7 @@ export async function claimDelivery(
           eq(t.alertDeliveries.status, 'pending'),
           lte(t.alertDeliveries.nextAttemptAt, nowIso),
           notInArray(t.alertNotifications.recipientId, busyRecipients),
-          ...(excluded.length > 0
-            ? [notInArray(t.alertNotifications.recipientId, excluded)]
-            : []),
+          notInArray(t.alertNotifications.recipientId, [...exceptRecipients]),
         ),
       )
       .orderBy(asc(t.alertNotifications.createdAt), asc(t.alertNotifications.id))
@@ -273,7 +263,7 @@ export async function claimDelivery(
       .update(t.alertDeliveries)
       .set({
         attempts: sql`${t.alertDeliveries.attempts} + 1`,
-        claimedUntil: claimUntilIso,
+        claimedUntil,
       })
       .where(eq(t.alertDeliveries.id, picked.id))
       .returning({ attempts: t.alertDeliveries.attempts })
@@ -282,10 +272,7 @@ export async function claimDelivery(
   })
 }
 
-/**
- * Always wins regardless of current status or claim holder: what went out is sent, and another
- * sender's later failure must not send it again.
- */
+/** Also after another process claimed the message: it went out, so nobody has to try again. */
 export async function markDelivered(store: Store, id: string): Promise<void> {
   await store.transaction(async (tx) => {
     const nowMs = await store.dialect.now(tx)

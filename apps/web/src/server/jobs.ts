@@ -1,9 +1,9 @@
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Store, TxDb } from '@/db/client'
 
-/** Take over an unfinished round after this long, assuming the owner is gone. */
+/** The owner of a round that is unfinished for this long is taken to be gone. */
 export const ROUND_LEASE_MS = 60_000
-/** If the clock was set back by more than this, let the job resume right away. */
+/** A start further in the future than this was made before the clock was set back. */
 const CLOCK_BACK_SLACK_MS = 60_000
 /** Timers jitter by a few ms; without slack every second round would be skipped. */
 const INTERVAL_SLACK = 0.9
@@ -14,9 +14,7 @@ export interface Round {
   readonly nowMs: number
 }
 
-/**
- * Claims a round of `name` inside `tx` if it is due. Only one caller wins each round.
- */
+/** Starts the next round of a job if it is due. Of several processes only one gets it. */
 export async function startRoundTx(
   tx: TxDb,
   store: Store,
@@ -54,9 +52,7 @@ export async function startRoundTx(
   return row ? { name, run: Number(row.run), nowMs } : null
 }
 
-/**
- * Marks `round` as succeeded. Returns false if another owner already took over.
- */
+/** False when another process took the round over: the caller must then save nothing. */
 export async function finishRoundTx(
   tx: TxDb,
   store: Store,
@@ -81,10 +77,7 @@ export async function finishRoundTx(
   return row !== undefined
 }
 
-/**
- * Releases a failed round without recording success, so the next attempt waits for the normal
- * interval instead of the takeover lease.
- */
+/** Ends a failed round, so that the next one starts after the normal interval. */
 export async function releaseRound(store: Store, round: Round): Promise<void> {
   await store.transaction(async (tx) => {
     const { t } = store

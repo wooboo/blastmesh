@@ -7,7 +7,7 @@ import { Effect } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createStore, type Store } from '@/db/client'
 import { backgroundJobs, checkAverages, componentHistory, components } from '@/db/schema'
-import { createTestStore, type TestStore } from '@/db/test-store'
+import { createStorePair, createTestStore, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
 import { changeRetention, runMaintenanceTick } from './history-maintenance'
 import {
@@ -308,11 +308,8 @@ describe('history of checks', () => {
   })
 
   it('waits two minutes before averaging, includes late checks, runs once across processes, and rolls back failures', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-hist-rounds-'))
-    const dbPath = path.join(dir, 'hist.db')
     let now = START + 6 * MIN
-    const storeA = await createStore(dbPath, { runSeed: true, now: () => now })
-    const storeB = await createStore(dbPath, { runSeed: false, now: () => now })
+    const { storeA, storeB, cleanup } = await createStorePair(() => now, { runSeed: true })
     try {
       const [first] = await storeA.db.select().from(components).limit(1)
       const compId = first!.id
@@ -405,9 +402,7 @@ describe('history of checks', () => {
       ).find((r) => r.t === START / 1000)
       expect(avg).toMatchObject({ n: 9, sum: 170, min: 10, max: 90 })
     } finally {
-      storeB.close()
-      storeA.close()
-      fs.rmSync(dir, { recursive: true, force: true })
+      cleanup()
     }
   })
 

@@ -52,28 +52,11 @@ import {
 } from './store'
 
 export const ALERTS_JOB = 'alerts'
-/** Cap a whole delivery attempt so multi-step transports like SMTP cannot outlive the 2 min claim. */
+/** SMTP takes up to 15 s per step; a whole attempt must end well before its claim does. */
 const ATTEMPT_TIMEOUT_MS = 90_000
 const PRUNE_CHECK_MS = 3_600_000
 const TEST_WAIT_MS = 45_000
 const TEST_POLL_MS = 200
-
-const CHANNEL_ENV_KEYS = [
-  'NTFY_URL',
-  'NTFY_TOKEN',
-  'SMTP_HOST',
-  'SMTP_PORT',
-  'SMTP_USERNAME',
-  'SMTP_PASSWORD',
-  'SMTP_ALLOW_PLAINTEXT',
-  'ALERT_EMAIL_FROM',
-  'ALERT_EMAIL_TO',
-  'TELEGRAM_BOT_TOKEN',
-  'TELEGRAM_API_URL',
-  'TELEGRAM_CHAT_ID',
-  'BLASTMESH_PUBLIC_URL',
-  'OIDC_REDIRECT_URI',
-] as const
 
 export interface AlertConfig {
   readonly enabled: boolean
@@ -120,13 +103,13 @@ export function loadAlertConfig(
 
 interface EngineState {
   timer: ReturnType<typeof setInterval> | null
+  /** From `performance.now()`. */
   startedAt: number | null
   ticking: boolean
   /** Channels with a delivery run in progress. */
   readonly delivering: Set<string>
-  /** Channels that received another delivery trigger while a run was finishing. */
+  /** Channels asked to deliver again during a run, which may have missed the newest message. */
   readonly rerun: Set<string>
-  channelEnvKey: string | null
   channelSet: AlertChannelSet | null
 }
 
@@ -141,7 +124,6 @@ function engine(): EngineState {
     ticking: false,
     delivering: new Set<string>(),
     rerun: new Set<string>(),
-    channelEnvKey: null,
     channelSet: null,
   } satisfies EngineState
   return g[GLOBAL_KEY] as EngineState
@@ -149,11 +131,7 @@ function engine(): EngineState {
 
 function channelSet(): AlertChannelSet {
   const state = engine()
-  const key = CHANNEL_ENV_KEYS.map((k) => `${k}=${process.env[k] ?? ''}`).join('\0')
-  if (!state.channelSet || state.channelEnvKey !== key) {
-    state.channelSet = loadAlertChannels()
-    state.channelEnvKey = key
-  }
+  state.channelSet ??= loadAlertChannels()
   return state.channelSet
 }
 
@@ -175,11 +153,10 @@ export interface RecipientDetails extends AlertRecipient {
 export async function listRecipients(
   store: Store,
   config: AlertConfig,
-  channels: AlertChannelSet = channelSet(),
 ): Promise<ReadonlyArray<RecipientDetails>> {
-  const { channels: active, defaultAddresses } = channels
+  const { channels, defaultAddresses } = channelSet()
   const reachable = (addresses: AlertAddresses) =>
-    active.map((c) => c.id).filter((id) => addresses[id] !== null)
+    channels.map((c) => c.id).filter((id) => addresses[id] !== null)
   const rows = await listRecipientRows(store)
   return [
     {
@@ -204,15 +181,11 @@ export async function listRecipients(
   ]
 }
 
-/**
- * Claims an evaluation round, evaluates all graphs, and commits if the round is still ours.
- * Returns true when this call saved a new evaluation.
- */
+/** Evaluates the alerts when a round is due. False: not due, or another process took the round over. */
 export async function evaluateAlertRound(
   store: Store,
   config: AlertConfig,
   runService: RunService,
-  channels: AlertChannelSet = channelSet(),
 ): Promise<boolean> {
   const round = await store.transaction((tx) =>
     startRoundTx(tx, store, ALERTS_JOB, config.intervalMs),
@@ -231,7 +204,7 @@ export async function evaluateAlertRound(
     )
     const [{ states: previous, incidents: prevIncidents }, allRecipients] = await Promise.all([
       readAlertSnapshot(store),
-      listRecipients(store, config, channels),
+      listRecipients(store, config),
     ])
     const evaluation = evaluateAlerts({
       graphs,
@@ -279,18 +252,15 @@ async function sendWithTimeout(
   channel: AlertChannel,
   address: string,
   delivery: ClaimedDelivery,
-  timeoutMs = ATTEMPT_TIMEOUT_MS,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const send = channel.send(address, delivery)
-  send.catch(() => {})
   try {
     await Promise.race([
-      send,
+      channel.send(address, delivery),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new DeliveryError(`${channel.id}: timed out`)),
-          timeoutMs,
+          ATTEMPT_TIMEOUT_MS,
         )
         timer.unref()
       }),
@@ -300,19 +270,15 @@ async function sendWithTimeout(
   }
 }
 
-export async function deliverChannel(
-  store: Store,
-  channel: AlertChannel,
-  channels: AlertChannelSet = channelSet(),
-  config: AlertConfig = loadAlertConfig(),
-): Promise<void> {
+/** Sends what is due on one channel. Several processes can do this at once. */
+export async function deliverChannel(store: Store, channel: AlertChannel): Promise<void> {
   // After a failure the rest of that recipient's messages wait for the next run; others go on.
   const failing = new Set<string>()
   for (;;) {
     const delivery = await claimDelivery(store, channel.id, failing)
     if (!delivery) return
-    // Load after claiming so a recipient created while the loop runs is not treated as missing.
-    const recipient = (await listRecipients(store, config, channels)).find(
+    // After the claim: an earlier list would lack a recipient added during this run.
+    const recipient = (await listRecipients(store, loadAlertConfig())).find(
       (r) => r.id === delivery.recipientId,
     )
     const address = recipient?.enabled ? recipient.addresses[channel.id] : null
@@ -326,25 +292,22 @@ export async function deliverChannel(
     }
     try {
       await sendWithTimeout(channel, address, delivery)
-      await markDelivered(store, delivery.id)
     } catch (err) {
       const reason = err instanceof DeliveryError ? err.message : `${channel.id}: unexpected error`
       await markFailedAttempt(store, delivery, reason)
       console.warn(`[alerts] delivery attempt ${delivery.attempts} failed: ${reason}`)
       failing.add(delivery.recipientId)
+      continue
     }
+    await markDelivered(store, delivery.id)
   }
 }
 
 /** Runs every channel on its own, so a slow or broken one cannot hold up the others. */
-export async function deliverDue(
-  store: Store,
-  channels: AlertChannelSet = channelSet(),
-  config: AlertConfig = loadAlertConfig(),
-): Promise<void> {
+export async function deliverDue(store: Store): Promise<void> {
   const { delivering, rerun } = engine()
   await Promise.all(
-    channels.channels.map(async (channel) => {
+    channelSet().channels.map(async (channel) => {
       if (delivering.has(channel.id)) {
         rerun.add(channel.id)
         return
@@ -353,7 +316,7 @@ export async function deliverDue(
       try {
         do {
           rerun.delete(channel.id)
-          await deliverChannel(store, channel, channels, config)
+          await deliverChannel(store, channel)
         } while (rerun.has(channel.id))
       } finally {
         delivering.delete(channel.id)
@@ -424,32 +387,34 @@ export interface AlertEngineHealth {
   readonly lastEvaluatedAt: string | null
 }
 
-export async function getAlertEngineHealth(options?: {
-  readonly store?: Store
-  readonly config?: AlertConfig
-  readonly startedAt?: number | null
-  readonly perfNow?: number
-}): Promise<AlertEngineHealth> {
-  const config = options?.config ?? loadAlertConfig()
+/** `uptimeMs` is how long the engine of this process has been running; null when it is not. */
+export function describeEngine(
+  config: AlertConfig,
+  succeededAt: string | null,
+  nowMs: number,
+  uptimeMs: number | null,
+): AlertEngineHealth {
+  const limit = Math.max(120_000, config.intervalMs * 4)
+  const recent = succeededAt !== null && nowMs - Date.parse(succeededAt) <= limit
+  const starting = uptimeMs !== null && uptimeMs <= limit
+  return {
+    status: recent ? 'ok' : starting ? 'starting' : 'stalled',
+    lastEvaluatedAt: succeededAt,
+  }
+}
+
+/** The last round of any process counts, not only of this one. */
+export async function getAlertEngineHealth(): Promise<AlertEngineHealth> {
+  const config = loadAlertConfig()
   if (!config.enabled) return { status: 'disabled', lastEvaluatedAt: null }
-  let succeededAt: string | null
-  let nowMs: number
   try {
-    const store = options?.store ?? (await getStore())
-    ;({ succeededAt, nowMs } = await readJobSucceededAt(store, ALERTS_JOB))
+    const { succeededAt, nowMs } = await readJobSucceededAt(await getStore(), ALERTS_JOB)
+    const { startedAt } = engine()
+    const uptimeMs = startedAt === null ? null : performance.now() - startedAt
+    return describeEngine(config, succeededAt, nowMs, uptimeMs)
   } catch {
     return { status: 'unknown', lastEvaluatedAt: null }
   }
-  const limit = Math.max(120_000, config.intervalMs * 4)
-  if (succeededAt !== null && nowMs - Date.parse(succeededAt) <= limit) {
-    return { status: 'ok', lastEvaluatedAt: succeededAt }
-  }
-  const startedAt = options?.startedAt !== undefined ? options.startedAt : engine().startedAt
-  const perfNow = options?.perfNow ?? performance.now()
-  if (startedAt !== null && perfNow - startedAt <= limit) {
-    return { status: 'starting', lastEvaluatedAt: succeededAt }
-  }
-  return { status: 'stalled', lastEvaluatedAt: succeededAt }
 }
 
 /** Recipients and addresses are for admins only. */
@@ -461,7 +426,7 @@ export async function getAlertsOverview(isAdmin: boolean) {
       readAlertSnapshot(store),
       listNotifications(store),
       isAdmin ? listRecipients(store, loadAlertConfig()) : Promise.resolve(null),
-      getAlertEngineHealth({ store }),
+      getAlertEngineHealth(),
     ])
   return {
     engine: engineHealth,
@@ -523,12 +488,9 @@ export async function deleteRecipient(id: string): Promise<void> {
 export async function sendTestNotification(
   recipientId: string,
   severity: AlertSeverity,
-  store?: Store,
-  channels: AlertChannelSet = channelSet(),
-  config: AlertConfig = loadAlertConfig(),
 ) {
-  const activeStore = store ?? (await getStore())
-  const recipient = (await listRecipients(activeStore, config, channels)).find(
+  const store = await getStore()
+  const recipient = (await listRecipients(store, loadAlertConfig())).find(
     (r) => r.id === recipientId,
   )
   if (!recipient) throw new Error('This recipient no longer exists.')
@@ -536,7 +498,7 @@ export async function sendTestNotification(
   if (recipient.channels.length === 0) {
     throw new Error('This recipient has no address on a configured channel.')
   }
-  const id = await createNotification(activeStore, 'test', {
+  const id = await createNotification(store, 'test', {
     recipient,
     message: {
       title: `🔔 Test: ${SEVERITY_LABELS[severity]}`,
@@ -545,12 +507,11 @@ export async function sendTestNotification(
     },
     channels: recipient.channels,
   })
-  void deliverDue(activeStore, channels, config).catch((err) =>
-    console.error('[alerts] delivery run failed', err),
-  )
+  // Not awaited: the run may be busy with other messages, and another process may send this one.
+  void deliverDue(store).catch((err) => console.error('[alerts] delivery run failed', err))
   const deadline = performance.now() + TEST_WAIT_MS
   for (;;) {
-    const record = await getNotification(activeStore, id)
+    const record = await getNotification(store, id)
     if (!record) throw new Error('The test notification is no longer there.')
     const settled = record.deliveries.every(
       (d) => d.status !== 'pending' || d.lastError !== null,
@@ -558,7 +519,6 @@ export async function sendTestNotification(
     if (settled || performance.now() >= deadline) {
       return { id: record.id, kind: record.kind, deliveries: record.deliveries }
     }
-    const waitMs = Math.min(TEST_POLL_MS, Math.max(0, deadline - performance.now()))
-    await new Promise((r) => setTimeout(r, waitMs))
+    await new Promise((r) => setTimeout(r, TEST_POLL_MS))
   }
 }

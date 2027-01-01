@@ -19,6 +19,7 @@ export type TxDb = Pick<
 export type ReadDb = Pick<TxDb, 'select' | 'selectDistinct'>
 
 export interface Dialect {
+  /** The clock that every process on this database shares, in milliseconds. */
   readonly now: (db: ReadDb) => Promise<number>
   readonly usedBytes: () => Promise<number>
   readonly isUniqueViolation: (err: unknown) => boolean
@@ -35,7 +36,6 @@ export interface Store {
 }
 
 const GLOBAL_STORE_KEY = '__blastmesh_store_promise__'
-const GLOBAL_WRITER_QUEUES_KEY = '__blastmesh_sqlite_writer_queues__'
 
 function storeSlot(): { promise: Promise<Store> | null } {
   const g = globalThis as Record<string, unknown>
@@ -43,21 +43,9 @@ function storeSlot(): { promise: Promise<Store> | null } {
   return g[GLOBAL_STORE_KEY] as { promise: Promise<Store> | null }
 }
 
-// Two connections to the same SQLite file inside one Node process share one event loop, so a
-// synchronous BEGIN IMMEDIATE on the second connection would block the first from committing.
-function writerQueues(): Map<string, Promise<unknown>> {
-  const g = globalThis as Record<string, unknown>
-  g[GLOBAL_WRITER_QUEUES_KEY] ??= new Map<string, Promise<unknown>>()
-  return g[GLOBAL_WRITER_QUEUES_KEY] as Map<string, Promise<unknown>>
-}
-
 export async function createStore(
   dbPath: string,
-  options?: {
-    readonly runSeed?: boolean
-    readonly migrationsFolder?: string
-    readonly now?: () => number
-  },
+  options?: { readonly runSeed?: boolean; readonly migrationsFolder?: string },
 ): Promise<Store> {
   // Two better-sqlite3 connections cannot share ':memory:', so back it with a temporary file.
   let tempDir: string | null = null
@@ -103,13 +91,10 @@ export async function createStore(
     const readerDrizzle = drizzle(readerConn, { schema })
 
     const inTx = new AsyncLocalStorage<{ active: boolean }>()
-    const resolvedPath = path.resolve(actualPath)
-    const queues = writerQueues()
+    let tail: Promise<unknown> = Promise.resolve()
 
     const writerDb = writerDrizzle as unknown as TxDb
     const readerDb = readerDrizzle as unknown as ReadDb
-
-    const now = options?.now ?? Date.now
 
     const store: Store = {
       db: readerDb,
@@ -120,8 +105,7 @@ export async function createStore(
             new Error('Nested store.transaction() is not allowed (would deadlock).'),
           )
         }
-        const prev = queues.get(resolvedPath) ?? Promise.resolve()
-        const run = prev.then(async () => {
+        const run = tail.then(async () => {
           const scope = { active: true }
           writerConn.exec('BEGIN IMMEDIATE')
           try {
@@ -135,16 +119,12 @@ export async function createStore(
             scope.active = false
           }
         })
-        const settled = run.catch(() => {})
-        queues.set(resolvedPath, settled)
-        void settled.then(() => {
-          if (queues.get(resolvedPath) === settled) queues.delete(resolvedPath)
-        })
+        tail = run.catch(() => {})
         return run
       },
       dialect: {
         // SQLite has no server; its clock is this machine's.
-        now: async () => now(),
+        now: async () => Date.now(),
         usedBytes: async () => {
           const pragma = (name: string) =>
             (readerConn.pragma(name, { simple: true }) as number) ?? 0
