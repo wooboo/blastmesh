@@ -11,12 +11,11 @@ fi
 web_image=$1
 probe_image=$2
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-kind_node_image="${KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 cluster_name="blastmesh-test-k8s-$$"
 ns="blastmesh-test"
 api_token="k8s-test-api-token"
 
-for bin in kind kubectl docker; do
+for bin in kind kubectl docker node; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "missing required tool: $bin" >&2
     exit 1
@@ -44,6 +43,24 @@ dump_diagnostics() {
     kubectl -n "$ns" logs "$pod" --all-containers --tail=80 >&2 || true
     kubectl -n "$ns" logs "$pod" --all-containers --previous --tail=40 2>/dev/null >&2 || true
   done
+}
+
+# Pods are ready a moment before the node routes the Service to them.
+wait_for_service() {
+  kubectl -n "$ns" exec client -- node -e '
+    const deadline = Date.now() + 30000;
+    const ask = async () => {
+      const answer = await fetch("http://blastmesh-web:3000/healthz", { signal: AbortSignal.timeout(5000) })
+        .then((r) => `HTTP ${r.status}`, (err) => String(err.cause ?? err));
+      if (answer === "HTTP 200") return;
+      if (Date.now() > deadline) {
+        console.error(`Service /healthz does not answer 200: ${answer}`);
+        process.exit(1);
+      }
+      setTimeout(ask, 250);
+    };
+    ask();
+  '
 }
 
 cleanup() {
@@ -170,8 +187,8 @@ ready_endpoints_count() {
   '
 }
 
-log "creating kind cluster $cluster_name ($kind_node_image)"
-kind create cluster --name "$cluster_name" --image "$kind_node_image" --kubeconfig "$KUBECONFIG" >/dev/null
+log "creating kind cluster $cluster_name"
+kind create cluster --name "$cluster_name" --kubeconfig "$KUBECONFIG" >/dev/null
 cluster_created=true
 
 log "loading images into kind: $web_image, $probe_image"
@@ -390,17 +407,7 @@ kubectl -n "$ns" apply --validate=strict -k "$workdir/overlay" >/dev/null
 kubectl -n "$ns" rollout status deployment/blastmesh-web --timeout=120s >/dev/null
 kubectl -n "$ns" rollout status deployment/blastmesh-probe --timeout=120s >/dev/null
 
-# Pods are ready a moment before the node routes the Service to them.
-kubectl -n "$ns" exec client -- node -e '
-  const deadline = Date.now() + 30000;
-  const ask = async () => {
-    const ok = await fetch("http://blastmesh-web:3000/healthz").then((r) => r.ok, () => false);
-    if (ok) return;
-    if (Date.now() > deadline) { console.error("the Service does not answer"); process.exit(1); }
-    setTimeout(ask, 250);
-  };
-  ask();
-'
+wait_for_service
 
 # Confirm probe never receives database credentials.
 probe_pod=$(kubectl -n "$ns" get pod -l app.kubernetes.io/component=probe -o jsonpath='{.items[0].metadata.name}')
@@ -631,6 +638,10 @@ fi
 probe_pod_ip=$(kubectl -n "$ns" get pod -l app.kubernetes.io/component=probe -o jsonpath='{.items[0].status.podIP}')
 probe_healthz=$(kubectl -n "$ns" exec client -- node -e 'fetch(`http://${process.argv[1]}:3001/healthz`).then((r) => console.log(r.status))' "$probe_pod_ip")
 log "step 4: during outage web /livez=$livez_status, probe /healthz=$probe_healthz"
+if [[ $probe_healthz != "503" ]]; then
+  echo "probe /healthz returned $probe_healthz instead of 503 during database outage" >&2
+  exit 1
+fi
 
 log "step 4: scaling PostgreSQL back to 1 and checking recovery"
 kubectl -n "$ns" scale deployment/postgres --replicas=1 >/dev/null
@@ -665,10 +676,6 @@ if echo "$restarts" | grep -qv '=0$'; then
   exit 1
 fi
 
-healthz_status=$(kubectl -n "$ns" exec client -- node -e 'fetch("http://blastmesh-web:3000/healthz").then((r) => console.log(r.status))')
-if [[ $healthz_status != "200" ]]; then
-  echo "Service /healthz returned $healthz_status after recovery" >&2
-  exit 1
-fi
+wait_for_service
 
 log "all Kubernetes checks passed"

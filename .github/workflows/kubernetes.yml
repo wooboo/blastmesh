@@ -11,10 +11,12 @@ on:
       - .dockerignore
       - apps/web/src/routes/healthz.ts
       - apps/web/src/routes/livez.ts
-      - apps/web/src/server/boot.ts
-      - apps/web/src/server/alerts/**
+      - apps/web/src/server/**
       - apps/web/src/db/**
+      - apps/web/drizzle/**
       - packages/probe/src/**
+      - packages/sdk/src/**
+      - pnpm-lock.yaml
   workflow_dispatch:
 
 permissions:
