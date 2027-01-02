@@ -1,0 +1,60 @@
+# Example Docker Compose configuration running BlastMesh with PostgreSQL 18 (one web replica).
+# Start with: docker compose -f docker-compose.postgres.yml up
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-blastmesh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-postgres-password}
+      POSTGRES_DB: ${POSTGRES_DB:-blastmesh}
+    volumes:
+      - blastmesh-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-blastmesh} -d ${POSTGRES_DB:-blastmesh}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    image: ghcr.io/wooboo/blastmesh-web:${BLASTMESH_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-blastmesh}:${POSTGRES_PASSWORD:-change-me-postgres-password}@postgres:5432/${POSTGRES_DB:-blastmesh}
+      SESSION_SECRET: ${SESSION_SECRET:-change-me-to-a-long-random-secret}
+      BLASTMESH_SEED: "true"
+      BLASTMESH_API_TOKEN: ${BLASTMESH_API_TOKEN:-change-me-probe-token}
+      DEV_AUTH_TOKEN: ${DEV_AUTH_TOKEN:-dev-local-token}
+      DEV_AUTO_LOGIN: ${DEV_AUTO_LOGIN:-true}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  probe:
+    image: ghcr.io/wooboo/blastmesh-probe:${BLASTMESH_VERSION:-latest}
+    build:
+      context: .
+      dockerfile: packages/probe/Dockerfile
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    environment:
+      BLASTMESH_URL: http://web:3000
+      BLASTMESH_API_TOKEN: ${BLASTMESH_API_TOKEN:-change-me-probe-token}
+      PROBE_INTERVAL_MS: "30000"
+      PROBE_TIMEOUT_MS: "5000"
+      PROBE_DEGRADED_MS: "1500"
+      PROBE_HEALTH_PORT: "3001"
+
+volumes:
+  blastmesh-pgdata:

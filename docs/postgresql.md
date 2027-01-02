@@ -1,6 +1,6 @@
 # Plan: PostgreSQL and several replicas
 
-Status: in progress — steps 1 (asynchronous data access on SQLite) and 2 (job rounds and delivery claims on SQLite) are built; PostgreSQL and multi-replica steps remain planned.
+Status: in progress — steps 1 (asynchronous data access on SQLite), 2 (job rounds and delivery claims on SQLite), and 3 (PostgreSQL with one replica) are built; multi-replica and Kubernetes steps remain planned.
 
 ## Goal
 
@@ -19,11 +19,12 @@ Queries are written once. Only the tables, the migrations and a small `Store` di
 
 ```ts
 interface Store {
-  db: ReadDb                                     // read-only Drizzle query builder
-  t: Tables                                      // sqliteTable definitions (pgTable added in step 3)
+  db: ReadDb                                         // read-only Drizzle query builder
+  t: Tables                                          // pgTable definitions (SQLite store casts once)
   transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
-  dialect: { now; usedBytes; isUniqueViolation } // what SQL cannot express the same way (lockRow added with PostgreSQL)
-  close: () => void                              // also runs on exit, so that the database file is complete
+  snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
+  dialect: { now; usedBytes; isUniqueViolation }     // what SQL cannot express the same way
+  close: () => Promise<void>                         // SQLite also folds the WAL on process exit
 }
 ```
 
@@ -39,12 +40,13 @@ Rejected:
 
 - Everything becomes asynchronous: `await query` instead of `.all()`, `.get()` and `.run()`.
 - Drizzle's own transaction on better-sqlite3 rejects asynchronous functions. The SQLite `Store` runs `BEGIN IMMEDIATE` itself and lets one writer in at a time. Reads outside a transaction use a second connection, so that they never see unfinished work.
-- **Read, change, write is one step.** `changeComponent` (and `changeDependency`) reads, decides and saves in one transaction so concurrent check-ins or probe reports cannot lose a result, on SQLite too. PostgreSQL will add row locking (`lockRow`) inside the same path.
-- `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, `CAST(x AS INTEGER)` gets a `floor` (PostgreSQL rounds), counts and sums are cast to numbers, and `changes` becomes `returning`.
-- PostgreSQL columns: `double precision` for `real`, `bigint` for Unix seconds, `boolean`, `jsonb` for the columns already in JSON mode. Times stay ISO text, with collation `C` so that they sort by character.
-- Migrations live in `drizzle/sqlite` and `drizzle/pg`. PostgreSQL starts with one migration of the current schema. CI fails when one schema changes without the other.
-- The released SQLite migrations never created the foreign keys from components, tags, custom fields and dependencies to their graph, although the schema declares them. PostgreSQL will have them. Writes check the graph themselves (`requireGraphTx`), so both answer a deleted graph the same way.
-- A view that needs several queries reads them in one `store.transaction`. SQLite runs one transaction at a time, so they show the same moment. PostgreSQL needs `REPEATABLE READ` for that.
+- **One writer at a time on PostgreSQL too.** Beyond updating a single component row (`changeComponent` / `changeDependency`), many paths rely on serialized writes: preventing duplicate edges, keeping the last graph from being deleted, `ensureTag`, claiming one message per recipient, `changeRetention`, and flushing waiting checks. Rather than adding per-table row locks (`lockRow`) and retry loops, `store.transaction` on PostgreSQL acquires `pg_advisory_xact_lock(<constant>)` under `READ COMMITTED`, and within a process transactions also take turns through the same small queue as on SQLite (one pool connection for writing, avoiding pool exhaustion while waiting). Write transactions set `idle_in_transaction_session_timeout` to 30 s so a vanished server cannot hold the lock indefinitely. BlastMesh writes little (~460–490 status reports/s measured on PostgreSQL 18), so both databases share the exact same serialization rules without lock-order hazards or serialization retries.
+- `INSERT OR IGNORE` becomes `ON CONFLICT DO NOTHING`, `CAST(x AS INTEGER)` gets a `floor` (PostgreSQL rounds), counts and sums are cast to numbers (`mapWith(Number)`), and `changes` becomes `returning`.
+- PostgreSQL columns: `double precision` for `real`, `bigint` (mode number) for Unix seconds, `boolean`, `jsonb` for the columns already in JSON mode, identity columns for auto-increment ids, and `text COLLATE "C"` for all text so sorting and comparisons match SQLite regardless of server locale.
+- The automatic layout of the map follows the order of components and dependencies. PostgreSQL moves a row with each update, so the queries name the order that SQLite has always had: components by slug, dependencies as they were added (`rowid`, which the first PostgreSQL migration adds to that one table).
+- Migrations live in `drizzle/sqlite` and `drizzle/pg`. PostgreSQL starts with one initial migration of the current schema and runs migrations under the same advisory lock (session-level, on one connection), followed by seeding in a single transaction so simultaneous starts produce one schema and one set of sample data. CI checks both schema parity and that `pnpm db:generate` produces no uncommitted diff.
+- The released SQLite migrations never created the foreign keys from components, tags, custom fields and dependencies to their graph, although the schema declares them. PostgreSQL has them. Writes check the graph themselves (`requireGraphTx`), so both answer a deleted graph the same way.
+- A view that needs several queries reads them in `store.snapshot`: `REPEATABLE READ, READ ONLY` without taking the write lock on PostgreSQL, and the same serialized transaction on SQLite. Nested `transaction` and `snapshot` calls are rejected on both.
 
 ## Several replicas
 
@@ -86,9 +88,9 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 | Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts (done) |
 | The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, before the connections close |
 | One-time codes for Telegram | A table, since any replica can be asked |
-| `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it |
+| `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it (done) |
 | State of the alert engine in `/healthz` | Read from `background_jobs`, so each replica knows about the last round of any (done) |
-| Migrations and sample data on start | Under an advisory lock, so replicas starting together wait |
+| Migrations and sample data on start | Under an advisory lock, so replicas starting together wait (done) |
 
 ### Kubernetes
 
@@ -104,7 +106,7 @@ Each is a pull request that leaves `main` releasable.
 
 1. **Asynchronous data access, still SQLite only (done).** `Store`, `changeComponent`, `changeDependency`, and coherent graph reads. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
 2. **Job rounds and delivery claims, still SQLite only (done).** `background_jobs` rounds, outbox claims, history maintenance rounds and database-backed alert health.
-3. **PostgreSQL with one replica.** Tables, `lockRow`, migration, `DATABASE_URL`. All tests run on both databases (PGlite locally, a real server in CI). The smoke test of the image runs on both.
+3. **PostgreSQL with one replica (done).** Tables (`schema.pg.ts` with `text COLLATE "C"`), single-writer advisory lock (`pg_advisory_xact_lock`), `Store.snapshot` (`REPEATABLE READ, READ ONLY`), initial migration, `DATABASE_URL`, required `SESSION_SECRET`. All tests run on both databases (PGlite locally, PostgreSQL 18 in CI). The smoke test of the image runs on both.
 4. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
 5. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
 

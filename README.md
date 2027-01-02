@@ -26,7 +26,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
 | Language | TypeScript 7 (`strict`, no `any`) | **keep** | Strong types for dependency graphs, impact propagation, and OIDC RBAC. |
 | Runtime & package manager | Node.js 24 + `pnpm` | **swap** *(from Bun)* | Standard Node/pnpm workflow for OSS contributors and Docker/K8s images. |
 | Framework | TanStack Start (React 19, Router, Nitro) | **keep** | Full-stack SSR, file-based routing, server functions, and HTTP routes (`/healthz`, OIDC callbacks). |
-| Database | SQLite (`better-sqlite3` + Drizzle ORM) | **keep** | Zero-dependency self-hosted start; all queries are async and go through one `Store` behind Drizzle (see [`docs/postgresql.md`](docs/postgresql.md) for the PostgreSQL plan). |
+| Database | SQLite (`better-sqlite3`) or PostgreSQL 18 (`pg`) via Drizzle ORM | **keep** | SQLite stays the zero-dependency default; set `DATABASE_URL` to use PostgreSQL with the same queries (see [`docs/postgresql.md`](docs/postgresql.md)). |
 | Styling & components | Tailwind CSS v4 + shadcn/ui + `lucide-react` | **keep** | Accessible semantic UI with full ownership of components. |
 | Graph visualization | React Flow (`@xyflow/react`) + Dagre | **add** | Powers the primary interactive dependency mesh and animated impact propagation. |
 | Domain logic & validation | Effect v4 (`Context.Service`, `Layer`, `Schema`) | **keep** | Typed errors, testable DI layers, and single-source schemas for forms, server functions, and URL params. |
@@ -37,7 +37,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
 
 ## Monorepo Structure
 
-- **`apps/web` (`@blastmesh/web`)**: TanStack Start web app, SQLite + Drizzle backend, interactive dependency mesh, tag/custom-field rules (including graph-computed fields & tags), JSON export/import, and REST API:
+- **`apps/web` (`@blastmesh/web`)**: TanStack Start web app, SQLite / PostgreSQL + Drizzle backend, interactive dependency mesh, tag/custom-field rules (including graph-computed fields & tags), JSON export/import, and REST API:
   - `GET /api/v1/nodes`, `GET /api/v1/nodes/:slug`, `PATCH /api/v1/nodes/:slug` (read/write node `customFields` and `tags` / `addTags` / `removeTags`)
   - `POST /api/v1/nodes`, `DELETE /api/v1/nodes/:slug`, `POST /api/v1/edges` (admin only)
   - `POST /api/v1/nodes/:slug/checkin` (result of a job, see [Check-ins](#check-ins))
@@ -58,7 +58,7 @@ cp .env.example .env
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). On first start, BlastMesh runs Drizzle SQLite migrations automatically and seeds a sample banking ecosystem unless `BLASTMESH_SEED=false`.
+Open [http://localhost:3000](http://localhost:3000). On first start, BlastMesh runs Drizzle migrations automatically and seeds a sample banking ecosystem unless `BLASTMESH_SEED=false`.
 
 To run the headless uptime prober against your local BlastMesh instance (set the custom field `probe.http.url` on any node in the UI or via JSON):
 
@@ -95,6 +95,48 @@ When one run reports for several components, such as a backup of many databases,
 
 `BLASTMESH_CHECKIN_TOKEN` is accepted by this endpoint only. Do not hand `BLASTMESH_API_TOKEN` to jobs: it is an admin token.
 
+## Database
+
+BlastMesh supports **SQLite** (default) and **PostgreSQL 18**. Both run **one replica of `web`** for now; multi-replica support on PostgreSQL is planned next (see [`docs/postgresql.md`](docs/postgresql.md)).
+
+| Variable | Meaning |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection URL (`postgres://…` or `postgresql://…`). When unset or empty, BlastMesh uses SQLite. |
+| `DATABASE_PATH` | Path to the SQLite file (default `./data/blastmesh.db`, or `/data/blastmesh.db` in the container). Ignored when `DATABASE_URL` is set. |
+| `SESSION_SECRET` | Random 32+ byte secret for signing session cookies. **Required** when `DATABASE_URL` is set; the server refuses to start without it. |
+| `BLASTMESH_SEED` | Seeds the sample banking graph when the database is empty. Set to `false` in production. |
+
+### PostgreSQL requirements
+
+- Use TLS for any non-local connection, for example:
+  ```text
+  DATABASE_URL=postgresql://blastmesh:password@db.example.com:5432/blastmesh?sslmode=verify-full
+  ```
+  The certificate is always checked, with `sslmode=require` too. For a private CA, mount its certificate and add `&sslrootcert=/path/to/ca.crt`.
+- Connect to the server directly or through a pooler in session mode. Transaction pooling breaks the lock that protects migrations.
+- The PostgreSQL account must **own its database** (or have `CREATE` privilege on the database and `public` schema) so BlastMesh can create the `drizzle` migration schema and apply migrations on start.
+- To try PostgreSQL locally with Docker Compose:
+  ```bash
+  docker compose -f docker-compose.postgres.yml up
+  ```
+
+### Backups and switching databases
+
+Migrations run automatically on start and only lead forward, so back up before upgrading:
+
+- **PostgreSQL**: back up with `pg_dump` (no downtime needed) and restore into an empty database with `pg_restore`:
+  ```bash
+  pg_dump --format=custom --file=blastmesh.dump "$DATABASE_URL"
+  pg_restore --no-owner --dbname="$NEW_DATABASE_URL" blastmesh.dump
+  ```
+  With `sslmode=verify-full` and a public CA, these tools also need `&sslrootcert=system` in the URL.
+- **SQLite**: stop BlastMesh so the WAL is folded into the single database file and copy `/data/blastmesh.db`, or take a live copy with `better-sqlite3`:
+  ```bash
+  docker compose exec web node -e "require('better-sqlite3')('/data/blastmesh.db').backup('/data/backup.db')"
+  ```
+
+There is no migration tool that moves a full installation (history, alert recipients, settings, subscriptions, or node positions) between SQLite and PostgreSQL. To move the graph itself (components, tags, custom fields, dependencies, events, and tag schedules), export the graph JSON (`GET /api/graph/export`) from one database and import it (`POST /api/v1/graph/import` or the UI) into the other.
+
 ## History storage
 
 Admins set in **Settings → History** how long each level is kept. The defaults:
@@ -114,7 +156,7 @@ The tables are laid out to write little: checks are collected in memory and writ
 
 ## Alerts
 
-The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in SQLite, so a restart neither repeats nor loses an alert.
+The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in the database, so a restart neither repeats nor loses an alert.
 
 - **Timing**: an alert goes out after 3 minutes down, a recovery after 1 minute of stable health, a reminder every 24 hours.
 - **Tags**: alerts are defined on node tags. In Settings, give a tag the level critical, warning or information, and every component that has it alerts at that level, whether the tag was set by hand, by a job, by a schedule or by a computed rule. The map shows these tags on the components.
@@ -186,11 +228,7 @@ Try both with Docker Compose and sample data:
 docker compose up
 ```
 
-**Upgrading**: back up the database first, then change the tag. Migrations run on start and only lead forward, so going back to an older version means restoring the backup. Without stopping BlastMesh, `better-sqlite3` can write a consistent copy:
-
-```bash
-docker compose exec web node -e "require('better-sqlite3')('/data/blastmesh.db').backup('/data/backup.db')"
-```
+**Upgrading**: back up the database first (see [Backups and switching databases](#backups-and-switching-databases)), then change the tag. Migrations run on start and only lead forward, so going back to an older version means restoring the backup.
 
 The version and the commit in use are at the top right of a wide window, at the bottom of Settings, and in `GET /healthz`.
 

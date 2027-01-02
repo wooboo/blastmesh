@@ -1,6 +1,7 @@
+import { sql } from 'drizzle-orm'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createTestStore, type TestStore } from '@/db/test-store'
+import { createTestStore, testDialect, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { buildCanonicalOidcCallbackUrl } from './auth'
 import { resolveRoleFromGroups } from './rbac'
@@ -35,8 +36,8 @@ const viewerUser: SessionUser = {
 }
 
 const opened: Array<TestStore> = []
-afterEach(() => {
-  while (opened.length > 0) opened.pop()!.cleanup()
+afterEach(async () => {
+  while (opened.length > 0) await opened.pop()!.cleanup()
 })
 
 async function makeTestLayer() {
@@ -571,5 +572,102 @@ describe('OIDC role mapping & BlastMeshService', () => {
         expect(err.value._tag).toBe('ValidationError')
       }
     }
+  })
+
+  it('returns components by slug and edges as they were added, also after updates and imports', async () => {
+    const layer = await makeTestLayer()
+    if (testDialect() === 'postgresql') {
+      // So few rows would come from an index, in order by chance. Large tables are read as they lie.
+      const { store } = opened[0]!
+      const useIndexes = (value: string) =>
+        store.db
+          .select({
+            index: sql`set_config('enable_indexscan', ${value}, false)`,
+            bitmap: sql`set_config('enable_bitmapscan', ${value}, false)`,
+          })
+          .from(sql`(values (1)) as _one`)
+      await useIndexes('off')
+      const { cleanup } = opened[0]!
+      opened[0] = { store, cleanup: () => useIndexes('on').then(cleanup) }
+    }
+    const edges = ['c>a', 'a>b', 'c>b', 'b>a', 'a>c', 'b>c']
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        for (const slug of ['c', 'a', 'b']) {
+          yield* svc.createNodeForApi(adminUser, {
+            slug,
+            name: slug,
+            team: 'Platform',
+            description: '',
+            tier: 1,
+            tags: [],
+            customFields: {},
+          })
+        }
+        for (const edge of edges) {
+          const [source, target] = edge.split('>') as [string, string]
+          yield* svc.createEdgeForApi(adminUser, {
+            source,
+            target,
+            type: 'hard',
+            impactDescription: '',
+            tags: [],
+          })
+        }
+        const order = Effect.map(svc.getMeshSnapshot(adminUser), (mesh) => {
+          const slugs = new Map(mesh.components.map((c) => [c.id, c.slug]))
+          return {
+            components: [...slugs.values()],
+            edges: mesh.dependencies.map((d) => `${slugs.get(d.sourceId)}>${slugs.get(d.targetId)}`),
+          }
+        })
+        const expected = { components: ['a', 'b', 'c'], edges }
+        expect(yield* order).toEqual(expected)
+
+        const { dependencies } = yield* svc.getMeshSnapshot(adminUser)
+        yield* svc.patchNodeMeta(adminUser, {
+          slug: 'a',
+          tags: null,
+          addTags: [],
+          removeTags: [],
+          customFields: { note: 'x' },
+        })
+        yield* svc.updateDependency(adminUser, {
+          id: dependencies[0]!.id,
+          type: 'hard',
+          impactDescription: 'changed',
+        })
+        expect(yield* order).toEqual(expected)
+
+        const graph = yield* svc.exportGraph({ includeEvents: false })
+        for (let i = 0; i < 2; i++) {
+          yield* svc.importGraph(adminUser, { json: JSON.stringify(graph) })
+          expect((yield* order).edges).toEqual(
+            graph.dependencies.map((d) => `${d.source}>${d.target}`),
+          )
+        }
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  it('accepts a tier with a fraction', async () => {
+    const layer = await makeTestLayer()
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        yield* svc.createNodeForApi(adminUser, {
+          slug: 'half',
+          name: 'Half',
+          team: 'Platform',
+          description: '',
+          tier: 1.5,
+          tags: [],
+          customFields: {},
+        })
+        const mesh = yield* svc.getMeshSnapshot(adminUser)
+        expect(mesh.components[0]?.tier).toBe(1.5)
+      }).pipe(Effect.provide(layer)),
+    )
   })
 })

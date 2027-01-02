@@ -1,18 +1,12 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import Database from 'better-sqlite3'
-import { drizzle } from 'drizzle-orm/better-sqlite3'
-import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core'
-import * as schema from './schema'
-import { seedIfEmpty } from './seed'
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core'
+import type * as pgSchema from './schema.pg'
+import { createPostgresStore } from './postgres'
+import { createSqliteStore } from './sqlite'
 
-export type Tables = typeof schema
+export type Tables = typeof pgSchema
 
 export type TxDb = Pick<
-  BaseSQLiteDatabase<'async', unknown, typeof schema>,
+  PgDatabase<PgQueryResultHKT, typeof pgSchema>,
   'select' | 'selectDistinct' | 'insert' | 'update' | 'delete'
 >
 
@@ -29,10 +23,68 @@ export interface Store {
   /** Read-only connection; never sees uncommitted writes from an open transaction. */
   readonly db: ReadDb
   readonly t: Tables
-  /** Serializes writes on the writer connection with BEGIN IMMEDIATE / COMMIT / ROLLBACK. */
+  /** Serializes writes across processes. */
   readonly transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
+  /** Reads several queries from one consistent moment without taking the write lock. */
+  readonly snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
   readonly dialect: Dialect
-  readonly close: () => void
+  readonly close: () => Promise<void>
+}
+
+export interface StoreOptions {
+  readonly runSeed?: boolean
+  readonly migrationsFolder?: string
+}
+
+export type DatabaseConfig =
+  | { readonly kind: 'sqlite'; readonly path: string }
+  | { readonly kind: 'postgresql'; readonly url: string }
+
+/** Chooses SQLite or PostgreSQL from the environment without revealing credentials in errors. */
+export function resolveDatabaseConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): DatabaseConfig {
+  const rawUrl = env['DATABASE_URL']?.trim() ?? ''
+  if (rawUrl === '') {
+    const dbPath = env['DATABASE_PATH']?.trim() || './data/blastmesh.db'
+    return { kind: 'sqlite', path: dbPath }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new Error(
+      'Invalid DATABASE_URL: expected a postgres:// or postgresql:// connection URL.',
+    )
+  }
+
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error(
+      `Unsupported DATABASE_URL scheme "${parsed.protocol}": only postgres:// and postgresql:// are supported.`,
+    )
+  }
+
+  if (!parsed.hostname && !parsed.searchParams.get('host')) {
+    throw new Error(
+      'Invalid DATABASE_URL: missing host in PostgreSQL connection URL.',
+    )
+  }
+
+  return { kind: 'postgresql', url: rawUrl }
+}
+
+/** Validates configuration required before starting the server or opening the configured store. */
+export function validateStartupConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): DatabaseConfig {
+  const config = resolveDatabaseConfig(env)
+  if (config.kind === 'postgresql' && !env['SESSION_SECRET']?.trim()) {
+    throw new Error(
+      'SESSION_SECRET is required when using PostgreSQL (DATABASE_URL is set).',
+    )
+  }
+  return config
 }
 
 const GLOBAL_STORE_KEY = '__blastmesh_store_promise__'
@@ -43,118 +95,20 @@ function storeSlot(): { promise: Promise<Store> | null } {
   return g[GLOBAL_STORE_KEY] as { promise: Promise<Store> | null }
 }
 
-export async function createStore(
-  dbPath: string,
-  options?: { readonly runSeed?: boolean; readonly migrationsFolder?: string },
-): Promise<Store> {
-  // Two better-sqlite3 connections cannot share ':memory:', so back it with a temporary file.
-  let tempDir: string | null = null
-  let actualPath = dbPath
-  if (dbPath === ':memory:') {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-mem-'))
-    actualPath = path.join(tempDir, 'blastmesh.db')
-  } else {
-    const dir = path.dirname(path.resolve(dbPath))
-    fs.mkdirSync(dir, { recursive: true })
-  }
-
-  let writer: Database.Database | null = null
-  let reader: Database.Database | null = null
-  // The writer closes last: only then does SQLite move the WAL into the database file, so that a
-  // copy of that one file made after a stop is complete.
-  const close = () => {
-    process.off('exit', close)
-    reader?.close()
-    writer?.close()
-    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true })
-  }
-  process.once('exit', close)
-
-  try {
-    const writerConn = new Database(actualPath)
-    writer = writerConn
-    writerConn.pragma('journal_mode = WAL')
-    writerConn.pragma('foreign_keys = ON')
-    writerConn.pragma('busy_timeout = 5000')
-
-    const writerDrizzle = drizzle(writerConn, { schema })
-    const migrationsFolder =
-      options?.migrationsFolder ?? path.resolve(process.cwd(), 'drizzle')
-
-    if (fs.existsSync(migrationsFolder)) {
-      migrate(writerDrizzle, { migrationsFolder })
-    }
-
-    const readerConn = new Database(actualPath, { readonly: true })
-    reader = readerConn
-    readerConn.pragma('busy_timeout = 5000')
-    const readerDrizzle = drizzle(readerConn, { schema })
-
-    const inTx = new AsyncLocalStorage<{ active: boolean }>()
-    let tail: Promise<unknown> = Promise.resolve()
-
-    const writerDb = writerDrizzle as unknown as TxDb
-    const readerDb = readerDrizzle as unknown as ReadDb
-
-    const store: Store = {
-      db: readerDb,
-      t: schema,
-      transaction: <A>(f: (tx: TxDb) => Promise<A>): Promise<A> => {
-        if (inTx.getStore()?.active) {
-          return Promise.reject(
-            new Error('Nested store.transaction() is not allowed (would deadlock).'),
-          )
-        }
-        const run = tail.then(async () => {
-          const scope = { active: true }
-          writerConn.exec('BEGIN IMMEDIATE')
-          try {
-            const result = await inTx.run(scope, () => f(writerDb))
-            writerConn.exec('COMMIT')
-            return result
-          } catch (err) {
-            if (writerConn.inTransaction) writerConn.exec('ROLLBACK')
-            throw err
-          } finally {
-            scope.active = false
-          }
-        })
-        tail = run.catch(() => {})
-        return run
-      },
-      dialect: {
-        // SQLite has no server; its clock is this machine's.
-        now: async () => Date.now(),
-        usedBytes: async () => {
-          const pragma = (name: string) =>
-            (readerConn.pragma(name, { simple: true }) as number) ?? 0
-          return (pragma('page_count') - pragma('freelist_count')) * pragma('page_size')
-        },
-        isUniqueViolation: (err: unknown) =>
-          err instanceof Error && err.message.includes('UNIQUE constraint failed'),
-      },
-      close,
-    }
-
-    if (options?.runSeed !== false) {
-      await seedIfEmpty(store)
-    }
-
-    return store
-  } catch (err) {
-    close()
-    throw err
-  }
-}
-
 export function getStore(): Promise<Store> {
   const slot = storeSlot()
   if (!slot.promise) {
-    const dbPath = process.env.DATABASE_PATH ?? './data/blastmesh.db'
-    slot.promise = createStore(dbPath).catch((err) => {
-      slot.promise = null
-      throw err
-    })
+    slot.promise = Promise.resolve()
+      .then(() => {
+        const config = validateStartupConfig(process.env)
+        return config.kind === 'postgresql'
+          ? createPostgresStore(config.url)
+          : createSqliteStore(config.path)
+      })
+      .catch((err) => {
+        slot.promise = null
+        throw err
+      })
   }
   return slot.promise
 }

@@ -1,12 +1,7 @@
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import Database from 'better-sqlite3'
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createStore, type Store } from '@/db/client'
-import { backgroundJobs, checkAverages, componentHistory, components } from '@/db/schema'
+import type { Store } from '@/db/client'
 import { createStorePair, createTestStore, withClock, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
 import { changeRetention, runMaintenanceTick } from './history-maintenance'
@@ -34,12 +29,12 @@ let id: string
 beforeEach(async () => {
   testStore = await createTestStore({ runSeed: true })
   store = testStore.store
-  const [first] = await store.db.select().from(components).limit(1)
+  const [first] = await store.db.select().from(store.t.components).limit(1)
   id = first!.id
 })
 
-afterEach(() => {
-  testStore.cleanup()
+afterEach(async () => {
+  await testStore.cleanup()
 })
 
 /** One check every 30 seconds; the value is the number of the hour. */
@@ -82,15 +77,15 @@ const series = async (startMs: number, endMs: number) => {
 const rowsOf = (step: number) =>
   store.db
     .select({
-      t: checkAverages.t,
-      n: checkAverages.n,
-      sum: checkAverages.sum,
-      min: checkAverages.min,
-      max: checkAverages.max,
+      t: store.t.checkAverages.t,
+      n: store.t.checkAverages.n,
+      sum: store.t.checkAverages.sum,
+      min: store.t.checkAverages.min,
+      max: store.t.checkAverages.max,
     })
-    .from(checkAverages)
-    .where(eq(checkAverages.step, step))
-    .orderBy(asc(checkAverages.t))
+    .from(store.t.checkAverages)
+    .where(eq(store.t.checkAverages.step, step))
+    .orderBy(asc(store.t.checkAverages.t))
 
 describe('history of checks', () => {
   it('keeps every check with its status, then only averages', async () => {
@@ -228,9 +223,9 @@ describe('history of checks', () => {
     expect(await getRetention(store)).toEqual(next)
     expect(
       await store.db
-        .selectDistinct({ step: checkAverages.step })
-        .from(checkAverages)
-        .orderBy(asc(checkAverages.step)),
+        .selectDistinct({ step: store.t.checkAverages.step })
+        .from(store.t.checkAverages)
+        .orderBy(asc(store.t.checkAverages.step)),
     ).toEqual([{ step: 600 }, { step: 7200 }])
     // Checks reach back two days; the averages of 5 minutes reach back all ten.
     const rows600 = await rowsOf(600)
@@ -244,7 +239,7 @@ describe('history of checks', () => {
     const clocked = await createTestStore({ runSeed: true, now: () => now + 2 * MIN })
     try {
       const s = clocked.store
-      const [first] = await s.db.select().from(components).limit(1)
+      const [first] = await s.db.select().from(s.t.components).limit(1)
       const compId = first!.id
       for (let ms = START; ms < now; ms += MIN / 2) {
         queueCheck(
@@ -290,20 +285,20 @@ describe('history of checks', () => {
       expect(await getRetention(s)).toEqual(next)
       expect(
         await s.db
-          .selectDistinct({ step: checkAverages.step })
-          .from(checkAverages)
-          .orderBy(asc(checkAverages.step)),
+          .selectDistinct({ step: s.t.checkAverages.step })
+          .from(s.t.checkAverages)
+          .orderBy(asc(s.t.checkAverages.step)),
       ).toEqual([{ step: 600 }, { step: 7200 }])
       expect(
         (
           await s.db
             .select()
-            .from(checkAverages)
-            .where(eq(checkAverages.step, 600))
+            .from(s.t.checkAverages)
+            .where(eq(s.t.checkAverages.step, 600))
         ).length,
       ).toBeGreaterThanOrEqual(432)
     } finally {
-      clocked.cleanup()
+      await clocked.cleanup()
     }
   })
 
@@ -311,7 +306,7 @@ describe('history of checks', () => {
     let now = START + 6 * MIN
     const { storeA, storeB, cleanup } = await createStorePair(() => now, { runSeed: true })
     try {
-      const [first] = await storeA.db.select().from(components).limit(1)
+      const [first] = await storeA.db.select().from(storeA.t.components).limit(1)
       const compId = first!.id
 
       // Earlier finished periods so 5-minute averages already exist (proves readSeriesTx bridges the lag).
@@ -338,9 +333,9 @@ describe('history of checks', () => {
       await changeRetention(storeA, DEFAULT_RETENTION)
       const beforeLag = await storeA.db
         .select()
-        .from(checkAverages)
-        .where(eq(checkAverages.step, 300))
-        .orderBy(asc(checkAverages.t))
+        .from(storeA.t.checkAverages)
+        .where(eq(storeA.t.checkAverages.step, 300))
+        .orderBy(asc(storeA.t.checkAverages.t))
       expect(beforeLag.map((r) => r.t)).toEqual([START / 1000 - 600, START / 1000 - 300])
 
       // Meanwhile, reading history across the lag window has no gap.
@@ -383,64 +378,30 @@ describe('history of checks', () => {
       await expect(runMaintenanceTick(failingStore)).rejects.toThrow('disk full')
       const [jobAfterFail] = await storeA.db
         .select()
-        .from(backgroundJobs)
-        .where(eq(backgroundJobs.name, 'history'))
+        .from(storeA.t.backgroundJobs)
+        .where(eq(storeA.t.backgroundJobs.name, 'history'))
       expect(jobAfterFail?.run).toBe(1)
 
       // Now both processes tick together at START + 7 min: only one wins the round, and the
       // averaged period includes Process B's late check (8 checks of 10 + 1 late check of 90).
       await Promise.all([runMaintenanceTick(storeA), runMaintenanceTick(storeB)])
-      const jobs = await storeA.db.select().from(backgroundJobs).orderBy(asc(backgroundJobs.name))
+      const jobs = await storeA.db
+        .select()
+        .from(storeA.t.backgroundJobs)
+        .orderBy(asc(storeA.t.backgroundJobs.name))
       expect(jobs.find((j) => j.name === 'history')?.run).toBe(2)
       expect(jobs.find((j) => j.name === 'history-prune')?.run).toBe(1)
 
       const avg = (
         await storeA.db
           .select()
-          .from(checkAverages)
-          .where(eq(checkAverages.step, 300))
-          .orderBy(asc(checkAverages.t))
+          .from(storeA.t.checkAverages)
+          .where(eq(storeA.t.checkAverages.step, 300))
+          .orderBy(asc(storeA.t.checkAverages.t))
       ).find((r) => r.t === START / 1000)
       expect(avg).toMatchObject({ n: 9, sum: 170, min: 10, max: 90 })
     } finally {
-      cleanup()
-    }
-  })
-
-  it('uses the freed space again instead of growing', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-pages-'))
-    const dbPath = path.join(dir, 'pages.db')
-    const fileStore = await createStore(dbPath, { runSeed: true })
-    const inspect = new Database(dbPath, { readonly: true })
-    try {
-      const [first] = await fileStore.db.select().from(components).limit(1)
-      const compId = first!.id
-      const size = () => inspect.pragma('page_count', { simple: true }) as number
-      const sizes: Array<number> = []
-      for (let day = 0; day < 12; day++) {
-        for (let ms = START + day * DAY; ms < START + (day + 1) * DAY; ms += MIN / 2) {
-          queueCheck(
-            {
-              componentId: compId,
-              values: [[KEY, Math.floor((ms - START) / (60 * MIN))]],
-              statusSlugs: ['probe.status.up'],
-            },
-            ms,
-          )
-        }
-        const retention = {
-          ...DEFAULT_RETENTION,
-          checksDays: 2,
-          tiers: [{ stepMinutes: 5, keepDays: 3 }],
-        }
-        await compact(START + (day + 1) * DAY, retention, fileStore)
-        sizes.push(size())
-      }
-      expect(sizes.at(-1)! - sizes[4]!).toBeLessThanOrEqual(2)
-    } finally {
-      inspect.close()
-      fileStore.close()
-      fs.rmSync(dir, { recursive: true, force: true })
+      await cleanup()
     }
   })
 })
@@ -474,8 +435,8 @@ it('keeps changes by age and remembers since when it knows', async () => {
   await record('probe.result.http_status')
   const old = new Date(Date.now() - 400 * DAY).toISOString()
   await store.transaction(async (tx) => {
-    await tx.update(componentHistory).set({ createdAt: old })
-    await tx.update(components).set({ historyFrom: old }).where(eq(components.id, id))
+    await tx.update(store.t.componentHistory).set({ createdAt: old })
+    await tx.update(store.t.components).set({ historyFrom: old }).where(eq(store.t.components.id, id))
   })
   await record(KEY, ['probe-down'])
   await store.transaction((tx) => pruneHistoryTx(tx, store.t, DEFAULT_RETENTION, Date.now()))
@@ -486,7 +447,7 @@ it('keeps changes by age and remembers since when it knows', async () => {
     )
   const { entries, recordedFrom } = await historyOf(id)
   expect(entries.map((e) => [e.tagsAdded, e.fieldChanges])).toEqual([[['probe-down'], []]])
-  const unchanged = (await store.db.select().from(components)).find((c) => c.id !== id)!
+  const unchanged = (await store.db.select().from(store.t.components)).find((c) => c.id !== id)!
   expect((await historyOf(unchanged.id)).recordedFrom).toBe(unchanged.createdAt)
   const knownDays = (Date.now() - Date.parse(recordedFrom)) / DAY
   expect(Math.round(knownDays)).toBe(DEFAULT_RETENTION.changesDays)

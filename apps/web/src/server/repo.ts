@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/client'
 import * as schema from '@/db/schema'
@@ -370,7 +370,7 @@ function parseTagComputedRuleJson(raw: string | null): TagComputedRule | null {
   }
 }
 
-function mapTagRow(row: typeof schema.tags.$inferSelect): TagItem {
+function mapTagRow(row: Tables['tags']['$inferSelect']): TagItem {
   return {
     id: row.id,
     scope: row.scope,
@@ -408,7 +408,7 @@ function parseComputedRuleJson(raw: string | null): ComputedFieldRule | null {
 }
 
 function mapTagScheduleRow(
-  row: typeof schema.tagSchedules.$inferSelect,
+  row: Tables['tagSchedules']['$inferSelect'],
 ): TagScheduleItem {
   return {
     id: row.id,
@@ -427,7 +427,7 @@ function mapTagScheduleRow(
 }
 
 function mapCustomFieldRow(
-  row: typeof schema.customFields.$inferSelect,
+  row: Tables['customFields']['$inferSelect'],
 ): CustomFieldDef {
   let options: Array<string> = []
   try {
@@ -452,7 +452,7 @@ function mapCustomFieldRow(
   }
 }
 
-function mapGraphRow(row: typeof schema.graphs.$inferSelect): GraphItem {
+function mapGraphRow(row: Tables['graphs']['$inferSelect']): GraphItem {
   return {
     id: row.id,
     slug: row.slug,
@@ -465,7 +465,7 @@ function mapGraphRow(row: typeof schema.graphs.$inferSelect): GraphItem {
 }
 
 function mapComponentRow(
-  row: typeof schema.components.$inferSelect,
+  row: Tables['components']['$inferSelect'],
   tagIds: ReadonlyArray<string>,
 ): ComponentItem {
   return {
@@ -487,7 +487,7 @@ function mapComponentRow(
 }
 
 function mapDependencyRow(
-  row: typeof schema.dependencies.$inferSelect,
+  row: Tables['dependencies']['$inferSelect'],
   tagIds: ReadonlyArray<string>,
 ): DependencyItem {
   return {
@@ -503,7 +503,7 @@ function mapDependencyRow(
 }
 
 function mapEventRow(
-  row: typeof schema.downtimeEvents.$inferSelect,
+  row: Tables['downtimeEvents']['$inferSelect'],
 ): DowntimeEventItem {
   return {
     id: row.id,
@@ -522,7 +522,7 @@ function mapEventRow(
 }
 
 function mapSubscriptionRow(
-  row: typeof schema.subscriptions.$inferSelect,
+  row: Tables['subscriptions']['$inferSelect'],
 ): SubscriptionItem {
   return {
     id: row.id,
@@ -556,7 +556,7 @@ function parseFieldChangesJson(raw: string): ReadonlyArray<FieldChange> {
 }
 
 function mapHistoryRow(
-  row: typeof schema.componentHistory.$inferSelect,
+  row: Tables['componentHistory']['$inferSelect'],
 ): ComponentHistoryEntry {
   return {
     id: row.id,
@@ -720,23 +720,31 @@ async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<Readonl
     .select()
     .from(t.tags)
     .where(eq(t.tags.graphId, graphId))
-    .orderBy(asc(t.tags.scope), asc(t.tags.name))
+    .orderBy(asc(t.tags.scope), asc(t.tags.name), asc(t.tags.slug))
   return rows.map(mapTagRow)
 }
 
 // The readers of components and dependencies need two queries, so only inside a transaction do an
-// item and its tags come from the same moment.
+// item and its tags come from the same moment. They name their order, because PostgreSQL returns a
+// row in another place after each update, and the automatic layout of the map follows the order.
+// Dependencies come in the order they were added: an import gives all of them the same time.
+// SQLite numbers its rows in `rowid`, and the first PostgreSQL migration adds a column like it.
 async function readComponents(
   db: ReadDb,
   t: Tables,
   graphId: string,
 ): Promise<ReadonlyArray<ComponentItem>> {
-  const rows = await db.select().from(t.components).where(eq(t.components.graphId, graphId))
+  const rows = await db
+    .select()
+    .from(t.components)
+    .where(eq(t.components.graphId, graphId))
+    .orderBy(asc(t.components.slug))
   if (rows.length === 0) return []
   const joinRows = await db
     .select()
     .from(t.componentTags)
     .where(inArray(t.componentTags.componentId, rows.map((r) => r.id)))
+    .orderBy(asc(t.componentTags.tagId))
   const tagsByComp = groupTagIds(joinRows, (j) => j.componentId)
   return rows.map((r) => mapComponentRow(r, tagsByComp.get(r.id) ?? []))
 }
@@ -746,12 +754,17 @@ async function readDependencies(
   t: Tables,
   graphId: string,
 ): Promise<ReadonlyArray<DependencyItem>> {
-  const rows = await db.select().from(t.dependencies).where(eq(t.dependencies.graphId, graphId))
+  const rows = await db
+    .select()
+    .from(t.dependencies)
+    .where(eq(t.dependencies.graphId, graphId))
+    .orderBy(sql`rowid`)
   if (rows.length === 0) return []
   const joinRows = await db
     .select()
     .from(t.dependencyTags)
     .where(inArray(t.dependencyTags.dependencyId, rows.map((r) => r.id)))
+    .orderBy(asc(t.dependencyTags.tagId))
   const tagsByDep = groupTagIds(joinRows, (j) => j.dependencyId)
   return rows.map((r) => mapDependencyRow(r, tagsByDep.get(r.id) ?? []))
 }
@@ -767,6 +780,7 @@ async function readComponentById(
     .select({ tagId: t.componentTags.tagId })
     .from(t.componentTags)
     .where(eq(t.componentTags.componentId, id))
+    .orderBy(asc(t.componentTags.tagId))
   return mapComponentRow(
     row,
     joinRows.map((j) => j.tagId),
@@ -817,7 +831,7 @@ async function readGraphState(
     .select()
     .from(t.customFields)
     .where(eq(t.customFields.graphId, graphId))
-    .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
+    .orderBy(asc(t.customFields.scope), asc(t.customFields.label), asc(t.customFields.key))
   const components = await readComponents(db, t, graphId)
   const dependencies = await readDependencies(db, t, graphId)
   const compIds = components.map((c) => c.id)
@@ -827,7 +841,7 @@ async function readGraphState(
           .select()
           .from(t.downtimeEvents)
           .where(inArray(t.downtimeEvents.componentId, compIds))
-          .orderBy(desc(t.downtimeEvents.startsAt))
+          .orderBy(desc(t.downtimeEvents.startsAt), asc(t.downtimeEvents.id))
       : []
   const scheduleRows =
     compIds.length > 0
@@ -835,7 +849,7 @@ async function readGraphState(
           .select()
           .from(t.tagSchedules)
           .where(inArray(t.tagSchedules.componentId, compIds))
-          .orderBy(asc(t.tagSchedules.startsAt))
+          .orderBy(asc(t.tagSchedules.startsAt), asc(t.tagSchedules.id))
       : []
   const subRows =
     userSub !== undefined && compIds.length > 0
@@ -898,6 +912,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.componentTags.tagId })
             .from(t.componentTags)
             .where(eq(t.componentTags.componentId, row.id))
+            .orderBy(asc(t.componentTags.tagId))
           const component = mapComponentRow(
             row,
             joinRows.map((j) => j.tagId),
@@ -1024,6 +1039,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.dependencyTags.tagId })
             .from(t.dependencyTags)
             .where(eq(t.dependencyTags.dependencyId, id))
+            .orderBy(asc(t.dependencyTags.tagId))
           const dependency = mapDependencyRow(
             depRow,
             depTagRows.map((j) => j.tagId),
@@ -1199,8 +1215,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     getGraphState: (slugOrId, userSub) =>
       Effect.tryPromise({
         try: () =>
-          // Uses the writer queue so a concurrent replaceGraph cannot commit halfway through the reads.
-          store.transaction(async (tx) => {
+          store.snapshot(async (tx) => {
             const selected = pickGraph(await readGraphs(tx, t), slugOrId)
             return { ...selected, ...(await readGraphState(tx, t, selected.graph.id, userSub)) }
           }),
@@ -1546,6 +1561,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.dependencyTags.tagId })
             .from(t.dependencyTags)
             .where(eq(t.dependencyTags.dependencyId, id))
+            .orderBy(asc(t.dependencyTags.tagId))
           return mapDependencyRow(
             row,
             joinRows.map((j) => j.tagId),
@@ -1630,6 +1646,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               .select({ tagId: t.dependencyTags.tagId })
               .from(t.dependencyTags)
               .where(eq(t.dependencyTags.dependencyId, input.id))
+              .orderBy(asc(t.dependencyTags.tagId))
             return mapDependencyRow(
               updated,
               joinRows.map((j) => j.tagId),
@@ -2229,7 +2246,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     listComponentHistory: (target, limit = 100) =>
       Effect.tryPromise({
         try: () =>
-          store.transaction(async (tx) => {
+          store.snapshot(async (tx) => {
             const wanted =
               'id' in target
                 ? eq(t.components.id, target.id)
@@ -2264,7 +2281,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     getGraphHistory: ({ graph: slugOrId, period: input, keys }) =>
       Effect.tryPromise({
         try: () => {
-          const read = async (tx: TxDb) => {
+          const read = async (tx: ReadDb) => {
             const { graph } = pickGraph(await readGraphs(tx, t), slugOrId)
             const components = await readComponents(tx, t, graph.id)
             const componentIds = components.map((c) => c.id)
@@ -2278,7 +2295,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               series: await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
             }
           }
-          return keys.length === 0 ? store.transaction(read) : withAllChecks(store, read)
+          return keys.length === 0 ? store.snapshot(read) : withAllChecks(store, read)
         },
         catch: notFoundOr('Failed to load the history of a graph'),
       }),

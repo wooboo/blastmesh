@@ -115,7 +115,7 @@ function warnAboutDeprecatedFields(
     reportedDeprecations.add(field)
     const more = users.length > 5 ? ` and ${users.length - 5} more` : ''
     logger.warn(
-      `[probe] deprecated: the field "${field}" stops working in 0.3.0, use ${replacement} instead (${users.slice(0, 5).join(', ')}${more})`,
+      `[probe] deprecated: the field "${field}" stops working in 0.4.0, use ${replacement} instead (${users.slice(0, 5).join(', ')}${more})`,
     )
   }
 }

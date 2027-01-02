@@ -1,7 +1,6 @@
 import crypto from 'node:crypto'
 import { and, asc, desc, eq, gt, inArray, lt, lte, notInArray, sql } from 'drizzle-orm'
 import type { Store, Tables, TxDb } from '@/db/client'
-import type * as schema from '@/db/schema'
 import type { AlertMessage } from '@/domain/alert-routing'
 import type { AlertState, IncidentState } from '@/domain/alerts'
 import type { SaveAlertRecipientInput } from '@/domain/schema'
@@ -59,7 +58,7 @@ export async function readAlertSnapshot(store: Store): Promise<{
   readonly states: ReadonlyArray<AlertState>
   readonly incidents: ReadonlyArray<IncidentState>
 }> {
-  return store.transaction(async (tx) => {
+  return store.snapshot(async (tx) => {
     const { t } = store
     const states = await tx.select().from(t.alertStates).orderBy(asc(t.alertStates.since))
     const incidents = await tx
@@ -70,11 +69,11 @@ export async function readAlertSnapshot(store: Store): Promise<{
   })
 }
 
-export type RecipientRow = typeof schema.alertRecipients.$inferSelect
+export type RecipientRow = Tables['alertRecipients']['$inferSelect']
 
 export async function listRecipientRows(store: Store): Promise<ReadonlyArray<RecipientRow>> {
   const { db, t } = store
-  return db.select().from(t.alertRecipients).orderBy(asc(t.alertRecipients.name))
+  return db.select().from(t.alertRecipients).orderBy(asc(t.alertRecipients.name), asc(t.alertRecipients.id))
 }
 
 export async function saveRecipientRow(
@@ -376,7 +375,7 @@ export async function pruneNotifications(store: Store): Promise<boolean> {
   })
 }
 
-const deliveryRecord = (d: typeof schema.alertDeliveries.$inferSelect) => ({
+const deliveryRecord = (d: Tables['alertDeliveries']['$inferSelect']) => ({
   channel: d.channel,
   status: d.status,
   attempts: d.attempts,
@@ -401,7 +400,7 @@ export async function listNotifications(
   store: Store,
   limit = 50,
 ): Promise<ReadonlyArray<NotificationRecord>> {
-  return store.transaction(async (tx) => {
+  return store.snapshot(async (tx) => {
     const { t } = store
     const rows = await tx
       .select()

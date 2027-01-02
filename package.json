@@ -16,8 +16,7 @@
     "start:web": "pnpm --filter @blastmesh/web start",
     "start:probe": "pnpm --filter @blastmesh/probe start",
     "probe:once": "PROBE_ONCE=true pnpm --filter @blastmesh/probe start",
-    "db:generate": "pnpm --filter @blastmesh/web db:generate",
-    "db:migrate": "pnpm --filter @blastmesh/web db:migrate"
+    "db:generate": "pnpm --filter @blastmesh/web db:generate"
   },
   "devDependencies": {
     "@commitlint/cli": "21.3.0",
