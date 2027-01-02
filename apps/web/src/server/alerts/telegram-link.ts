@@ -87,8 +87,7 @@ export async function checkTelegramJoinLink(
     .select({ expiresAt: t.telegramCodes.expiresAt })
     .from(t.telegramCodes)
     .where(eq(t.telegramCodes.code, code))
-  const nowIso = new Date(await store.dialect.now(db)).toISOString()
-  if (!row || row.expiresAt <= nowIso) return { state: 'expired' }
+  if (!row || Date.parse(row.expiresAt) <= (await store.dialect.now(db))) return { state: 'expired' }
   // The newest 100 messages: strangers writing to the bot cannot hide the code for long.
   const updates = await callTelegram('getUpdates?offset=-100&limit=100')
   for (const update of Array.isArray(updates) ? updates : []) {

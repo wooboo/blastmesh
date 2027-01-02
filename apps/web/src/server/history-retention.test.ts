@@ -1,12 +1,11 @@
 import { asc, eq } from 'drizzle-orm'
 import { Effect } from 'effect'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Store } from '@/db/client'
 import { createStorePair, createTestStore, withClock, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
 import {
   changeRetention,
-  checkFlushIntervalMs,
   runMaintenanceTick,
   startHistoryMaintenance,
   stopHistoryMaintenance,
@@ -14,6 +13,7 @@ import {
 import {
   flushChecks,
   getRetention,
+  hasPendingChecks,
   listChecksTx,
   pruneHistoryTx,
   queueCheck,
@@ -411,31 +411,31 @@ describe('history of checks', () => {
     }
   })
 
-  it('flushes waiting checks every 5 s on PostgreSQL and keeps 60 s on SQLite', () => {
-    expect(checkFlushIntervalMs('postgresql')).toBe(5_000)
-    expect(checkFlushIntervalMs('sqlite')).toBe(60_000)
-
-    stopHistoryMaintenance()
+  it.each([
+    ['postgresql', 5_000],
+    ['sqlite', 60_000],
+  ] as const)('writes the waiting checks on %s every %d ms', async (kind, interval) => {
     const g = globalThis as Record<string, unknown>
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 200))
+    g['__blastmesh_store_promise__'] = { promise: Promise.resolve(store) }
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     try {
-      startHistoryMaintenance('sqlite')
-      const sqliteTimers = g['__blastmesh_history_maintenance__'] as {
-        maintenance: unknown
-        flush: unknown
-      }
-      expect(sqliteTimers.maintenance).toBeTruthy()
-      expect(sqliteTimers.flush).toBeNull()
+      startHistoryMaintenance(kind)
+      await settle()
+      queueCheck({ componentId: id, values: [[KEY, 1]], statusSlugs: [] }, START)
 
-      stopHistoryMaintenance()
-      startHistoryMaintenance('postgresql')
-      const pgTimers = g['__blastmesh_history_maintenance__'] as {
-        maintenance: unknown
-        flush: unknown
-      }
-      expect(pgTimers.maintenance).toBeTruthy()
-      expect(pgTimers.flush).toBeTruthy()
+      vi.advanceTimersByTime(interval - 1)
+      await settle()
+      expect(hasPendingChecks()).toBe(true)
+
+      vi.advanceTimersByTime(1)
+      await settle()
+      expect(hasPendingChecks()).toBe(false)
+      expect(await store.db.select().from(store.t.checks)).toHaveLength(1)
     } finally {
       stopHistoryMaintenance()
+      vi.useRealTimers()
+      delete g['__blastmesh_store_promise__']
     }
   })
 })

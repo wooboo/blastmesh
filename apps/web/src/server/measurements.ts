@@ -42,7 +42,7 @@ export function hasPendingChecks(): boolean {
 
 /**
  * Keeps one check in memory until the next flush. Writing each on its own would rewrite the same
- * page of the database again and again. A crash loses a minute of checks, but no change of a status.
+ * page of the database again and again. A crash loses the waiting checks, but no change of a status.
  */
 export function queueCheck(check: CheckToQueue, nowMs: number = Date.now()): void {
   const { queue } = pendingState()

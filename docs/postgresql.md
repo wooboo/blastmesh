@@ -24,6 +24,7 @@ interface Store {
   transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
   snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
   dialect: { now; usedBytes; isUniqueViolation }     // what SQL cannot express the same way
+  liveUpdates: { send; listen; stop } | null         // NOTIFY and LISTEN, null on SQLite
   close: () => Promise<void>                         // SQLite also folds the WAL on process exit
 }
 ```

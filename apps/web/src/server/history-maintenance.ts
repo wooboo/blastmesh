@@ -24,11 +24,6 @@ interface MaintenanceTimers {
   flush: ReturnType<typeof setInterval> | null
 }
 
-/** How often a process writes its waiting checks: every 5 s on PostgreSQL, once a minute on SQLite. */
-export function checkFlushIntervalMs(kind: DatabaseConfig['kind']): number {
-  return kind === 'postgresql' ? POSTGRES_FLUSH_MS : FLUSH_MS
-}
-
 /** New levels are averaged from the old ones before those are deleted, all up to the same time. */
 export async function changeRetention(
   store: Store,
@@ -93,8 +88,7 @@ export function startHistoryMaintenance(kind: DatabaseConfig['kind']): void {
   maintenance.unref()
 
   let flush: ReturnType<typeof setInterval> | null = null
-  const flushInterval = checkFlushIntervalMs(kind)
-  if (flushInterval < FLUSH_MS) {
+  if (kind === 'postgresql') {
     let flushing = false
     const flushTick = async () => {
       if (flushing || !hasPendingChecks()) return
@@ -107,7 +101,7 @@ export function startHistoryMaintenance(kind: DatabaseConfig['kind']): void {
         flushing = false
       }
     }
-    flush = setInterval(() => void flushTick(), flushInterval)
+    flush = setInterval(() => void flushTick(), POSTGRES_FLUSH_MS)
     flush.unref()
   }
 

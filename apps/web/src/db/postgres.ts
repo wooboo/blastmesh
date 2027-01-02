@@ -187,6 +187,7 @@ function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
         return
       }
       connected = true
+      if (attempt > 0) console.log('[realtime] PostgreSQL listener is connected again')
       attempt = 0
       onConnectCb?.()
     } catch (err) {
