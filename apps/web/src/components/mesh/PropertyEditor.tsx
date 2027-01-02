@@ -185,6 +185,14 @@ function ValueFieldRow({
   )
 }
 
+interface ShownEntry {
+  readonly key: string
+  readonly value: CustomFieldValue
+  readonly def: CustomFieldDef | null
+  readonly label: string
+  readonly editType: CustomFieldType
+}
+
 export interface PropertyEditorProps {
   readonly scope: TagScope
   readonly values: CustomFieldsMap
@@ -217,7 +225,7 @@ export function PropertyEditor({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const [editKeys, setEditKeys] = useState<ReadonlyArray<string>>([])
+  const [editEntries, setEditEntries] = useState<ReadonlyArray<ShownEntry>>([])
   const [editInitialRaw, setEditInitialRaw] = useState<Record<string, string | boolean>>({})
   const [editRaw, setEditRaw] = useState<Record<string, string | boolean>>({})
   const [removedKeys, setRemovedKeys] = useState<ReadonlySet<string>>(() => new Set())
@@ -248,7 +256,7 @@ export function PropertyEditor({
   )
   const defByKey = useMemo(() => new Map(scopeDefs.map((f) => [f.key, f])), [scopeDefs])
 
-  const shownEntries = useMemo(
+  const shownEntries = useMemo<ReadonlyArray<ShownEntry>>(
     () =>
       Object.entries(values).flatMap(([key, value]) => {
         if (value === undefined) return []
@@ -287,7 +295,7 @@ export function PropertyEditor({
     for (const entry of shownEntries) {
       initialRaw[entry.key] = entry.editType === 'boolean' ? entry.value === true : String(entry.value)
     }
-    setEditKeys(shownEntries.map((e) => e.key))
+    setEditEntries(shownEntries)
     setEditInitialRaw(initialRaw)
     setEditRaw({ ...initialRaw })
     setRemovedKeys(new Set())
@@ -338,13 +346,11 @@ export function PropertyEditor({
     const patch: Record<string, CustomFieldValue | null> = {}
     for (const key of removedKeys) patch[key] = null
 
-    for (const key of editKeys) {
+    for (const { key, label, editType } of editEntries) {
       if (removedKeys.has(key)) continue
       const raw = editRaw[key] ?? ''
       if (raw === editInitialRaw[key]) continue
-      const def = defByKey.get(key) ?? null
-      const fieldType = def ? def.fieldType : inferUndefinedEditType(values[key] ?? '')
-      const parsed = parseFieldValue(fieldType, raw, def ? def.label : parseFieldKey(key).leaf, true)
+      const parsed = parseFieldValue(editType, raw, label, true)
       if (!parsed.ok) {
         setError(parsed.message)
         return
@@ -451,24 +457,7 @@ export function PropertyEditor({
     }
   }
 
-  const editGroups = useMemo(
-    () =>
-      groupFieldsByPrefix(
-        editKeys.map((key) => {
-          const def = defByKey.get(key) ?? null
-          const initialRaw = editInitialRaw[key]
-          const editType: CustomFieldType = def
-            ? def.fieldType
-            : typeof initialRaw === 'boolean'
-              ? 'boolean'
-              : typeof values[key] === 'number'
-                ? 'number'
-                : 'text'
-          return { key, def, label: def ? def.label : parseFieldKey(key).leaf, editType }
-        }),
-      ),
-    [editKeys, editInitialRaw, defByKey, values],
-  )
+  const editGroups = useMemo(() => groupFieldsByPrefix(editEntries), [editEntries])
 
   const wrapForm = (body: React.ReactNode, onSubmit: () => Promise<void>) =>
     nestedInForm ? (
@@ -597,7 +586,7 @@ export function PropertyEditor({
                         ))}
                       </SelectContent>
                     </Select>
-                    {!selectedDef && selectedDefKey !== '' && (
+                    {!busy && !selectedDef && selectedDefKey !== '' && (
                       <p className="text-[11px] text-muted-foreground">That field is now set. Choose another field.</p>
                     )}
                   </div>
