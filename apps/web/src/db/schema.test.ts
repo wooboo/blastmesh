@@ -35,11 +35,6 @@ const _assertSelectRows: Record<TableKeys, true> = null as unknown as _SameSelec
 const _assertInsertRows: Record<TableKeys, true> = null as unknown as _SameInsertRows
 void [_assertTableKeys, _assertSelectRows, _assertInsertRows]
 
-function normalizeDefault(value: unknown): unknown {
-  if (value === undefined) return undefined
-  return value
-}
-
 describe('SQLite and PostgreSQL schema parity', () => {
   it('describes the exact same tables, columns, nullability, defaults, keys, indexes, and foreign keys', () => {
     const pgKeys = Object.keys(pgSchema).sort()
@@ -59,7 +54,7 @@ describe('SQLite and PostgreSQL schema parity', () => {
         primary: c.primary,
         isUnique: c.isUnique,
         hasDefault: c.hasDefault,
-        default: normalizeDefault(c.default),
+        default: c.default,
       }))
       const sqliteCols = sqliteCfg.columns.map((c) => ({
         name: c.name,
@@ -67,7 +62,7 @@ describe('SQLite and PostgreSQL schema parity', () => {
         primary: c.primary,
         isUnique: c.isUnique,
         hasDefault: c.hasDefault,
-        default: normalizeDefault(c.default),
+        default: c.default,
       }))
       expect(pgCols, `columns of ${pgCfg.name}`).toEqual(sqliteCols)
 

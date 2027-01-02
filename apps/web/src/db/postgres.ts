@@ -13,6 +13,7 @@ import { seedIfEmpty } from './seed'
 /** Advisory lock key shared by migrations and write transactions. */
 export const PG_WRITE_LOCK_KEY = 1_651_269_987
 
+/** Ends a write transaction whose server vanished, so that it does not keep the lock. */
 const IDLE_IN_TX_TIMEOUT_MS = 30_000
 const CONNECTION_TIMEOUT_MS = 10_000
 
@@ -54,7 +55,12 @@ export function buildPostgresStore(
         try {
           return await db.transaction(
             async (tx) => {
-              await tx.execute(sql.raw(`SELECT pg_advisory_xact_lock(${PG_WRITE_LOCK_KEY})`))
+              // The timeout is set here because PgBouncer refuses it as a connection option.
+              await tx.execute(
+                sql.raw(
+                  `SELECT set_config('idle_in_transaction_session_timeout', '${IDLE_IN_TX_TIMEOUT_MS}', true), pg_advisory_xact_lock(${PG_WRITE_LOCK_KEY})`,
+                ),
+              )
               return inTx.run(scope, () => f(tx as unknown as TxDb))
             },
             { isolationLevel: 'read committed' },
@@ -114,15 +120,12 @@ export async function createPostgresStore(
   const pool = new Pool({
     connectionString: url,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
-    idle_in_transaction_session_timeout: IDLE_IN_TX_TIMEOUT_MS,
     // Lets Node's beforeExit fire on SIGTERM so waiting checks flush before shutdown.
     allowExitOnIdle: true,
   })
-  pool.on('error', (err) => {
-    console.error('[db] idle PostgreSQL client error:', err.message)
-  })
-  // pg-pool detaches its idle listener while a client is checked out, so every client needs its
-  // own error handler to avoid crashing if the server drops it mid-transaction.
+  // The pool reports errors of idle clients only. A client that the server drops in the middle of a
+  // transaction would crash the process, so each has a listener, and the pool's stays silent.
+  pool.on('error', () => {})
   pool.on('connect', (client) => {
     client.on('error', (err) => {
       console.error('[db] PostgreSQL client error:', err.message)
@@ -142,19 +145,13 @@ export async function createPostgresStore(
 
     if (fs.existsSync(migrationsFolder)) {
       const client = await pool.connect()
-      let locked = false
       try {
         await client.query(`SELECT pg_advisory_lock(${PG_WRITE_LOCK_KEY})`)
-        locked = true
         const migrationDb = drizzle(client, { schema: pgSchema })
         await migrate(migrationDb, { migrationsFolder })
       } finally {
-        if (locked) {
-          await client
-            .query(`SELECT pg_advisory_unlock(${PG_WRITE_LOCK_KEY})`)
-            .catch(() => {})
-        }
-        client.release()
+        // Closes the connection, which also gives the lock back.
+        client.release(true)
       }
     }
 

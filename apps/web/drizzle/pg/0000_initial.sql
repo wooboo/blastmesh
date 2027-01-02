@@ -261,6 +261,8 @@ CREATE UNIQUE INDEX "subscriptions_user_component_idx" ON "subscriptions" USING 
 CREATE INDEX "tag_schedules_comp_starts_idx" ON "tag_schedules" USING btree ("component_id","starts_at");--> statement-breakpoint
 CREATE INDEX "tag_schedules_window_idx" ON "tag_schedules" USING btree ("starts_at","ends_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "tags_graph_scope_slug_idx" ON "tags" USING btree ("graph_id","scope","slug");--> statement-breakpoint
+-- Dependencies are listed in the order they were added. SQLite has this column in every table.
+ALTER TABLE "dependencies" ADD COLUMN "rowid" bigint GENERATED ALWAYS AS IDENTITY;--> statement-breakpoint
 INSERT INTO "graphs" ("id", "slug", "name", "description", "layout_mode", "created_at", "updated_at")
 VALUES ('graph-default', 'default', 'Default Graph', 'Primary dependency and downtime impact map.', 'dagre-lr', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
 ON CONFLICT DO NOTHING;

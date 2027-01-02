@@ -154,6 +154,7 @@ export const componentTags = pgTable(
   ],
 )
 
+// The first migration also adds `rowid`, which SQLite has in every table, for the order of adding.
 export const dependencies = pgTable(
   'dependencies',
   {

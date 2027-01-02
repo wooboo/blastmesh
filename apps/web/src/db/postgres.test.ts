@@ -236,7 +236,7 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
   )
 
   it.skipIf(isPglite())(
-    'sets idle_in_transaction_session_timeout to 30 s and survives a terminated idle connection',
+    'ends write transactions that stay idle for 30 s and survives a terminated idle connection',
     async () => {
       const adminUrl = testDatabaseUrl()!
       const tempDb = await createTempPostgresDatabase(adminUrl)
@@ -245,11 +245,13 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
       const store = await createPostgresStore(tempDb.url, { runSeed: false })
       cleanups.push(() => store.close())
 
-      const [timeoutRow] = await store.db
-        .select({
-          timeout: sql<string>`current_setting('idle_in_transaction_session_timeout')`,
-        })
-        .from(sql`(values (1)) as _cfg`)
+      const [timeoutRow] = await store.transaction((tx) =>
+        tx
+          .select({
+            timeout: sql<string>`current_setting('idle_in_transaction_session_timeout')`,
+          })
+          .from(sql`(values (1)) as _cfg`),
+      )
       expect(timeoutRow?.timeout).toBe('30s')
 
       const [pidRow] = await store.db
@@ -269,10 +271,7 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
 
         // Wait for the pool's idle client error event to arrive and be handled.
         await vi.waitFor(() => {
-          expect(errSpy).toHaveBeenCalledWith(
-            '[db] idle PostgreSQL client error:',
-            expect.any(String),
-          )
+          expect(errSpy).toHaveBeenCalledWith('[db] PostgreSQL client error:', expect.any(String))
         })
 
         // Subsequent queries open a fresh connection cleanly.

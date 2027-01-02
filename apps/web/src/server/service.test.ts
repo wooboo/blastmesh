@@ -574,7 +574,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
     }
   })
 
-  it('returns components and edges in the same order after they are updated', async () => {
+  it('returns components by slug and edges as they were added, also after updates and imports', async () => {
     const layer = await makeTestLayer()
     if (testDialect() === 'postgresql') {
       // So few rows would come from an index, in order by chance. Large tables are read as they lie.
@@ -590,6 +590,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
       const { cleanup } = opened[0]!
       opened[0] = { store, cleanup: () => useIndexes('on').then(cleanup) }
     }
+    const edges = ['c>a', 'a>b', 'c>b', 'b>a', 'a>c', 'b>c']
     await Effect.runPromise(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
@@ -604,7 +605,8 @@ describe('OIDC role mapping & BlastMeshService', () => {
             customFields: {},
           })
         }
-        for (const [source, target] of [['c', 'a'], ['a', 'b'], ['c', 'b']] as const) {
+        for (const edge of edges) {
+          const [source, target] = edge.split('>') as [string, string]
           yield* svc.createEdgeForApi(adminUser, {
             source,
             target,
@@ -613,13 +615,17 @@ describe('OIDC role mapping & BlastMeshService', () => {
             tags: [],
           })
         }
-        const order = Effect.map(svc.getMeshSnapshot(adminUser), (mesh) => ({
-          components: mesh.components.map((c) => c.slug),
-          dependencies: mesh.dependencies.map((d) => d.id),
-        }))
+        const order = Effect.map(svc.getMeshSnapshot(adminUser), (mesh) => {
+          const slugs = new Map(mesh.components.map((c) => [c.id, c.slug]))
+          return {
+            components: [...slugs.values()],
+            edges: mesh.dependencies.map((d) => `${slugs.get(d.sourceId)}>${slugs.get(d.targetId)}`),
+          }
+        })
+        const expected = { components: ['a', 'b', 'c'], edges }
+        expect(yield* order).toEqual(expected)
 
-        const before = yield* order
-        expect(before.components).toEqual(['a', 'b', 'c'])
+        const { dependencies } = yield* svc.getMeshSnapshot(adminUser)
         yield* svc.patchNodeMeta(adminUser, {
           slug: 'a',
           tags: null,
@@ -628,11 +634,19 @@ describe('OIDC role mapping & BlastMeshService', () => {
           customFields: { note: 'x' },
         })
         yield* svc.updateDependency(adminUser, {
-          id: before.dependencies[0]!,
+          id: dependencies[0]!.id,
           type: 'hard',
           impactDescription: 'changed',
         })
-        expect(yield* order).toEqual(before)
+        expect(yield* order).toEqual(expected)
+
+        const graph = yield* svc.exportGraph({ includeEvents: false })
+        for (let i = 0; i < 2; i++) {
+          yield* svc.importGraph(adminUser, { json: JSON.stringify(graph) })
+          expect((yield* order).edges).toEqual(
+            graph.dependencies.map((d) => `${d.source}>${d.target}`),
+          )
+        }
       }).pipe(Effect.provide(layer)),
     )
   })

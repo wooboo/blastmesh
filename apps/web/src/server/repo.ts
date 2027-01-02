@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { and, asc, desc, eq, gte, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/client'
 import * as schema from '@/db/schema'
@@ -720,13 +720,15 @@ async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<Readonl
     .select()
     .from(t.tags)
     .where(eq(t.tags.graphId, graphId))
-    .orderBy(asc(t.tags.scope), asc(t.tags.name), asc(t.tags.id))
+    .orderBy(asc(t.tags.scope), asc(t.tags.name), asc(t.tags.slug))
   return rows.map(mapTagRow)
 }
 
 // The readers of components and dependencies need two queries, so only inside a transaction do an
 // item and its tags come from the same moment. They name their order, because PostgreSQL returns a
 // row in another place after each update, and the automatic layout of the map follows the order.
+// Dependencies come in the order they were added: an import gives all of them the same time.
+// SQLite numbers its rows in `rowid`, and the first PostgreSQL migration adds a column like it.
 async function readComponents(
   db: ReadDb,
   t: Tables,
@@ -756,7 +758,7 @@ async function readDependencies(
     .select()
     .from(t.dependencies)
     .where(eq(t.dependencies.graphId, graphId))
-    .orderBy(asc(t.dependencies.createdAt), asc(t.dependencies.id))
+    .orderBy(sql`rowid`)
   if (rows.length === 0) return []
   const joinRows = await db
     .select()
@@ -829,7 +831,7 @@ async function readGraphState(
     .select()
     .from(t.customFields)
     .where(eq(t.customFields.graphId, graphId))
-    .orderBy(asc(t.customFields.scope), asc(t.customFields.label), asc(t.customFields.id))
+    .orderBy(asc(t.customFields.scope), asc(t.customFields.label), asc(t.customFields.key))
   const components = await readComponents(db, t, graphId)
   const dependencies = await readDependencies(db, t, graphId)
   const compIds = components.map((c) => c.id)

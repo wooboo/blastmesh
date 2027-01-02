@@ -139,8 +139,8 @@ if [[ $kind == web ]]; then
     "$image" 2>&1)
   no_secret_rc=$?
   set -e
-  if [[ $no_secret_rc -ne 1 ]]; then
-    echo "web without SESSION_SECRET exited with $no_secret_rc instead of 1" >&2
+  if [[ $no_secret_rc -ne 1 || $no_secret_out != *SESSION_SECRET* ]]; then
+    echo "web without SESSION_SECRET exited with $no_secret_rc instead of 1 and a reason" >&2
     echo "$no_secret_out" >&2
     exit 1
   fi
