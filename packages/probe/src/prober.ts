@@ -100,8 +100,6 @@ export interface ExtractTargetFields {
   readonly httpUrlField?: string
   readonly icmpHostField?: string
   readonly tcpAddressField?: string
-  readonly endpointField?: string
-  readonly pingField?: string
 }
 
 function parseTcpAddress(raw: string): {
@@ -120,34 +118,12 @@ function parseTcpAddress(raw: string): {
 
 export function extractNodeProbeTarget(
   node: BlastMeshNode,
-  endpointFieldOrOpts: string | ExtractTargetFields = 'endpoint',
-  pingFieldLegacy = 'ping_host',
+  fields: ExtractTargetFields = {},
 ): NodeProbeTarget | null {
   // These report their own status; probing would overwrite it.
   if (node.customFields['checkin.max_age_minutes'] !== undefined) return null
 
-  const opts: Required<ExtractTargetFields> =
-    typeof endpointFieldOrOpts === 'string'
-      ? {
-          httpUrlField: 'probe.http.url',
-          icmpHostField: 'probe.icmp.host',
-          tcpAddressField: 'probe.tcp.address',
-          endpointField: endpointFieldOrOpts,
-          pingField: pingFieldLegacy,
-        }
-      : {
-          httpUrlField: endpointFieldOrOpts.httpUrlField ?? 'probe.http.url',
-          icmpHostField: endpointFieldOrOpts.icmpHostField ?? 'probe.icmp.host',
-          tcpAddressField:
-            endpointFieldOrOpts.tcpAddressField ?? 'probe.tcp.address',
-          endpointField: endpointFieldOrOpts.endpointField ?? 'endpoint',
-          pingField: endpointFieldOrOpts.pingField ?? 'ping_host',
-        }
-
-  const rawExpected =
-    node.customFields['probe.http.expected_status'] ??
-    // @deprecated since 0.1.0, remove in 0.4.0: use probe.http.expected_status
-    node.customFields['probe_expected_status']
+  const rawExpected = node.customFields['probe.http.expected_status']
   const expectedStatus =
     typeof rawExpected === 'number' &&
     Number.isInteger(rawExpected) &&
@@ -159,9 +135,7 @@ export function extractNodeProbeTarget(
   const rawTimeout =
     node.customFields['probe.http.timeout_ms'] ??
     node.customFields['probe.icmp.timeout_ms'] ??
-    node.customFields['probe.tcp.timeout_ms'] ??
-    // @deprecated since 0.1.0, remove in 0.4.0: use the timeout_ms field of the probe kind
-    node.customFields['probe_timeout_ms']
+    node.customFields['probe.tcp.timeout_ms']
   const timeoutOverrideMs =
     typeof rawTimeout === 'number' &&
     Number.isFinite(rawTimeout) &&
@@ -171,7 +145,7 @@ export function extractNodeProbeTarget(
       : null
 
   // 1. Explicit dot-prefixed probe.http.url
-  const rawHttp = node.customFields[opts.httpUrlField]
+  const rawHttp = node.customFields[fields.httpUrlField ?? 'probe.http.url']
   if (typeof rawHttp === 'string' && rawHttp.trim()) {
     const spec = parseEndpointSpec(rawHttp)
     if (spec && spec.kind === 'http') {
@@ -180,7 +154,7 @@ export function extractNodeProbeTarget(
   }
 
   // 2. Explicit dot-prefixed probe.tcp.address (supports "host:port" or "tcp://host:port")
-  const rawTcp = node.customFields[opts.tcpAddressField]
+  const rawTcp = node.customFields[fields.tcpAddressField ?? 'probe.tcp.address']
   if (typeof rawTcp === 'string' && rawTcp.trim()) {
     const spec = parseTcpAddress(rawTcp)
     if (spec) {
@@ -189,37 +163,9 @@ export function extractNodeProbeTarget(
   }
 
   // 3. Explicit dot-prefixed probe.icmp.host
-  const rawIcmp = node.customFields[opts.icmpHostField]
+  const rawIcmp = node.customFields[fields.icmpHostField ?? 'probe.icmp.host']
   if (typeof rawIcmp === 'string' && rawIcmp.trim()) {
     const cleaned = rawIcmp.trim().replace(/^(ping|icmp):\/\//i, '')
-    if (isValidHost(cleaned)) {
-      return {
-        node,
-        kind: 'icmp',
-        target: `ping://${cleaned}`,
-        host: cleaned,
-        port: null,
-        expectedStatus,
-        timeoutOverrideMs,
-      }
-    }
-  }
-
-  // 4. The endpoint field (http://, https://, ping://, icmp://, tcp://)
-  // @deprecated since 0.1.0, remove in 0.4.0: use probe.http.url, probe.icmp.host or probe.tcp.address
-  const rawEndpoint = node.customFields[opts.endpointField]
-  if (typeof rawEndpoint === 'string' && rawEndpoint.trim()) {
-    const spec = parseEndpointSpec(rawEndpoint)
-    if (spec) {
-      return { node, ...spec, expectedStatus, timeoutOverrideMs }
-    }
-  }
-
-  // 5. The ping_host field
-  // @deprecated since 0.1.0, remove in 0.4.0: use probe.icmp.host
-  const rawPing = node.customFields[opts.pingField]
-  if (typeof rawPing === 'string' && rawPing.trim()) {
-    const cleaned = rawPing.trim().replace(/^(ping|icmp):\/\//i, '')
     if (isValidHost(cleaned)) {
       return {
         node,

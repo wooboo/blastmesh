@@ -66,7 +66,7 @@ describe('@blastmesh/probe', () => {
   it('loads sensible defaults and parses env overrides', () => {
     const def = loadProbeConfig({})
     expect(def.blastmeshUrl).toBe('http://127.0.0.1:3000')
-    expect(def.endpointField).toBe('endpoint')
+    expect(def.httpUrlField).toBe('probe.http.url')
     expect(def.tagUp).toBe('probe.status.up')
     expect(def.tagDegraded).toBe('probe.status.degraded')
     expect(def.tagDown).toBe('probe.status.down')
@@ -74,14 +74,14 @@ describe('@blastmesh/probe', () => {
     const custom = loadProbeConfig({
       BLASTMESH_URL: 'https://mesh.example.com/',
       BLASTMESH_API_TOKEN: 'secret-tok',
-      PROBE_ENDPOINT_FIELD: 'health_url',
+      PROBE_HTTP_URL_FIELD: 'health_url',
       PROBE_INTERVAL_MS: '15000',
       PROBE_METHOD: 'head',
       PROBE_ONCE: 'true',
     })
     expect(custom.blastmeshUrl).toBe('https://mesh.example.com')
     expect(custom.apiToken).toBe('secret-tok')
-    expect(custom.endpointField).toBe('health_url')
+    expect(custom.httpUrlField).toBe('health_url')
     expect(custom.intervalMs).toBe(15000)
     expect(custom.method).toBe('HEAD')
     expect(custom.once).toBe(true)
@@ -96,14 +96,12 @@ describe('@blastmesh/probe', () => {
       tags: [],
       computedTags: [],
     }
+    expect(extractNodeProbeTarget({ ...baseNode, customFields: {} })).toBeNull()
     expect(
-      extractNodeProbeTarget({ ...baseNode, customFields: {} }, 'endpoint'),
-    ).toBeNull()
-    expect(
-      extractNodeProbeTarget(
-        { ...baseNode, customFields: { endpoint: 'ftp://example.com' } },
-        'endpoint',
-      ),
+      extractNodeProbeTarget({
+        ...baseNode,
+        customFields: { 'probe.http.url': 'ftp://example.com' },
+      }),
     ).toBeNull()
 
     expect(
@@ -116,56 +114,19 @@ describe('@blastmesh/probe', () => {
       }),
     ).toBeNull()
 
-    const valid = extractNodeProbeTarget(
-      {
-        ...baseNode,
-        customFields: {
-          endpoint: 'https://service.example.com/healthz',
-          probe_expected_status: 204,
-          probe_timeout_ms: 2500,
-        },
-      },
-      'endpoint',
-    )
-    expect(valid?.kind).toBe('http')
-    expect(valid?.target).toBe('https://service.example.com/healthz')
-    expect(valid?.expectedStatus).toBe(204)
-    expect(valid?.timeoutOverrideMs).toBe(2500)
-
-    const icmpTarget = extractNodeProbeTarget(
-      {
-        ...baseNode,
-        customFields: { ping_host: '192.0.2.1' },
-      },
-      'endpoint',
-      'ping_host',
-    )
-    expect(icmpTarget?.kind).toBe('icmp')
-    expect(icmpTarget?.host).toBe('192.0.2.1')
-
-    const tcpTarget = extractNodeProbeTarget(
-      {
-        ...baseNode,
-        customFields: { endpoint: 'tcp://127.0.0.1:5432' },
-      },
-      'endpoint',
-    )
-    expect(tcpTarget?.kind).toBe('tcp')
-    expect(tcpTarget?.host).toBe('127.0.0.1')
-    expect(tcpTarget?.port).toBe(5432)
-
-    // Dot-prefixed probe.http.url, probe.icmp.host, probe.tcp.address
     const dotHttp = extractNodeProbeTarget({
       ...baseNode,
       customFields: {
         'probe.http.url': 'https://api.example.com/healthz',
-        'probe.http.expected_status': 200,
+        'probe.http.expected_status': 204,
+        'probe.http.timeout_ms': 2500,
         'probe.icmp.host': '10.0.0.5',
       },
     })
     expect(dotHttp?.kind).toBe('http')
     expect(dotHttp?.target).toBe('https://api.example.com/healthz')
-    expect(dotHttp?.expectedStatus).toBe(200)
+    expect(dotHttp?.expectedStatus).toBe(204)
+    expect(dotHttp?.timeoutOverrideMs).toBe(2500)
 
     const dotIcmp = extractNodeProbeTarget({
       ...baseNode,
@@ -264,7 +225,7 @@ describe('@blastmesh/probe', () => {
                 team: 'Core',
                 tags: ['core'],
                 computedTags: [],
-                customFields: { endpoint: `${targetBaseUrl}/ok` },
+                customFields: { 'probe.http.url': `${targetBaseUrl}/ok` },
               },
               {
                 id: 'cmp-down',
@@ -273,7 +234,7 @@ describe('@blastmesh/probe', () => {
                 team: 'Core',
                 tags: [],
                 computedTags: [],
-                customFields: { endpoint: `${targetBaseUrl}/fail` },
+                customFields: { 'probe.http.url': `${targetBaseUrl}/fail` },
               },
               {
                 id: 'cmp-no-ep',
@@ -338,10 +299,9 @@ describe('@blastmesh/probe', () => {
         PROBE_DEGRADED_MS: '500',
       })
 
-      const warnings: Array<string> = []
       const silentLogger = {
         info: () => {},
-        warn: (message: string) => warnings.push(message),
+        warn: () => {},
         error: () => {},
       }
       const summary = await runProbeCycle(config, { logger: silentLogger })
@@ -360,10 +320,6 @@ describe('@blastmesh/probe', () => {
       expect(okUpdate?.body.statusTag).toBe('probe.status.up')
       expect(downUpdate?.authHeader).toBe('Bearer probe-secret')
       expect(downUpdate?.body.statusTag).toBe('probe.status.down')
-
-      // A deprecated field is reported once, not in every cycle.
-      await runProbeCycle(config, { logger: silentLogger })
-      expect(warnings.filter((w) => w.includes('"endpoint"'))).toHaveLength(1)
     } finally {
       await new Promise<void>((resolve) => mockBlastMesh.close(() => resolve()))
     }
@@ -375,8 +331,6 @@ describe('@blastmesh/probe', () => {
       status: consecutiveErrors >= 3 ? 'degraded' : 'ok',
       version: '0.0.0',
       blastmeshUrl: 'http://127.0.0.1:3000',
-      endpointField: 'endpoint',
-      pingField: 'ping_host',
       intervalMs: 30_000,
       lastRunAt: new Date().toISOString(),
       lastRunDurationMs: 20,
