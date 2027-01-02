@@ -64,13 +64,13 @@ Two mechanisms prevent duplicate alerts across replicas:
 
 2. **One sender per delivery.** Pending rows in `alert_deliveries` are claimed for 2 minutes (`ATTEMPT_TIMEOUT_MS` is 90 s so an attempt finishes well before its claim expires). Claims run inside `store.transaction` so two replicas cannot claim two messages for the same recipient and channel at once. Each recipient and channel sends one message at a time, oldest first; a failed delivery waits for its retry without blocking newer messages. Marking a delivery as `sent` always wins, whereas a late failure is ignored once the claim has moved on or the message was already sent.
 
-3. **Crash window after external acceptance.** If a replica dies after a provider accepts a message and before the database marks it `sent`, another replica resends it rather than losing the alert:
+**Crash window after external acceptance.** If a replica dies after a provider accepts a message and before the database marks it `sent`, another replica resends it rather than losing the alert:
 
-   | Channel | Duplicate handling |
-   | --- | --- |
-   | ntfy | Reuses the delivery ID in `sequence_id` (ntfy 2.16+ replaces the earlier notification). |
-   | Email | Reuses `<delivery-id@domain>` in `Message-ID` so mail systems that deduplicate recognize the retry. |
-   | Telegram | Shown twice; the Bot API has no deduplication key. |
+| Channel | Duplicate handling |
+| --- | --- |
+| ntfy | Reuses the delivery ID in `sequence_id` (ntfy 2.16+ replaces the earlier notification). |
+| Email | Reuses `<delivery-id@domain>` in `Message-ID` so mail systems that deduplicate recognize the retry. |
+| Telegram | Shown twice; the Bot API has no deduplication key. |
 
 Verified with five processes against PostgreSQL 18: 20 rounds yielded 19 committed results and 1 discarded late result, 19 distinct messages, and nothing left unsent; killing two processes right after sending caused exactly those two messages to be sent twice.
 
@@ -81,7 +81,7 @@ Verified with five processes against PostgreSQL 18: 20 rounds yielded 19 committ
 | Live browser updates | In-process event bus | Each change sends `pg_notify` after commit; every replica holds a `LISTEN` connection and refreshes connected browsers on reconnect. |
 | Buffered check writes | Flushed every 60 s | Flushed every 5 s per replica; history rollups lag 2 minutes so late flushes are included. |
 | History rollups and pruning | In-process timer | Coordinated rounds in `background_jobs`. |
-| Graceful shutdown | `beforeExit` flushes buffered checks and folds the WAL | `SIGTERM` closes SSE streams and stops timers and `LISTEN`; in-flight requests and deliveries finish, then `beforeExit` flushes checks and closes the pool. |
+| Graceful shutdown | `SIGTERM` closes SSE streams and stops timers; in-flight requests and deliveries finish, then `beforeExit` flushes buffered checks and folds the WAL. | The same, and `LISTEN` ends first and the pool closes last. |
 | Telegram one-time join codes | Stored in `telegram_codes` | Stored in `telegram_codes` with database time (`dialect.now`) so any replica can verify them. |
 | Session signing | Optional `SESSION_SECRET` (random per process) | `SESSION_SECRET` is required at startup so every replica validates the same cookies. |
 | Alert health in `/healthz` | Reads `background_jobs` | Reads `background_jobs` so every replica reflects the last round run by any replica. |

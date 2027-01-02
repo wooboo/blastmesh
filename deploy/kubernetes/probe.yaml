@@ -52,7 +52,8 @@ spec:
             capabilities:
               drop:
                 - ALL
-              # iputils-ping has cap_net_raw=ep, so exec fails without NET_RAW in the bounding set.
+              # Only for ping checks: the ping program does not start without it. Namespaces that
+              # enforce the baseline or restricted Pod Security Standard refuse it: remove `add`.
               add:
                 - NET_RAW
           readinessProbe:

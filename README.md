@@ -271,8 +271,6 @@ Production browser sign-in delegates to an OpenID Connect provider (there is no 
 - `OIDC_REDIRECT_URI` (`https://<your-host>/api/auth/callback`)
 - `OIDC_ADMIN_GROUP` and `OIDC_OWNER_GROUP` (defaults: `blastmesh-admins`, `blastmesh-owners`; adjust `OIDC_GROUPS_CLAIM` and `OIDC_SCOPES` if your provider uses different claim names)
 
-Keep `BLASTMESH_API_TOKEN` for the probe and automation.
-
 **Replicas and database:**
 
 - **PostgreSQL 18** supports multiple replicas of `blastmesh-web`. The manifest runs 2 replicas spread across nodes when possible, with `maxUnavailable: 0`, `maxSurge: 1`, and a `PodDisruptionBudget` with `maxUnavailable: 1`. Scale up by changing `replicas` (for example `kubectl -n blastmesh scale deployment/blastmesh-web --replicas=3`). Keep `blastmesh-probe` at 1 replica with strategy `Recreate` so two probes never run side by side.
@@ -282,6 +280,8 @@ Keep `BLASTMESH_API_TOKEN` for the probe and automation.
 
 - `blastmesh-web` (port `3000`): liveness on `GET /livez` (returns `200` without touching the database), readiness on `GET /healthz` (returns `503` when the database or alert loop is unavailable, pulling the pod from the Service without restarting it).
 - `blastmesh-probe` (port `3001`): readiness on `GET /healthz`, liveness on TCP port `3001`. `/healthz` returns `503` after three failed sync cycles when `web` or the database is unreachable, so using it for liveness would restart the probe in a loop during an outage.
+
+**Pod Security Standards:** `blastmesh-web` meets `restricted`. `blastmesh-probe` asks for `NET_RAW`, which ping checks need and a namespace that enforces `baseline` or `restricted` refuses. There, remove `capabilities.add` from `probe.yaml`; all other checks keep working.
 
 **Upgrading:**
 
