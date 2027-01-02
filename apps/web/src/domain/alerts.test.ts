@@ -6,7 +6,7 @@ import {
   PROBE_SILENT_KEY,
   evaluateAlerts,
   isCheckinOverdue,
-  type AlertGraph,
+  type AlertMesh,
   type AlertState,
   type IncidentState,
 } from './alerts'
@@ -47,7 +47,7 @@ class Mesh {
     readonly edges: Array<Edge> = [],
   ) {}
 
-  private graph(): AlertGraph {
+  private graph(): AlertMesh {
     const iso = new Date(T0).toISOString()
     const tag = (slug: string) => ({
       id: slug,
@@ -69,7 +69,6 @@ class Mesh {
       components: this.nodes.map(
         (id): ComponentItem => ({
           id,
-          graphId: 'g',
           slug: id,
           name: id,
           team: 'Team',
@@ -132,12 +131,12 @@ class Mesh {
       tagSchedules: [],
       tagScheduleEval: { activeTagIdsByComponent: this.activeTags },
       computedTags: { nodeTagIdsByComponent: {} },
-    } as unknown as AlertGraph
+    } as unknown as AlertMesh
   }
 
   tick() {
     const evaluation = evaluateAlerts({
-      graphs: [this.graph()],
+      mesh: this.graph(),
       // A JSON round trip stands in for the database, so every test covers restarts.
       previous: JSON.parse(JSON.stringify(this.states)),
       incidents: JSON.parse(JSON.stringify(this.incidents)),
@@ -575,7 +574,7 @@ describe('probe and check-ins', () => {
   it('raises one alert when the probe itself stops reporting', () => {
     const base = new Mesh(['a', 'b'])
     const graph = (checkedAt: number) => {
-      const g = (base as unknown as { graph: () => AlertGraph }).graph()
+      const g = (base as unknown as { graph: () => AlertMesh }).graph()
       return {
         ...g,
         components: g.components.map((c) => ({
@@ -588,7 +587,7 @@ describe('probe and check-ins', () => {
       }
     }
     const run = (nowMs: number, previous: ReadonlyArray<AlertState>) =>
-      evaluateAlerts({ graphs: [graph(T0)], previous, incidents: [], nowMs })
+      evaluateAlerts({ mesh: graph(T0), previous, incidents: [], nowMs })
     expect(run(T0 + 9 * MIN, []).states).toEqual([])
     const pending = run(T0 + 11 * MIN, [])
     expect(pending.states.map((s) => s.key)).toEqual([PROBE_SILENT_KEY])

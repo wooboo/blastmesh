@@ -123,8 +123,8 @@ function CalendarPage() {
   }
 
   const componentById = useMemo(
-    () => new Map(snapshot.components.map((c) => [c.id, c])),
-    [snapshot.components],
+    () => new Map(snapshot.mesh.components.map((c) => [c.id, c])),
+    [snapshot.mesh.components],
   )
   const tagById = useMemo(
     () => new Map(snapshot.tags.map((t) => [t.id, t])),
@@ -138,19 +138,21 @@ function CalendarPage() {
   // Build downstream reachability map so scheduled tags show which watched nodes depend on them
   const downstreamByComp = useMemo(() => {
     const adj = new Map<string, Array<string>>()
-    for (const dep of snapshot.dependencies) {
+    for (const dep of snapshot.mesh.dependencies) {
       const list = adj.get(dep.sourceId) ?? []
       list.push(dep.targetId)
       adj.set(dep.sourceId, list)
     }
     return adj
-  }, [snapshot.dependencies])
+  }, [snapshot.mesh.dependencies])
 
   const unifiedEntries = useMemo(() => {
     const entries: Array<UnifiedCalendarItem> = []
 
     if (search.kind === 'all' || search.kind === 'scheduled_tag') {
+      const here = new Set(snapshot.tagSchedules.map((s) => s.id))
       for (const evaluated of snapshot.tagScheduleEval.items) {
+        if (!here.has(evaluated.schedule.id)) continue
         if (
           !showPast &&
           (evaluated.phase === 'completed' || evaluated.phase === 'cancelled')

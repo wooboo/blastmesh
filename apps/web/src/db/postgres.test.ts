@@ -7,7 +7,6 @@ import { BlastMeshRepo, makeRepo } from '@/server/repo'
 import { BlastMeshService, BlastMeshServiceLive, type BlastMeshServiceShape } from '@/server/service'
 import type { Store } from './client'
 import { createPostgresStore } from './postgres'
-import { DEFAULT_GRAPH_ID } from './schema'
 import {
   createStorePair,
   createTempPostgresDatabase,
@@ -54,7 +53,6 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
       await tx.insert(store.t.tags).values(
         names.map((name, i) => ({
           id: `tag-sort-${i}`,
-          graphId: DEFAULT_GRAPH_ID,
           scope: 'node' as const,
           slug: `slug-${i}`,
           name,

@@ -1,6 +1,6 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { useRef, useState } from 'react'
-import { CalendarClock, Flame, Plus, Search, Sparkles, Star } from 'lucide-react'
+import { CalendarClock, Flame, Plus, Search, Sparkles, Star, Waypoints } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ComponentProblem } from '@/domain/alert-tags'
 import type { ComponentImpactState } from '@/domain/propagation'
@@ -235,6 +235,13 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {(component.graphIds?.length ?? 0) > 1 && (
+                <Waypoints
+                  className="h-3 w-3 shrink-0 text-muted-foreground"
+                  role="img"
+                  aria-label="On several graphs"
+                />
+              )}
               {impact.isMonitored && (
                 <Star
                   className="h-3 w-3 shrink-0 fill-current text-muted-foreground"
@@ -401,6 +408,13 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {(component.graphIds?.length ?? 0) > 1 && (
+            <Waypoints
+              className="h-3 w-3 shrink-0 text-muted-foreground"
+              role="img"
+              aria-label="On several graphs"
+            />
+          )}
           {impact.isMonitored && (
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium"

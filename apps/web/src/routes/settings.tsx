@@ -421,7 +421,6 @@ function SettingsPage() {
 
       await createCustomFieldFn({
         data: {
-          graphId: snapshot.graph.id,
           scope: cfScope,
           key,
           label: cfLabel,
@@ -576,7 +575,6 @@ function SettingsPage() {
             .replace(/(^[.-]+|[.-]+$)/g, '')
         await createTagFn({
           data: {
-            graphId: snapshot.graph.id,
             scope: form.scope,
             slug,
             ...stylePayload,

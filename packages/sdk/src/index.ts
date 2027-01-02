@@ -7,6 +7,8 @@ export interface BlastMeshNode {
   readonly slug: string
   readonly name: string
   readonly team: string
+  /** Slugs of the graphs that show the node. Servers before 0.3.0 do not send it. */
+  readonly graphs?: ReadonlyArray<string>
   readonly tags: ReadonlyArray<string>
   readonly computedTags: ReadonlyArray<string>
   readonly customFields: CustomFieldsMap
@@ -150,7 +152,7 @@ export class BlastMeshClient {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
   ): Promise<T> {
@@ -264,7 +266,25 @@ export class BlastMeshClient {
     return this.request<BlastMeshNode>('POST', '/api/v1/nodes', input)
   }
 
-  /** Deletes the node with its edges and history. */
+  /** Shows an existing node on a graph as well. Returns the graphs it is on then. */
+  async addNodeToGraph(slug: string, graph: string): Promise<ReadonlyArray<string>> {
+    const res = await this.request<{ graphs: ReadonlyArray<string> }>(
+      'PUT',
+      `/api/v1/nodes/${encodeURIComponent(slug)}/graphs/${encodeURIComponent(graph)}`,
+    )
+    return res.graphs
+  }
+
+  /** Takes the node off a graph. The node itself stays. */
+  async removeNodeFromGraph(slug: string, graph: string): Promise<ReadonlyArray<string>> {
+    const res = await this.request<{ graphs: ReadonlyArray<string> }>(
+      'DELETE',
+      `/api/v1/nodes/${encodeURIComponent(slug)}/graphs/${encodeURIComponent(graph)}`,
+    )
+    return res.graphs
+  }
+
+  /** Deletes the node from every graph, with its edges and history. */
   async deleteNode(slug: string): Promise<void> {
     await this.request('DELETE', `/api/v1/nodes/${encodeURIComponent(slug)}`)
   }

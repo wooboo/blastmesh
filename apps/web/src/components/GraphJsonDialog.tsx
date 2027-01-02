@@ -355,7 +355,8 @@ export function GraphJsonDialog({
             </p>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Importing syncs the database in a single atomic transaction.
+              Importing updates components that other graphs show too, and deletes those that
+              only this graph has and the file leaves out.
             </p>
           )}
           <div className="flex items-center gap-2">

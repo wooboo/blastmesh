@@ -12,12 +12,14 @@ import {
   CreateGraphInputSchema,
   CreateTagInputSchema,
   CreateTagScheduleInputSchema,
+  DeleteComponentInputSchema,
   DeleteCustomFieldInputSchema,
   DeleteDependencyInputSchema,
   DeleteGraphInputSchema,
   DeleteTagInputSchema,
   DeleteTagScheduleInputSchema,
   GetNodeHistoryInputSchema,
+  GraphComponentInputSchema,
   GetMeshHistoryInputSchema,
   ImportGraphInputSchema,
   SaveComponentPositionsInputSchema,
@@ -143,7 +145,43 @@ export const deleteGraphFn = createServerFn({ method: 'POST' })
     return runService(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
-        return yield* svc.deleteGraph(user, data.id)
+        return yield* svc.deleteGraph(user, data)
+      }),
+    )
+  })
+
+export const addToGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(GraphComponentInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.addToGraph(user, data)
+      }),
+    )
+  })
+
+export const removeFromGraphFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(GraphComponentInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.removeFromGraph(user, data)
+      }),
+    )
+  })
+
+export const deleteComponentFn = createServerFn({ method: 'POST' })
+  .validator(Schema.toStandardSchemaV1(DeleteComponentInputSchema))
+  .handler(async ({ data }) => {
+    const user = getCurrentUser()
+    return runService(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.deleteComponent(user, data)
       }),
     )
   })

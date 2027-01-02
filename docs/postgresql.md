@@ -40,7 +40,7 @@ Rejected alternatives:
 - **PostgreSQL column types**: `double precision` for floats, `bigint` (number mode) for Unix timestamps, `boolean`, `jsonb` for Drizzle JSON-mode columns, identity columns for auto-increment IDs, and `text COLLATE "C"` on all text columns so sorting and comparisons match SQLite regardless of server locale.
 - **Deterministic map order**: automatic graph layout depends on component and dependency order. Because PostgreSQL moves rows on update, queries explicitly order components by `slug` and dependencies by insertion order (`rowid`, added by the initial PostgreSQL migration).
 - **Migrations and seeding**: migrations run on start under a session-level advisory lock on one connection, followed by seeding in one transaction, so replicas starting at the same time produce one schema and one set of sample data. CI checks both schema parity and that `pnpm db:generate` produces no uncommitted diff.
-- **Foreign keys**: older SQLite migrations did not create foreign keys from components, tags, custom fields, and dependencies to their graph, though PostgreSQL does. Write paths verify the graph explicitly (`requireGraphTx`) so both backends answer a deleted graph the same way.
+- **Deleted graphs**: write paths verify the graph explicitly (`requireGraphTx`), so both backends answer a deleted graph the same way.
 - **Coherent reads**: multi-query views run inside `store.snapshot`, which uses `REPEATABLE READ, READ ONLY` without taking the write lock on PostgreSQL and the serialized transaction on SQLite. Nested `transaction` and `snapshot` calls are rejected on both.
 
 ## Multiple replicas

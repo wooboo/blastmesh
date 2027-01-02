@@ -140,19 +140,23 @@ describe('SQLite specifics', () => {
 
       // 1. Build a 0.1.0 database (migrations 0000-0007).
       const legacy = await createSqliteStore(db010Path, {
-        runSeed: true,
+        runSeed: false,
         migrationsFolder: migrations010,
       })
-      const seededComponents = (await legacy.db.select().from(legacy.t.components)).length
-      expect(seededComponents).toBeGreaterThan(0)
       await legacy.close()
 
       const appliedBefore010 = readApplied(db010Path)
       expect(appliedBefore010).toHaveLength(8)
 
-      // Insert alert rows directly against the 0.1.0 schema.
+      // Insert rows directly against the 0.1.0 schema.
       const raw = new Database(db010Path)
       const createdAt = '2026-06-01T12:00:00.000Z'
+      raw
+        .prepare(
+          `INSERT INTO components (id, slug, name, team, description, created_at, updated_at)
+           VALUES ('cmp-legacy', 'legacy', 'Legacy', 'Team', '', ?, ?)`,
+        )
+        .run(createdAt, createdAt)
       raw
         .prepare(
           `INSERT INTO alert_notifications (id, kind, recipient_id, recipient_name, title, body, priority, created_at)
@@ -170,9 +174,9 @@ describe('SQLite specifics', () => {
       // Open with current drizzle/sqlite: applies 0008+ and preserves rows.
       const upgraded = await createSqliteStore(db010Path, { runSeed: false })
       try {
-        expect((await upgraded.db.select().from(upgraded.t.components)).length).toBe(
-          seededComponents,
-        )
+        expect(await upgraded.db.select().from(upgraded.t.componentGraphs)).toMatchObject([
+          { componentId: 'cmp-legacy', graphId: 'graph-default' },
+        ])
         const [delivery] = await upgraded.db
           .select()
           .from(upgraded.t.alertDeliveries)
@@ -203,7 +207,7 @@ describe('SQLite specifics', () => {
 
       // 2. Build a 0.2.1 database (migrations 0000-0008 from another folder path).
       const v021 = await createSqliteStore(db021Path, {
-        runSeed: true,
+        runSeed: false,
         migrationsFolder: migrations021,
       })
       await v021.close()

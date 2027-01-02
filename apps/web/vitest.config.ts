@@ -9,6 +9,7 @@ const STORE_TESTS = [
   'src/server/concurrency.test.ts',
   'src/server/history-retention.test.ts',
   'src/server/service.test.ts',
+  'src/server/shared-components.test.ts',
 ]
 
 export default defineConfig({

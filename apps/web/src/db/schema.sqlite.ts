@@ -17,7 +17,6 @@ import {
   ALERT_SEVERITIES,
   COMPONENT_HISTORY_KINDS,
   CUSTOM_FIELD_TYPES,
-  DEFAULT_GRAPH_ID,
   DEPENDENCY_TYPES,
   DOWNTIME_EVENT_KINDS,
   DOWNTIME_EVENT_STATUSES,
@@ -43,10 +42,6 @@ export const tags = sqliteTable(
   'tags',
   {
     id: text('id').primaryKey(),
-    graphId: text('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: text('scope', { enum: TAG_SCOPES }).notNull(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
@@ -61,11 +56,7 @@ export const tags = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('tags_graph_scope_slug_idx').on(
-      table.graphId,
-      table.scope,
-      table.slug,
-    ),
+    uniqueIndex('tags_scope_slug_idx').on(table.scope, table.slug),
   ],
 )
 
@@ -73,10 +64,6 @@ export const customFields = sqliteTable(
   'custom_fields',
   {
     id: text('id').primaryKey(),
-    graphId: text('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: text('scope', { enum: TAG_SCOPES }).notNull(),
     key: text('key').notNull(),
     label: text('label').notNull(),
@@ -92,11 +79,7 @@ export const customFields = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('custom_fields_graph_scope_key_idx').on(
-      table.graphId,
-      table.scope,
-      table.key,
-    ),
+    uniqueIndex('custom_fields_scope_key_idx').on(table.scope, table.key),
   ],
 )
 
@@ -104,10 +87,6 @@ export const components = sqliteTable(
   'components',
   {
     id: text('id').primaryKey(),
-    graphId: text('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     team: text('team').notNull(),
@@ -115,15 +94,33 @@ export const components = sqliteTable(
     description: text('description').notNull(),
     tier: integer('tier').notNull().default(1),
     customFieldsJson: text('custom_fields_json').notNull().default('{}'),
-    posX: real('pos_x'),
-    posY: real('pos_y'),
     /** Nothing is known about the time before. */
     historyFrom: text('history_from'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('components_graph_slug_idx').on(table.graphId, table.slug),
+    uniqueIndex('components_slug_idx').on(table.slug),
+  ],
+)
+
+/** The components on each graph, with their positions on its map. */
+export const componentGraphs = sqliteTable(
+  'component_graphs',
+  {
+    componentId: text('component_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    graphId: text('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    posX: real('pos_x'),
+    posY: real('pos_y'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.componentId, table.graphId] }),
+    index('component_graphs_graph_idx').on(table.graphId),
   ],
 )
 
@@ -150,10 +147,6 @@ export const dependencies = sqliteTable(
   'dependencies',
   {
     id: text('id').primaryKey(),
-    graphId: text('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     sourceId: text('source_id')
       .notNull()
       .references(() => components.id, { onDelete: 'cascade' }),
@@ -165,7 +158,6 @@ export const dependencies = sqliteTable(
     customFieldsJson: text('custom_fields_json').notNull().default('{}'),
     createdAt: text('created_at').notNull(),
   },
-  (table) => [index('dependencies_graph_idx').on(table.graphId)],
 )
 
 export const dependencyTags = sqliteTable(

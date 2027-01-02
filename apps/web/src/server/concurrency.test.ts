@@ -578,16 +578,15 @@ describe('atomic component and edge updates under concurrency', () => {
     const [exported, nodes] = await Promise.all([
       run((s) => s.exportGraph({ graphSlug: 'second' })),
       run((s) => s.listNodesForApi('second')),
-      run((s) => s.deleteGraph(admin, second.id)),
+      run((s) => s.deleteGraph(admin, { id: second.id, deleteOwnComponents: true })),
     ])
     // The graph as it was, or the default one once it is gone; never an empty one.
     expect(['worker', 'web']).toContain(exported.components[0]?.slug)
     expect(['worker', 'web']).toContain(nodes[0]?.slug)
   })
 
-  it('never answers the creation of a node with a node of another graph', async () => {
+  it('answers the creation of a node with that node, or says that its graph is gone', async () => {
     const { run, runExit } = await setup()
-    await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
     let createdCount = 0
     for (let i = 0; i < 10; i++) {
       const second = await run((s) =>
@@ -600,7 +599,7 @@ describe('atomic component and edge updates under concurrency', () => {
         // Deletes the graph a little later each time.
         (async () => {
           for (let n = 0; n < i; n++) await run((s) => s.listGraphs())
-          await run((s) => s.deleteGraph(admin, second.id))
+          await run((s) => s.deleteGraph(admin, { id: second.id, deleteOwnComponents: true }))
         })(),
       ])
       if (Exit.isSuccess(created)) {
@@ -627,34 +626,6 @@ describe('atomic component and edge updates under concurrency', () => {
       (s: BlastMeshServiceShape, graphId: string) =>
         Effect.asVoid(s.importGraph(admin, { graphId, json })),
       (s: BlastMeshServiceShape) => Effect.asVoid(s.markOverdueCheckins(Date.now())),
-      (s: BlastMeshServiceShape, graphId: string) =>
-        Effect.asVoid(
-          s.createTag(admin, {
-            graphId,
-            scope: 'node',
-            slug: 'other',
-            name: 'Other',
-            description: '',
-            color: null,
-            lineWidth: null,
-            lineStyle: null,
-            animationType: null,
-            computedRule: null,
-          }),
-        ),
-      (s: BlastMeshServiceShape, graphId: string) =>
-        Effect.asVoid(
-          s.createCustomField(admin, {
-            graphId,
-            scope: 'node',
-            key: 'other',
-            label: 'Other',
-            fieldType: 'text',
-            options: [],
-            showOnGraph: false,
-            computedRule: null,
-          }),
-        ),
     ]
     for (const change of changes) {
       for (let i = 0; i < 12; i++) {
@@ -673,7 +644,7 @@ describe('atomic component and edge updates under concurrency', () => {
           // Deletes the graph first, then a little later each time.
           (async () => {
             for (let n = 0; n < i; n++) await run((s) => s.listGraphs())
-            await run((s) => s.deleteGraph(admin, second.id))
+            await run((s) => s.deleteGraph(admin, { id: second.id, deleteOwnComponents: true }))
           })(),
           runExit((s) => change(s, second.id)),
         ])
@@ -682,10 +653,9 @@ describe('atomic component and edge updates under concurrency', () => {
             value: { _tag: 'NotFoundError' },
           })
         }
-        for (const table of [t.components, t.tags, t.customFields]) {
-          const rows = await store.db.select({ graphId: table.graphId }).from(table)
-          expect(rows.filter((row) => row.graphId === second.id)).toEqual([])
-        }
+        const places = await store.db.select().from(t.componentGraphs)
+        expect(places.filter((place) => place.graphId === second.id)).toEqual([])
+        expect((await run((s) => s.listNodesForApi())).map((n) => n.slug)).toEqual(['web'])
       }
     }
   })
@@ -837,8 +807,8 @@ describe('atomic component and edge updates under concurrency', () => {
     )
 
     const exits = await Promise.all([
-      runExit((s) => s.deleteGraph(admin, defaultGraph!.id)),
-      runExit((s) => s.deleteGraph(admin, second.id)),
+      runExit((s) => s.deleteGraph(admin, { id: defaultGraph!.id, deleteOwnComponents: true })),
+      runExit((s) => s.deleteGraph(admin, { id: second.id, deleteOwnComponents: true })),
     ])
 
     const successes = exits.filter(Exit.isSuccess)

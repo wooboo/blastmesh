@@ -62,11 +62,12 @@ import type {
 } from '@/domain/schema'
 import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
 import { isJobField, listJobs } from '@/domain/jobs'
-import { DEPENDENCY_TYPE_META } from '@/domain/schema'
+import { DEPENDENCY_TYPE_META, isOnGraph } from '@/domain/schema'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
 import { useRealtime } from '@/lib/realtime'
 import { cn } from '@/lib/utils'
 import {
+  canCreateComponent,
   canManageComponent,
   canManageDependencies,
   canManageTags,
@@ -86,6 +87,7 @@ import {
   updateTagScheduleFn,
 } from '@/server/functions'
 import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
+import { ComponentGraphs } from './ComponentGraphs'
 import { ComponentJobs } from './ComponentJobs'
 import { NodeHistoryPanel } from './NodeHistoryPanel'
 
@@ -227,7 +229,7 @@ export function ComponentDetailSheet({
     }
   }
 
-  const componentById = new Map(snapshot.components.map((c) => [c.id, c]))
+  const componentById = new Map(snapshot.mesh.components.map((c) => [c.id, c]))
   const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
   const allNodeTags = snapshot.tags.filter(
     (t) => t.scope === 'node' && t.computedRule === null,
@@ -312,10 +314,10 @@ export function ComponentDetailSheet({
     }
   }
 
-  const upstreamDeps = snapshot.dependencies.filter(
+  const upstreamDeps = snapshot.mesh.dependencies.filter(
     (d) => d.targetId === component.id,
   )
-  const downstreamDeps = snapshot.dependencies.filter(
+  const downstreamDeps = snapshot.mesh.dependencies.filter(
     (d) => d.sourceId === component.id,
   )
 
@@ -655,6 +657,11 @@ export function ComponentDetailSheet({
             className="text-left text-sm font-medium underline-offset-2 hover:underline"
           >
             {directionLabel}
+            {!isOnGraph(peer, snapshot.graph.id) && (
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                not on this graph
+              </span>
+            )}
           </button>
           <div className="flex items-center gap-1">
             <Badge variant="outline" className="text-[11px]">
@@ -1714,6 +1721,17 @@ export function ComponentDetailSheet({
             <>
               <ComponentJobs jobs={listJobs(component)} />
 
+              <ComponentGraphs
+                key={component.id}
+                component={component}
+                graph={snapshot.graph}
+                graphs={snapshot.graphs}
+                canChange={canCreateComponent(user)}
+                canDelete={user?.role === 'admin'}
+                onChanged={onMutated}
+                onDeleted={onClose}
+              />
+
               {/* Quick tags & schedule summary strip */}
               {(activeTagsCount > 0 || activeAndUpcomingSchedules.length > 0) && (
                 <div className="space-y-2 rounded-lg border bg-card p-3">
@@ -1862,6 +1880,10 @@ export function ComponentDetailSheet({
               {impact.propagatedImpacts.map((imp) => {
                 const impStyle = SEVERITY_STYLES[imp.severity]
                 const srcComp = componentById.get(imp.sourceComponentId)
+                const hidden = imp.pathIds.flatMap((id) => {
+                  const c = componentById.get(id)
+                  return c && !isOnGraph(c, snapshot.graph.id) && c !== component ? [c.name] : []
+                })
                 return (
                   <div
                     key={`${imp.event.id}-${imp.pathIds.join('>')}`}
@@ -1889,6 +1911,7 @@ export function ComponentDetailSheet({
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
                       {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
+                      {hidden.length > 0 && <div>Not on this graph: {hidden.join(', ')}</div>}
                     </div>
                   </div>
                 )
@@ -1954,7 +1977,7 @@ export function ComponentDetailSheet({
       <TagScheduleDialog
         open={scheduleDialogOpen}
         onOpenChange={setScheduleDialogOpen}
-        components={snapshot.components}
+        components={snapshot.mesh.components}
         tags={snapshot.tags}
         customFields={snapshot.customFields}
         fixedComponentId={component.id}

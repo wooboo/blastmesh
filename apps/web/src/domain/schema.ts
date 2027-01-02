@@ -39,8 +39,17 @@ export const UpdateGraphInputSchema = Schema.Struct({
 })
 export type UpdateGraphInput = typeof UpdateGraphInputSchema.Type
 
+/** A component to put on a graph or to take off it. */
+export const GraphComponentInputSchema = Schema.Struct({
+  graphId: Schema.String,
+  componentId: Schema.String,
+})
+export type GraphComponentInput = typeof GraphComponentInputSchema.Type
+
 export const DeleteGraphInputSchema = Schema.Struct({
   id: Schema.String,
+  /** Also deletes the components that are on no other graph. */
+  deleteOwnComponents: Schema.optional(Schema.Boolean),
 })
 export type DeleteGraphInput = typeof DeleteGraphInputSchema.Type
 
@@ -219,7 +228,8 @@ export type ImpactSeverity = typeof ImpactSeveritySchema.Type
 
 export const ComponentSchema = Schema.Struct({
   id: Schema.String,
-  graphId: Schema.optional(Schema.String),
+  /** Every graph that has this component. */
+  graphIds: Schema.optional(Schema.Array(Schema.String)),
   slug: Schema.String,
   name: Schema.String,
   team: Schema.String,
@@ -228,12 +238,18 @@ export const ComponentSchema = Schema.Struct({
   tier: Schema.Number,
   tagIds: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,
+  /** Position on the graph in view. */
   posX: Schema.optional(Schema.NullOr(Schema.Number)),
   posY: Schema.optional(Schema.NullOr(Schema.Number)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 })
 export type ComponentItem = typeof ComponentSchema.Type
+
+/** Whether the graph shows this component. */
+export function isOnGraph(component: Pick<ComponentItem, 'graphIds'>, graphId: string): boolean {
+  return component.graphIds?.includes(graphId) ?? false
+}
 
 export const DependencySchema = Schema.Struct({
   id: Schema.String,
@@ -310,7 +326,6 @@ export type SessionUser = typeof SessionUserSchema.Type
 // --- Mutation input schemas ---
 
 export const CreateTagInputSchema = Schema.Struct({
-  graphId: Schema.optional(Schema.String),
   scope: TagScopeSchema,
   name: Schema.String,
   slug: Schema.String,
@@ -356,7 +371,6 @@ export const SetDependencyTagsInputSchema = Schema.Struct({
 export type SetDependencyTagsInput = typeof SetDependencyTagsInputSchema.Type
 
 export const CreateCustomFieldInputSchema = Schema.Struct({
-  graphId: Schema.optional(Schema.String),
   scope: TagScopeSchema,
   key: Schema.String,
   label: Schema.String,
@@ -423,6 +437,10 @@ export const UpdateDependencyInputSchema = Schema.Struct({
   impactDescription: Schema.String,
 })
 export type UpdateDependencyInput = typeof UpdateDependencyInputSchema.Type
+
+export const DeleteComponentInputSchema = Schema.Struct({
+  id: Schema.String,
+})
 
 export const DeleteDependencyInputSchema = Schema.Struct({
   id: Schema.String,
@@ -679,6 +697,8 @@ export interface ApiNodeItem {
   readonly slug: string
   readonly name: string
   readonly team: string
+  /** Slugs of the graphs that show it. */
+  readonly graphs: ReadonlyArray<string>
   readonly tags: ReadonlyArray<string>
   readonly computedTags: ReadonlyArray<string>
   readonly customFields: CustomFieldsMap

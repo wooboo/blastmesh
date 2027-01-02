@@ -202,20 +202,20 @@ function MeshPage() {
   const selectedComponent = useMemo(
     () =>
       search.selected
-        ? (snapshot.components.find((c) => c.slug === search.selected) ?? null)
+        ? (snapshot.mesh.components.find((c) => c.slug === search.selected) ?? null)
         : null,
-    [snapshot.components, search.selected],
+    [snapshot.mesh.components, search.selected],
   )
 
   const selectedEdgePair = useMemo(() => {
     if (!search.edge || !search.edge.includes(':')) return null
     const [srcSlug, tgtSlug] = search.edge.split(':')
     if (!srcSlug || !tgtSlug) return null
-    const source = snapshot.components.find((c) => c.slug === srcSlug) ?? null
-    const target = snapshot.components.find((c) => c.slug === tgtSlug) ?? null
+    const source = snapshot.mesh.components.find((c) => c.slug === srcSlug) ?? null
+    const target = snapshot.mesh.components.find((c) => c.slug === tgtSlug) ?? null
     if (!source || !target) return null
     return { source, target }
-  }, [snapshot.components, search.edge])
+  }, [snapshot.mesh.components, search.edge])
 
   function resetFacets() {
     updateSearch({ q: '', health: 'all', nodeTag: 'all', host: 'all', team: 'all' })
@@ -235,7 +235,9 @@ function MeshPage() {
       (e) => e.status !== 'resolved' && e.kind === 'planned_downtime',
     ).length +
     snapshot.tagScheduleEval.items.filter(
-      (s) => s.phase === 'active' || s.phase === 'upcoming',
+      (s) =>
+        (s.phase === 'active' || s.phase === 'upcoming') &&
+        snapshot.tagSchedules.some((here) => here.id === s.schedule.id),
     ).length
   const impactedMonitoredCount = snapshot.propagation.impactedMonitoredIds.length
 

@@ -16,19 +16,24 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   DEPENDENCY_TYPE_META,
   type ComponentItem,
   type DependencyItem,
   type DependencyType,
+  isOnGraph,
+  type GraphItem,
   type TagItem,
 } from '@/domain/schema'
 import { cn } from '@/lib/utils'
 import {
+  addToGraphFn,
   createComponentFn,
   createDependencyFn,
   saveComponentPositionsFn,
 } from '@/server/functions'
+import type { Mesh } from '@/server/service'
 import type { LayoutPosition, NeighborSide } from './layout'
 
 export interface QuickAddNodeRequest {
@@ -90,9 +95,72 @@ function TagPillPicker({
   )
 }
 
+/** Picks a component that the graph does not have yet. */
+function ExistingComponentPicker({
+  components,
+  graphs,
+  selectedId,
+  onSelect,
+}: {
+  readonly components: ReadonlyArray<ComponentItem>
+  readonly graphs: ReadonlyArray<GraphItem>
+  readonly selectedId: string | null
+  readonly onSelect: (component: ComponentItem) => void
+}) {
+  const [query, setQuery] = useState('')
+  const wanted = query.trim().toLowerCase()
+  const graphsOf = (c: ComponentItem) =>
+    graphs
+      .filter((g) => isOnGraph(c, g.id))
+      .map((g) => g.name)
+      .join(', ') || 'no graph'
+  const matching = components.filter((c) =>
+    [c.name, c.slug, c.team, graphsOf(c)].some((text) => text.toLowerCase().includes(wanted)),
+  )
+  return (
+    <div className="space-y-1.5">
+      <Input
+        autoFocus
+        type="search"
+        aria-label="Search existing components"
+        placeholder="Search by name, team or graph"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="h-9"
+      />
+      <ul className="max-h-52 divide-y overflow-y-auto rounded-md border">
+        {matching.map((c) => (
+          <li key={c.id}>
+            <button
+              type="button"
+              aria-pressed={c.id === selectedId}
+              onClick={() => onSelect(c)}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-sm hover:bg-accent',
+                c.id === selectedId && 'bg-primary/10 font-medium',
+              )}
+            >
+              <span className="truncate">{c.name}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{graphsOf(c)}</span>
+            </button>
+          </li>
+        ))}
+        {matching.length === 0 && (
+          <li className="px-2.5 py-2 text-xs text-muted-foreground">No matching component.</li>
+        )}
+      </ul>
+      <p className="text-xs text-muted-foreground">
+        It comes with its dependencies on the components that are already here.
+      </p>
+    </div>
+  )
+}
+
 export function QuickAddNodeDialog({
   request,
   graphId,
+  mesh,
+  graphs,
   existingTeams,
   manualNodeTags,
   manualDepTags,
@@ -101,6 +169,8 @@ export function QuickAddNodeDialog({
 }: {
   readonly request: QuickAddNodeRequest | null
   readonly graphId: string
+  readonly mesh: Mesh
+  readonly graphs: ReadonlyArray<GraphItem>
   readonly existingTeams: ReadonlyArray<string>
   readonly manualNodeTags: ReadonlyArray<TagItem>
   readonly manualDepTags: ReadonlyArray<TagItem>
@@ -110,6 +180,8 @@ export function QuickAddNodeDialog({
     readonly position: LayoutPosition
   }) => Promise<void>
 }) {
+  const [fromExisting, setFromExisting] = useState(false)
+  const [existing, setExisting] = useState<ComponentItem | null>(null)
   const [name, setName] = useState('')
   const [team, setTeam] = useState('')
   const [description, setDescription] = useState('')
@@ -123,6 +195,8 @@ export function QuickAddNodeDialog({
 
   useEffect(() => {
     if (!request) return
+    setFromExisting(false)
+    setExisting(null)
     setName('')
     setTeam(request.anchorComponent?.team ?? existingTeams[0] ?? 'Platform')
     setDescription('')
@@ -134,38 +208,46 @@ export function QuickAddNodeDialog({
     setError(null)
   }, [request, existingTeams, manualDepTags])
 
+  const available = mesh.components.filter((c) => !isOnGraph(c, graphId))
+
   const previewSlug = useMemo(() => slugifyName(name), [name])
 
   function toggleIn(list: Array<string>, id: string) {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
   }
 
+  async function addComponent(): Promise<{ readonly id: string }> {
+    if (existing) {
+      await addToGraphFn({ data: { componentId: existing.id, graphId } })
+      return existing
+    }
+    const trimmedName = name.trim()
+    return createComponentFn({
+      data: {
+        graphId,
+        name: trimmedName,
+        slug: slugifyName(trimmedName) || `node-${Date.now().toString(36)}`,
+        team: team.trim(),
+        ownerGroup: null,
+        description: description.trim(),
+        tier: 1,
+        tagIds: nodeTagIds,
+        customFields: {},
+      },
+    })
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!request) return
-    const trimmedName = name.trim()
-    const trimmedTeam = team.trim()
-    if (!trimmedName || !trimmedTeam) {
-      setError('Name and team are required.')
+    if (fromExisting ? !existing : !name.trim() || !team.trim()) {
+      setError(fromExisting ? 'Choose a component.' : 'Name and team are required.')
       return
     }
-    const slug = slugifyName(trimmedName) || `node-${Date.now().toString(36)}`
     setBusy(true)
     setError(null)
     try {
-      const created = await createComponentFn({
-        data: {
-          graphId,
-          name: trimmedName,
-          slug,
-          team: trimmedTeam,
-          ownerGroup: null,
-          description: description.trim(),
-          tier: 1,
-          tagIds: nodeTagIds,
-          customFields: {},
-        },
-      })
+      const created = await addComponent()
 
       const pos = {
         x: Math.round(request.position.x),
@@ -183,16 +265,18 @@ export function QuickAddNodeDialog({
           side === 'upstream' ? created.id : request.anchorComponent.id
         const targetId =
           side === 'upstream' ? request.anchorComponent.id : created.id
-        await createDependencyFn({
-          data: {
-            sourceId,
-            targetId,
-            type: depType,
-            impactDescription: impactDescription.trim(),
-            tagIds: depTagIds,
-            customFields: {},
-          },
-        })
+        if (linked.length === 0) {
+          await createDependencyFn({
+            data: {
+              sourceId,
+              targetId,
+              type: depType,
+              impactDescription: impactDescription.trim(),
+              tagIds: depTagIds,
+              customFields: {},
+            },
+          })
+        }
       }
 
       onClose()
@@ -205,6 +289,16 @@ export function QuickAddNodeDialog({
   }
 
   const anchor = request?.anchorComponent ?? null
+  // Already between the two, from another graph. This graph will show them as they are.
+  const linked =
+    anchor && existing
+      ? mesh.dependencies.filter((d) =>
+          side === 'upstream'
+            ? d.sourceId === existing.id && d.targetId === anchor.id
+            : d.sourceId === anchor.id && d.targetId === existing.id,
+        )
+      : []
+  const newName = (fromExisting ? existing?.name : name.trim()) || 'New node'
   const title = !anchor
     ? 'Add Node'
     : side === 'upstream'
@@ -224,15 +318,11 @@ export function QuickAddNodeDialog({
               <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-xs">
                 <div className="flex min-w-0 items-center gap-1.5 font-medium">
                   <span className="truncate rounded bg-background px-1.5 py-0.5 text-foreground shadow-2xs">
-                    {side === 'upstream'
-                      ? name.trim() || 'New node'
-                      : anchor.name}
+                    {side === 'upstream' ? newName : anchor.name}
                   </span>
                   <ArrowRight className="h-3.5 w-3.5 shrink-0 text-primary" />
                   <span className="truncate rounded bg-background px-1.5 py-0.5 text-foreground shadow-2xs">
-                    {side === 'upstream'
-                      ? anchor.name
-                      : name.trim() || 'New node'}
+                    {side === 'upstream' ? anchor.name : newName}
                   </span>
                 </div>
                 <Button
@@ -259,73 +349,114 @@ export function QuickAddNodeDialog({
               </div>
             )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="quick-node-name" className="text-xs">
-                  Name
-                </Label>
-                <Input
-                  id="quick-node-name"
-                  autoFocus
-                  required
-                  placeholder="e.g. Redis Cache"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="h-9"
-                />
-                {previewSlug && (
-                  <p className="font-mono text-[10px] text-muted-foreground">
-                    slug: {previewSlug}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <Label htmlFor="quick-node-team" className="text-xs">
-                  Team
-                </Label>
-                <Input
-                  id="quick-node-team"
-                  list="blastmesh-existing-teams"
-                  required
-                  placeholder="e.g. Core Infra"
-                  value={team}
-                  onChange={(e) => setTeam(e.target.value)}
-                  className="h-9"
-                />
-                <datalist id="blastmesh-existing-teams">
-                  {existingTeams.map((t) => (
-                    <option key={t} value={t} />
-                  ))}
-                </datalist>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label htmlFor="quick-node-desc" className="text-xs">
-                Description (optional)
-              </Label>
-              <Input
-                id="quick-node-desc"
-                placeholder="What does this component do?"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="h-9"
-              />
-            </div>
-
-            {manualNodeTags.length > 0 && (
-              <div className="space-y-1">
-                <Label className="text-xs">Node tags</Label>
-                <TagPillPicker
-                  tags={manualNodeTags}
-                  selectedIds={nodeTagIds}
-                  onToggle={(id) => setNodeTagIds((prev) => toggleIn(prev, id))}
-                />
-              </div>
+            {available.length > 0 && (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                value={fromExisting ? 'existing' : 'new'}
+                onValueChange={(v) => {
+                  if (!v) return
+                  setFromExisting(v === 'existing')
+                  setExisting(null)
+                  setError(null)
+                }}
+                className="grid w-full grid-cols-2"
+                aria-label="Which node to add"
+              >
+                <ToggleGroupItem value="new" className="text-xs">
+                  New node
+                </ToggleGroupItem>
+                <ToggleGroupItem value="existing" className="text-xs">
+                  Existing node
+                </ToggleGroupItem>
+              </ToggleGroup>
             )}
 
-            {anchor && (
+            {fromExisting ? (
+              <ExistingComponentPicker
+                components={available}
+                graphs={graphs}
+                selectedId={existing?.id ?? null}
+                onSelect={setExisting}
+              />
+            ) : (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="quick-node-name" className="text-xs">
+                      Name
+                    </Label>
+                    <Input
+                      id="quick-node-name"
+                      autoFocus
+                      required
+                      placeholder="e.g. Redis Cache"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="h-9"
+                    />
+                    {previewSlug && (
+                      <p className="font-mono text-[10px] text-muted-foreground">
+                        slug: {previewSlug}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label htmlFor="quick-node-team" className="text-xs">
+                      Team
+                    </Label>
+                    <Input
+                      id="quick-node-team"
+                      list="blastmesh-existing-teams"
+                      required
+                      placeholder="e.g. Core Infra"
+                      value={team}
+                      onChange={(e) => setTeam(e.target.value)}
+                      className="h-9"
+                    />
+                    <datalist id="blastmesh-existing-teams">
+                      {existingTeams.map((t) => (
+                        <option key={t} value={t} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="quick-node-desc" className="text-xs">
+                    Description (optional)
+                  </Label>
+                  <Input
+                    id="quick-node-desc"
+                    placeholder="What does this component do?"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="h-9"
+                  />
+                </div>
+
+                {manualNodeTags.length > 0 && (
+                  <div className="space-y-1">
+                    <Label className="text-xs">Node tags</Label>
+                    <TagPillPicker
+                      tags={manualNodeTags}
+                      selectedIds={nodeTagIds}
+                      onToggle={(id) => setNodeTagIds((prev) => toggleIn(prev, id))}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
+            {linked.length > 0 && (
+              <p className="border-t pt-3 text-xs text-muted-foreground">
+                Already connected ({linked.map((d) => DEPENDENCY_TYPE_META[d.type].label).join(', ')}
+                ). This graph will show it too.
+              </p>
+            )}
+
+            {anchor && linked.length === 0 && (
               <div className="space-y-2.5 border-t pt-3">
                 <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                   Edge connection
@@ -397,7 +528,13 @@ export function QuickAddNodeDialog({
                 Cancel
               </Button>
               <Button type="submit" size="sm" disabled={busy}>
-                {anchor ? 'Create & Connect' : 'Create Node'}
+                {fromExisting
+                  ? anchor && linked.length === 0
+                    ? 'Add & Connect'
+                    : 'Add Node'
+                  : anchor
+                    ? 'Create & Connect'
+                    : 'Create Node'}
               </Button>
             </div>
           </form>

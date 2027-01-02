@@ -5,7 +5,7 @@ import {
   stripSearchParams,
   useRouter,
 } from '@tanstack/react-router'
-import { ArrowRight, Link2, Plus, RotateCcw, Search, Star } from 'lucide-react'
+import { ArrowRight, Link2, Plus, RotateCcw, Search, Star, Waypoints } from 'lucide-react'
 import { MultiSelectFilter } from '@/components/MultiSelectFilter'
 import { SEVERITY_STYLES } from '@/components/mesh/status-styles'
 import { Badge } from '@/components/ui/badge'
@@ -34,6 +34,7 @@ import {
   DEPENDENCY_TYPE_META,
   componentsSearchValidator,
   parseMultiFilter,
+  isOnGraph,
   type ComponentsSearch,
   type ComponentsStatusFilter,
   type DependencyType,
@@ -183,10 +184,10 @@ function ComponentsPage() {
   )
   const teams = useMemo(
     () =>
-      Array.from(new Set(snapshot.components.map((c) => c.team))).sort((a, b) =>
+      Array.from(new Set(snapshot.mesh.components.map((c) => c.team))).sort((a, b) =>
         a.localeCompare(b),
       ),
-    [snapshot.components],
+    [snapshot.mesh.components],
   )
 
   const selectedTeamSet = useMemo(
@@ -219,7 +220,7 @@ function ComponentsPage() {
 
   const filteredComponents = useMemo(() => {
     const q = search.q.trim().toLowerCase()
-    return snapshot.components
+    return snapshot.mesh.components
       .filter((comp) => {
         if (selectedTeamSet.size > 0 && !selectedTeamSet.has(comp.team)) {
           return false
@@ -300,8 +301,8 @@ function ComponentsPage() {
   const [compTagIds, setCompTagIds] = useState<Array<string>>([])
 
   // New dependency state
-  const [sourceId, setSourceId] = useState(snapshot.components[0]?.id ?? '')
-  const [targetId, setTargetId] = useState(snapshot.components[1]?.id ?? '')
+  const [sourceId, setSourceId] = useState(snapshot.mesh.components[0]?.id ?? '')
+  const [targetId, setTargetId] = useState(snapshot.mesh.components[1]?.id ?? '')
   const [depType, setDepType] = useState<DependencyType>('degraded')
   const [depTagIds, setDepTagIds] = useState<Array<string>>(
     depTags[0] ? [depTags[0].id] : [],
@@ -390,9 +391,9 @@ function ComponentsPage() {
           </h1>
           <p className="text-sm text-muted-foreground">
             {hasActiveFilters
-              ? `Showing ${filteredComponents.length} of ${snapshot.components.length} components`
-              : `${snapshot.components.length} components`}{' '}
-            · {snapshot.dependencies.length} dependencies
+              ? `Showing ${filteredComponents.length} of ${snapshot.mesh.components.length} components`
+              : `${snapshot.mesh.components.length} components`}{' '}
+            · {snapshot.mesh.dependencies.length} dependencies
           </p>
         </div>
 
@@ -417,7 +418,7 @@ function ComponentsPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {snapshot.components.map((c) => (
+                        {snapshot.mesh.components.map((c) => (
                           <SelectItem key={c.id} value={c.id}>
                             {c.name} ({c.team})
                           </SelectItem>
@@ -432,7 +433,7 @@ function ComponentsPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {snapshot.components.map((c) => (
+                        {snapshot.mesh.components.map((c) => (
                           <SelectItem key={c.id} value={c.id}>
                             {c.name} ({c.team})
                           </SelectItem>
@@ -684,10 +685,13 @@ function ComponentsPage() {
           const impact = snapshot.propagation.components[comp.id]
           const sevStyle =
             SEVERITY_STYLES[impact?.effectiveSeverity ?? 'operational']
-          const upCount = snapshot.dependencies.filter(
+          const shownOn =
+            [snapshot.graph, ...snapshot.graphs].find((g) => isOnGraph(comp, g.id)) ??
+            snapshot.graph
+          const upCount = snapshot.mesh.dependencies.filter(
             (d) => d.targetId === comp.id,
           ).length
-          const downCount = snapshot.dependencies.filter(
+          const downCount = snapshot.mesh.dependencies.filter(
             (d) => d.sourceId === comp.id,
           ).length
           const activeSchedTagIds =
@@ -730,6 +734,15 @@ function ComponentsPage() {
                   <Badge variant="outline" className="text-[11px]">
                     {comp.team}
                   </Badge>
+                  {snapshot.graphs.length > 1 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <Waypoints className="h-3 w-3" aria-label="Graphs" />
+                      {snapshot.graphs
+                        .filter((g) => isOnGraph(comp, g.id))
+                        .map((g) => g.name)
+                        .join(', ') || 'no graph'}
+                    </span>
+                  )}
                   {appliedNodeTags.map((tag) => (
                     <span
                       key={tag.id}
@@ -763,9 +776,7 @@ function ComponentsPage() {
                   <Link
                     to="/"
                     search={{
-                      ...(snapshot.graph.slug !== 'default'
-                        ? { graph: snapshot.graph.slug }
-                        : {}),
+                      ...(shownOn.slug !== 'default' ? { graph: shownOn.slug } : {}),
                       selected: comp.slug,
                     }}
                     className="inline-flex items-center gap-1 font-medium text-foreground hover:underline"

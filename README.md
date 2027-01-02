@@ -40,6 +40,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
 - **`apps/web` (`@blastmesh/web`)**: TanStack Start web app, SQLite / PostgreSQL + Drizzle backend, interactive dependency mesh, tag/custom-field rules (including graph-computed fields & tags), JSON export/import, and REST API:
   - `GET /api/v1/nodes`, `GET /api/v1/nodes/:slug`, `PATCH /api/v1/nodes/:slug` (read/write node `customFields` and `tags` / `addTags` / `removeTags`)
   - `POST /api/v1/nodes`, `DELETE /api/v1/nodes/:slug`, `POST /api/v1/edges` (admin only)
+  - `PUT` / `DELETE /api/v1/nodes/:slug/graphs/:graph` (admin only; puts a node on a graph or takes it off, see [Several graphs](#several-graphs))
   - `POST /api/v1/nodes/:slug/checkin` (result of a job, see [Check-ins](#check-ins))
   - `POST /api/v1/nodes/:slug/probe-status` (idempotent status tag + metrics update for probes)
   - `GET /api/v1/edges`, `PATCH /api/v1/edges/:id` (read/write edge `customFields` and `tags`)
@@ -69,6 +70,17 @@ BLASTMESH_URL=http://127.0.0.1:3000 DEV_AUTH_TOKEN=dev-local-token pnpm start:pr
 BLASTMESH_URL=http://127.0.0.1:3000 DEV_AUTH_TOKEN=dev-local-token pnpm probe:once
 ```
 
+## Several graphs
+
+A graph is a view. It shows the components you add to it, each at its own place, and the dependencies between them. Everything else exists once for the whole installation: components with their slug, status, history and alerts, dependencies, tags, and custom fields.
+
+- **Adding**: "Add Node" on the map creates a component or takes an existing one. The details of a component list its graphs, add it to others and remove it from them.
+- **Dependencies**: every graph that shows two components shows all dependencies between them, and a change is visible everywhere. Two components may have several dependencies, also of the same type, each with its own tags, fields and description.
+- **Outages** spread over all dependencies, whatever graph you look at. If `db` takes down `cache`, and `cache` takes down `app`, a graph with only `app` shows it as affected, and its details name the components that are not on that graph.
+- **Removing**: a component taken off a graph keeps its dependencies and still alerts, even on no graph at all. Components lists all of them. "Delete component" deletes it everywhere.
+- **API**: `GET /api/v1/nodes` and `GET /api/v1/edges` return everything, and `?graph=<slug>` only what one graph shows. With `?graph=`, the requests for one node answer 404 unless that graph has it.
+- **Import** makes one graph show what the file has. It updates components, tags and custom fields that exist already, on other graphs too. Components that the file leaves out are deleted, unless another graph has them.
+
 ## Check-ins
 
 Jobs that nothing can probe, such as backups, report their own result. Give the node a deadline in the custom field `checkin.max_age_minutes`, then call after every run:
@@ -89,7 +101,7 @@ curl -X POST "https://blastmesh.example.com/api/v1/nodes/cloud/checkin?job=offsi
 
 A component can have several jobs, listed at the top of its details. A failing or missing one gives the component a tag that alerts, but the component stays up, is still probed, and nothing downstream counts as affected. While the component or its `hard` upstream is down, that outage explains its jobs.
 
-Set `checkin.<job>.tag` to choose the tag of a failing job, or send `tag` with a failed report, for example when only some findings of a scan are urgent. The first job of a graph creates `job.failing` (the default), `backup.failing`, `vulnerability.exploited` and `vulnerability.likely`; any other node tag works too. The tag decides the [level](#alerts) of the alert.
+Set `checkin.<job>.tag` to choose the tag of a failing job, or send `tag` with a failed report, for example when only some findings of a scan are urgent. The first job creates `job.failing` (the default), `backup.failing`, `vulnerability.exploited` and `vulnerability.likely`; any other node tag works too. The tag decides the [level](#alerts) of the alert.
 
 When one run reports for several components, such as a backup of many databases, give the run a job of its own and set `checkin.<job>.upstream` to it (`<slug>#<job>`) on every other component. If the run dies, only the run alerts: it explains the jobs that are overdue because of it. A job that reports `fail` always alerts itself. Report the run first.
 
@@ -157,7 +169,7 @@ The tables are laid out to write little: checks are collected in memory and writ
 
 ## Alerts
 
-The server evaluates all graphs every 15 seconds, with or without a browser open. State and unsent messages are kept in the database, so a restart neither repeats nor loses an alert.
+The server evaluates all components every 15 seconds, with or without a browser open. State and unsent messages are kept in the database, so a restart neither repeats nor loses an alert.
 
 - **Timing**: an alert goes out after 3 minutes down, a recovery after 1 minute of stable health, a reminder every 24 hours.
 - **Tags**: alerts are defined on node tags. In Settings, give a tag the level critical, warning or information, and every component that has it alerts at that level, whether the tag was set by hand, by a job, by a schedule or by a computed rule. The map shows these tags on the components.

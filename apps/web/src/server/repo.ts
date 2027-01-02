@@ -38,6 +38,7 @@ import type {
   DowntimeEventItem,
   EventStatus,
   FieldChange,
+  GraphComponentInput,
   GraphExportV1,
   GraphItem,
   GraphLayoutMode,
@@ -55,6 +56,7 @@ import {
   ComputedFieldRuleSchema,
   CustomFieldsMapSchema,
   FieldChangeSchema,
+  isOnGraph,
   TagComputedRuleSchema,
   type ComputedFieldRule,
   type TagComputedRule,
@@ -73,7 +75,8 @@ export interface SelectedGraph {
   readonly graphs: ReadonlyArray<GraphItem>
 }
 
-export interface GraphState {
+/** Everything there is. A graph shows the components that have its id in `graphIds`. */
+export interface MeshState {
   readonly tags: ReadonlyArray<TagItem>
   readonly customFields: ReadonlyArray<CustomFieldDef>
   readonly components: ReadonlyArray<ComponentItem>
@@ -85,7 +88,8 @@ export interface GraphState {
 
 export type ComponentTarget =
   | { readonly id: string }
-  | { readonly graphId: string; readonly slug: string }
+  /** With a graph, only a component on it. */
+  | { readonly slug: string; readonly graphId?: string | undefined }
 
 export interface ComponentEdit {
   /** Missing tags to create inside the transaction and assign to the component. */
@@ -111,9 +115,9 @@ export interface ComponentChangeResult<E extends ComponentEdit = ComponentEdit> 
   readonly edit: E
 }
 
-export interface ComponentChangeWithGraphResult<E extends ComponentEdit = ComponentEdit>
+export interface ComponentChangeWithMeshResult<E extends ComponentEdit = ComponentEdit>
   extends ComponentChangeResult<E> {
-  readonly graphState: GraphState
+  readonly mesh: MeshState
 }
 
 export interface DependencyEdit {
@@ -129,9 +133,9 @@ export interface DependencyChangeResult<E extends DependencyEdit = DependencyEdi
   readonly edit: E
 }
 
-export interface DependencyChangeWithGraphResult<E extends DependencyEdit = DependencyEdit>
+export interface DependencyChangeWithMeshResult<E extends DependencyEdit = DependencyEdit>
   extends DependencyChangeResult<E> {
-  readonly graphState: GraphState
+  readonly mesh: MeshState
 }
 
 /** What a change decides from, read inside its transaction. */
@@ -151,8 +155,8 @@ export interface ChangeComponentFn {
   <E extends ComponentEdit>(
     target: ComponentTarget,
     change: (current: CurrentComponent) => E,
-    options: { readonly includeGraph: true },
-  ): Effect.Effect<ComponentChangeWithGraphResult<E>, DomainError>
+    options: { readonly includeMesh: true },
+  ): Effect.Effect<ComponentChangeWithMeshResult<E>, DomainError>
   <E extends ComponentEdit>(
     target: ComponentTarget,
     change: (current: CurrentComponent) => E,
@@ -167,8 +171,8 @@ export interface ChangeDependencyFn {
   <E extends DependencyEdit>(
     id: string,
     change: (current: CurrentDependency) => E,
-    options: { readonly includeGraph: true },
-  ): Effect.Effect<DependencyChangeWithGraphResult<E>, DomainError>
+    options: { readonly includeMesh: true },
+  ): Effect.Effect<DependencyChangeWithMeshResult<E>, DomainError>
   <E extends DependencyEdit>(
     id: string,
     change: (current: CurrentDependency) => E,
@@ -202,54 +206,63 @@ export interface BlastMeshRepoShape {
   readonly updateGraph: (
     input: UpdateGraphInput,
   ) => Effect.Effect<GraphItem, NotFoundError | DbError>
+  /** Its components stay, unless the ones that are on no other graph are to go with it. */
   readonly deleteGraph: (
     id: string,
+    options?: { readonly deleteOwnComponents?: boolean },
   ) => Effect.Effect<void, ValidationError | NotFoundError | DbError>
-  /** The graph that `pickGraph` finds with all its entities, from the same moment. */
+  /**
+   * The graph that `pickGraph` finds and the whole mesh, from the same moment. The components have
+   * their positions on this graph.
+   */
   readonly getGraphState: (
     graph?: string,
     userSub?: string,
-  ) => Effect.Effect<GraphState & SelectedGraph, NotFoundError | DbError>
-  readonly listTags: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<TagItem>, DbError>
+  ) => Effect.Effect<MeshState & SelectedGraph, NotFoundError | DbError>
+  readonly listTags: () => Effect.Effect<ReadonlyArray<TagItem>, DbError>
   readonly getTagById: (
     id: string,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly createTag: (
     input: CreateTagInput,
-  ) => Effect.Effect<TagItem, ConflictError | NotFoundError | DbError>
+  ) => Effect.Effect<TagItem, ConflictError | DbError>
   /** Creates a tag if missing, or returns the existing one without failing on races. */
   readonly ensureTag: (
     input: CreateTagInput,
-  ) => Effect.Effect<TagItem, NotFoundError | DbError>
+  ) => Effect.Effect<TagItem, DbError>
   readonly updateTag: (
     input: UpdateTagInput,
   ) => Effect.Effect<TagItem, NotFoundError | DbError>
   readonly deleteTag: (id: string) => Effect.Effect<void, NotFoundError | DbError>
   readonly createCustomField: (
     input: CreateCustomFieldInput,
-  ) => Effect.Effect<CustomFieldDef, ConflictError | NotFoundError | DbError>
+  ) => Effect.Effect<CustomFieldDef, ConflictError | DbError>
   readonly updateCustomField: (
     input: UpdateCustomFieldInput,
   ) => Effect.Effect<CustomFieldDef, NotFoundError | DbError>
   readonly deleteCustomField: (
     id: string,
   ) => Effect.Effect<void, NotFoundError | DbError>
-  readonly listComponents: (
-    graphId?: string,
-  ) => Effect.Effect<ReadonlyArray<ComponentItem>, DbError>
+  readonly listComponents: () => Effect.Effect<ReadonlyArray<ComponentItem>, DbError>
   readonly getComponentById: (
     id: string,
   ) => Effect.Effect<ComponentItem, NotFoundError | DbError>
-  /** Also records that and by whom it was created. */
+  /** Puts it on a graph. Also records that and by whom it was created. */
   readonly createComponent: (
     input: CreateComponentInput,
     actor: string,
   ) => Effect.Effect<ComponentItem, ConflictError | NotFoundError | DbError>
+  /** Deletes it from every graph, with its dependencies and history. */
   readonly deleteComponent: (
-    graphId: string,
-    slug: string,
+    target: ComponentTarget,
+  ) => Effect.Effect<ComponentItem, NotFoundError | DbError>
+  /** No change if it is there already. */
+  readonly addToGraph: (
+    input: GraphComponentInput,
+  ) => Effect.Effect<void, NotFoundError | DbError>
+  /** The component and its dependencies stay, on other graphs or on none. */
+  readonly removeFromGraph: (
+    input: GraphComponentInput,
   ) => Effect.Effect<void, NotFoundError | DbError>
   readonly saveComponentPositions: (params: {
     readonly graphId: string
@@ -264,7 +277,7 @@ export interface BlastMeshRepoShape {
   ) => Effect.Effect<DependencyItem, NotFoundError | DbError>
   readonly createDependency: (
     input: CreateDependencyInput & {
-      readonly graphId?: string
+      /** Given: rejects a second dependency between the same components. */
       readonly rejectDuplicateMessage?: string
     },
   ) => Effect.Effect<DependencyItem, ConflictError | DbError>
@@ -310,6 +323,10 @@ export interface BlastMeshRepoShape {
     userSub: string,
     componentId: string,
   ) => Effect.Effect<void, DbError>
+  /**
+   * Makes the graph show what the file has. Components, tags and custom fields that exist already
+   * are updated; components that leave the graph are deleted unless another graph has them.
+   */
   readonly replaceGraph: (
     graph: GraphExportV1,
     actorName: string,
@@ -317,7 +334,7 @@ export interface BlastMeshRepoShape {
   ) => Effect.Effect<ImportGraphSummary, NotFoundError | DbError>
   /** The latest entries of one component, newest first. */
   readonly listComponentHistory: (
-    target: { readonly id: string } | { readonly graph: string | undefined; readonly slug: string },
+    target: ComponentTarget,
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<ComponentHistoryEntry>, NotFoundError | DbError>
   /**
@@ -470,7 +487,6 @@ function mapComponentRow(
 ): ComponentItem {
   return {
     id: row.id,
-    graphId: row.graphId,
     slug: row.slug,
     name: row.name,
     team: row.team,
@@ -479,8 +495,6 @@ function mapComponentRow(
     tier: row.tier,
     tagIds,
     customFields: parseCustomFieldsJson(row.customFieldsJson),
-    posX: row.posX,
-    posY: row.posY,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -574,7 +588,6 @@ function buildTagRow(input: CreateTagInput, now: string) {
   const id = `tag-${input.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`
   return {
     id,
-    graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
     scope: input.scope,
     slug: input.slug,
     name: input.name,
@@ -600,23 +613,16 @@ async function ensureTagTx(
   t: Tables,
   input: CreateTagInput,
 ): Promise<TagItem> {
-  const graphId = input.graphId ?? schema.DEFAULT_GRAPH_ID
   const [created] = await tx
     .insert(t.tags)
-    .values(buildTagRow({ ...input, graphId }, new Date().toISOString()))
+    .values(buildTagRow(input, new Date().toISOString()))
     .onConflictDoNothing()
     .returning()
   if (created) return mapTagRow(created)
   const [existing] = await tx
     .select()
     .from(t.tags)
-    .where(
-      and(
-        eq(t.tags.graphId, graphId),
-        eq(t.tags.scope, input.scope),
-        eq(t.tags.slug, input.slug),
-      ),
-    )
+    .where(and(eq(t.tags.scope, input.scope), eq(t.tags.slug, input.slug)))
   return mapTagRow(existing!)
 }
 
@@ -715,16 +721,15 @@ function groupTagIds<J extends { readonly tagId: string }>(
   return byOwner
 }
 
-async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<ReadonlyArray<TagItem>> {
+async function readTags(db: ReadDb, t: Tables): Promise<ReadonlyArray<TagItem>> {
   const rows = await db
     .select()
     .from(t.tags)
-    .where(eq(t.tags.graphId, graphId))
     .orderBy(asc(t.tags.scope), asc(t.tags.name), asc(t.tags.slug))
   return rows.map(mapTagRow)
 }
 
-// The readers of components and dependencies need two queries, so only inside a transaction do an
+// The readers of components and dependencies need several queries, so only inside a transaction do an
 // item and its tags come from the same moment. They name their order, because PostgreSQL returns a
 // row in another place after each update, and the automatic layout of the map follows the order.
 // Dependencies come in the order they were added: an import gives all of them the same time.
@@ -732,40 +737,38 @@ async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<Readonl
 async function readComponents(
   db: ReadDb,
   t: Tables,
-  graphId: string,
+  /** The graph whose positions to read. */
+  graphId?: string,
 ): Promise<ReadonlyArray<ComponentItem>> {
-  const rows = await db
+  const rows = await db.select().from(t.components).orderBy(asc(t.components.slug))
+  const tagRows = await db.select().from(t.componentTags).orderBy(asc(t.componentTags.tagId))
+  const placeRows = await db
     .select()
-    .from(t.components)
-    .where(eq(t.components.graphId, graphId))
-    .orderBy(asc(t.components.slug))
-  if (rows.length === 0) return []
-  const joinRows = await db
-    .select()
-    .from(t.componentTags)
-    .where(inArray(t.componentTags.componentId, rows.map((r) => r.id)))
-    .orderBy(asc(t.componentTags.tagId))
-  const tagsByComp = groupTagIds(joinRows, (j) => j.componentId)
-  return rows.map((r) => mapComponentRow(r, tagsByComp.get(r.id) ?? []))
+    .from(t.componentGraphs)
+    .orderBy(asc(t.componentGraphs.createdAt), asc(t.componentGraphs.graphId))
+  const tagsByComp = groupTagIds(tagRows, (j) => j.componentId)
+  const placesByComp = new Map<string, typeof placeRows>()
+  for (const row of placeRows) {
+    const list = placesByComp.get(row.componentId)
+    if (list) list.push(row)
+    else placesByComp.set(row.componentId, [row])
+  }
+  return rows.map((r) => {
+    const places = placesByComp.get(r.id) ?? []
+    const here = places.find((p) => p.graphId === graphId)
+    return {
+      ...mapComponentRow(r, tagsByComp.get(r.id) ?? []),
+      graphIds: places.map((p) => p.graphId),
+      posX: here?.posX ?? null,
+      posY: here?.posY ?? null,
+    }
+  })
 }
 
-async function readDependencies(
-  db: ReadDb,
-  t: Tables,
-  graphId: string,
-): Promise<ReadonlyArray<DependencyItem>> {
-  const rows = await db
-    .select()
-    .from(t.dependencies)
-    .where(eq(t.dependencies.graphId, graphId))
-    .orderBy(sql`rowid`)
-  if (rows.length === 0) return []
-  const joinRows = await db
-    .select()
-    .from(t.dependencyTags)
-    .where(inArray(t.dependencyTags.dependencyId, rows.map((r) => r.id)))
-    .orderBy(asc(t.dependencyTags.tagId))
-  const tagsByDep = groupTagIds(joinRows, (j) => j.dependencyId)
+async function readDependencies(db: ReadDb, t: Tables): Promise<ReadonlyArray<DependencyItem>> {
+  const rows = await db.select().from(t.dependencies).orderBy(sql`rowid`)
+  const tagRows = await db.select().from(t.dependencyTags).orderBy(asc(t.dependencyTags.tagId))
+  const tagsByDep = groupTagIds(tagRows, (j) => j.dependencyId)
   return rows.map((r) => mapDependencyRow(r, tagsByDep.get(r.id) ?? []))
 }
 
@@ -805,10 +808,6 @@ export function pickGraph(graphs: ReadonlyArray<GraphItem>, slugOrId?: string): 
   return { graph, graphs }
 }
 
-/**
- * The SQLite migrations never created the foreign keys to `graphs` that the schema declares, so
- * rows written into a deleted graph would stay there unseen.
- */
 async function requireGraphTx(tx: TxDb, t: Tables, graphId: string): Promise<void> {
   const [graph] = await tx
     .select({ id: t.graphs.id })
@@ -817,52 +816,59 @@ async function requireGraphTx(tx: TxDb, t: Tables, graphId: string): Promise<voi
   if (!graph) throw new NotFoundError({ entity: 'Graph', id: graphId })
 }
 
+async function findComponentRow(db: ReadDb, t: Tables, target: ComponentTarget) {
+  const [row] = await db
+    .select()
+    .from(t.components)
+    .where('id' in target ? eq(t.components.id, target.id) : eq(t.components.slug, target.slug))
+  if (row && !('id' in target) && target.graphId !== undefined) {
+    const [place] = await db
+      .select({ graphId: t.componentGraphs.graphId })
+      .from(t.componentGraphs)
+      .where(
+        and(
+          eq(t.componentGraphs.componentId, row.id),
+          eq(t.componentGraphs.graphId, target.graphId),
+        ),
+      )
+    if (place) return row
+  } else if (row) {
+    return row
+  }
+  throw new NotFoundError({
+    entity: 'Component',
+    id: 'id' in target ? target.id : target.slug,
+  })
+}
+
 const notFoundOr = (message: string) => (cause: unknown) =>
   cause instanceof NotFoundError ? cause : new DbError({ message, cause })
 
-async function readGraphState(
+async function readMesh(
   db: ReadDb,
   t: Tables,
-  graphId: string,
+  graphId?: string,
   userSub?: string,
-): Promise<GraphState> {
-  const tags = await readTags(db, t, graphId)
+): Promise<MeshState> {
+  const tags = await readTags(db, t)
   const fieldRows = await db
     .select()
     .from(t.customFields)
-    .where(eq(t.customFields.graphId, graphId))
     .orderBy(asc(t.customFields.scope), asc(t.customFields.label), asc(t.customFields.key))
   const components = await readComponents(db, t, graphId)
-  const dependencies = await readDependencies(db, t, graphId)
-  const compIds = components.map((c) => c.id)
-  const eventRows =
-    compIds.length > 0
-      ? await db
-          .select()
-          .from(t.downtimeEvents)
-          .where(inArray(t.downtimeEvents.componentId, compIds))
-          .orderBy(desc(t.downtimeEvents.startsAt), asc(t.downtimeEvents.id))
-      : []
-  const scheduleRows =
-    compIds.length > 0
-      ? await db
-          .select()
-          .from(t.tagSchedules)
-          .where(inArray(t.tagSchedules.componentId, compIds))
-          .orderBy(asc(t.tagSchedules.startsAt), asc(t.tagSchedules.id))
-      : []
+  const dependencies = await readDependencies(db, t)
+  const eventRows = await db
+    .select()
+    .from(t.downtimeEvents)
+    .orderBy(desc(t.downtimeEvents.startsAt), asc(t.downtimeEvents.id))
+  const scheduleRows = await db
+    .select()
+    .from(t.tagSchedules)
+    .orderBy(asc(t.tagSchedules.startsAt), asc(t.tagSchedules.id))
   const subRows =
-    userSub !== undefined && compIds.length > 0
-      ? await db
-          .select()
-          .from(t.subscriptions)
-          .where(
-            and(
-              eq(t.subscriptions.userSub, userSub),
-              inArray(t.subscriptions.componentId, compIds),
-            ),
-          )
-      : []
+    userSub === undefined
+      ? []
+      : await db.select().from(t.subscriptions).where(eq(t.subscriptions.userSub, userSub))
 
   return {
     tags,
@@ -881,33 +887,12 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
   const changeComponentImpl = (
     target: ComponentTarget,
     change: (current: CurrentComponent) => ComponentEdit | null,
-    options?: { readonly includeGraph?: boolean },
+    options?: { readonly includeMesh?: boolean },
   ) =>
     Effect.tryPromise({
       try: async () => {
         const result = await store.transaction(async (tx) => {
-          const [row] =
-            'id' in target
-              ? await tx
-                  .select()
-                  .from(t.components)
-                  .where(eq(t.components.id, target.id))
-              : await tx
-                  .select()
-                  .from(t.components)
-                  .where(
-                    and(
-                      eq(t.components.graphId, target.graphId),
-                      eq(t.components.slug, target.slug),
-                    ),
-                  )
-          if (!row) {
-            throw new NotFoundError({
-              entity: 'Component',
-              id: 'id' in target ? target.id : target.slug,
-            })
-          }
-
+          const row = await findComponentRow(tx, t, target)
           const joinRows = await tx
             .select({ tagId: t.componentTags.tagId })
             .from(t.componentTags)
@@ -917,7 +902,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             row,
             joinRows.map((j) => j.tagId),
           )
-          const tags = await readTags(tx, t, row.graphId)
+          const tags = await readTags(tx, t)
 
           const edit = change({ component, tags })
           if (edit === null) return null
@@ -934,10 +919,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                   existing.slug === tagInput.slug,
               )
               if (!resolved) {
-                resolved = await ensureTagTx(tx, t, {
-                  ...tagInput,
-                  graphId: row.graphId,
-                })
+                resolved = await ensureTagTx(tx, t, tagInput)
                 allTags.push(resolved)
               }
               rawNextTagIds.push(resolved.id)
@@ -1003,8 +985,8 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             tagChanged,
             edit,
           }
-          const answer = options?.includeGraph
-            ? { ...base, graphState: await readGraphState(tx, t, row.graphId) }
+          const answer = options?.includeMesh
+            ? { ...base, mesh: await readMesh(tx, t) }
             : base
           // Last, when only the commit can still fail, but inside the transaction, so that no
           // reader sees the change without its check.
@@ -1023,7 +1005,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
   const changeDependencyImpl = (
     id: string,
     change: (current: CurrentDependency) => DependencyEdit | null,
-    options?: { readonly includeGraph?: boolean },
+    options?: { readonly includeMesh?: boolean },
   ) =>
     Effect.tryPromise({
       try: () =>
@@ -1052,8 +1034,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           if (!target) {
             throw new NotFoundError({ entity: 'Component', id: depRow.targetId })
           }
-          const graphId = source.graphId ?? schema.DEFAULT_GRAPH_ID
-          const tags = await readTags(tx, t, graphId)
+          const tags = await readTags(tx, t)
 
           const edit = change({ dependency, source, target, tags })
           if (edit === null) return null
@@ -1102,10 +1083,10 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             tags,
             edit,
           }
-          if (options?.includeGraph) {
+          if (options?.includeMesh) {
             return {
               ...base,
-              graphState: await readGraphState(tx, t, graphId),
+              mesh: await readMesh(tx, t),
             }
           }
           return base
@@ -1187,7 +1168,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         ),
       ),
 
-    deleteGraph: (id) =>
+    deleteGraph: (id, options) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
@@ -1200,10 +1181,17 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             if (!all.some((g) => g.id === id)) {
               throw new NotFoundError({ entity: 'Graph', id })
             }
-            await tx.delete(t.dependencies).where(eq(t.dependencies.graphId, id))
-            await tx.delete(t.components).where(eq(t.components.graphId, id))
-            await tx.delete(t.tags).where(eq(t.tags.graphId, id))
-            await tx.delete(t.customFields).where(eq(t.customFields.graphId, id))
+            if (options?.deleteOwnComponents) {
+              const own = (await readComponents(tx, t)).filter(
+                (c) => isOnGraph(c, id) && c.graphIds?.length === 1,
+              )
+              await tx.delete(t.components).where(
+                inArray(
+                  t.components.id,
+                  own.map((c) => c.id),
+                ),
+              )
+            }
             await tx.delete(t.graphs).where(eq(t.graphs.id, id))
           }),
         catch: (cause) =>
@@ -1217,14 +1205,14 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         try: () =>
           store.snapshot(async (tx) => {
             const selected = pickGraph(await readGraphs(tx, t), slugOrId)
-            return { ...selected, ...(await readGraphState(tx, t, selected.graph.id, userSub)) }
+            return { ...selected, ...(await readMesh(tx, t, selected.graph.id, userSub)) }
           }),
         catch: notFoundOr('Failed to load graph state'),
       }),
 
-    listTags: (graphId = schema.DEFAULT_GRAPH_ID) =>
+    listTags: () =>
       Effect.tryPromise({
-        try: () => readTags(db, t, graphId),
+        try: () => readTags(db, t),
         catch: (cause) => new DbError({ message: 'Failed to list tags', cause }),
       }),
 
@@ -1248,7 +1236,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         try: () =>
           store.transaction(async (tx) => {
             const row = buildTagRow(input, new Date().toISOString())
-            await requireGraphTx(tx, t, row.graphId)
             await tx.insert(t.tags).values(row)
             return mapTagRow(row)
           }),
@@ -1257,17 +1244,13 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             ? new ConflictError({
                 message: `Tag "${input.slug}" already exists in ${input.scope} tags.`,
               })
-            : notFoundOr('Failed to create tag')(cause),
+            : new DbError({ message: 'Failed to create tag', cause }),
       }),
 
     ensureTag: (input) =>
       Effect.tryPromise({
-        try: () =>
-          store.transaction(async (tx) => {
-            await requireGraphTx(tx, t, input.graphId ?? schema.DEFAULT_GRAPH_ID)
-            return ensureTagTx(tx, t, input)
-          }),
-        catch: notFoundOr('Failed to ensure tag'),
+        try: () => store.transaction((tx) => ensureTagTx(tx, t, input)),
+        catch: (cause) => new DbError({ message: 'Failed to ensure tag', cause }),
       }),
 
     updateTag: (input) =>
@@ -1331,7 +1314,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             const now = new Date().toISOString()
             const row = {
               id: `cf-${input.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`,
-              graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
               scope: input.scope,
               key: input.key,
               label: input.label,
@@ -1344,7 +1326,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               createdAt: now,
               updatedAt: now,
             }
-            await requireGraphTx(tx, t, row.graphId)
             await tx.insert(t.customFields).values(row)
             return mapCustomFieldRow(row)
           }),
@@ -1353,7 +1334,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             ? new ConflictError({
                 message: `Custom field "${input.key}" already exists for ${input.scope}s.`,
               })
-            : notFoundOr('Failed to create custom field')(cause),
+            : new DbError({ message: 'Failed to create custom field', cause }),
       }),
 
     updateCustomField: (input) =>
@@ -1418,9 +1399,9 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         ),
       ),
 
-    listComponents: (graphId = schema.DEFAULT_GRAPH_ID) =>
+    listComponents: () =>
       Effect.tryPromise({
-        try: () => readComponents(db, t, graphId),
+        try: () => store.snapshot((tx) => readComponents(tx, t)),
         catch: (cause) => new DbError({ message: 'Failed to list components', cause }),
       }),
 
@@ -1445,7 +1426,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             const id = `cmp-${crypto.randomUUID().slice(0, 8)}`
             const row = {
               id,
-              graphId: input.graphId ?? schema.DEFAULT_GRAPH_ID,
               slug: input.slug,
               name: input.name,
               team: input.team,
@@ -1453,15 +1433,15 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               description: input.description,
               tier: input.tier,
               customFieldsJson: JSON.stringify(input.customFields),
-              posX: null,
-              posY: null,
               historyFrom: now,
               createdAt: now,
               updatedAt: now,
             }
+            const graphId = input.graphId ?? schema.DEFAULT_GRAPH_ID
             const uniqueTags = Array.from(new Set(input.tagIds))
-            await requireGraphTx(tx, t, row.graphId)
+            await requireGraphTx(tx, t, graphId)
             await tx.insert(t.components).values(row)
+            await tx.insert(t.componentGraphs).values({ componentId: id, graphId, createdAt: now })
             if (uniqueTags.length > 0) {
               await tx.insert(t.componentTags).values(
                 uniqueTags.map((tagId) => ({
@@ -1471,12 +1451,12 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 })),
               )
             }
-            const created = mapComponentRow(row, uniqueTags)
+            const created = { ...mapComponentRow(row, uniqueTags), graphIds: [graphId] }
             await recordHistoryTx(tx, t, {
               componentId: id,
               kind: 'created',
               actor,
-              tags: await readTags(tx, t, row.graphId),
+              tags: await readTags(tx, t),
               before: { tagIds: [], customFields: {} },
               after: created,
             })
@@ -1490,26 +1470,51 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             : notFoundOr('Failed to create component')(cause),
       }),
 
-    deleteComponent: (graphId, slug) =>
+    deleteComponent: (target) =>
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
+            const row = await findComponentRow(tx, t, target)
             // Edges, tags, events, history and schedules go with it (ON DELETE CASCADE).
-            const deleted = await tx
-              .delete(t.components)
-              .where(and(eq(t.components.graphId, graphId), eq(t.components.slug, slug)))
-              .returning({ id: t.components.id })
-            return deleted.length > 0
+            await tx.delete(t.components).where(eq(t.components.id, row.id))
+            return mapComponentRow(row, [])
           }),
-        catch: (cause) =>
-          new DbError({ message: 'Failed to delete component', cause }),
-      }).pipe(
-        Effect.flatMap((deleted) =>
-          deleted
-            ? Effect.void
-            : Effect.fail(new NotFoundError({ entity: 'Component', id: slug })),
-        ),
-      ),
+        catch: notFoundOr('Failed to delete component'),
+      }),
+
+    addToGraph: ({ componentId, graphId }) =>
+      Effect.tryPromise({
+        try: () =>
+          store.transaction(async (tx) => {
+            await requireGraphTx(tx, t, graphId)
+            await findComponentRow(tx, t, { id: componentId })
+            await tx
+              .insert(t.componentGraphs)
+              .values({ componentId, graphId, createdAt: new Date().toISOString() })
+              .onConflictDoNothing()
+          }),
+        catch: notFoundOr('Failed to add the component to the graph'),
+      }),
+
+    removeFromGraph: ({ componentId, graphId }) =>
+      Effect.tryPromise({
+        try: () =>
+          store.transaction(async (tx) => {
+            const deleted = await tx
+              .delete(t.componentGraphs)
+              .where(
+                and(
+                  eq(t.componentGraphs.componentId, componentId),
+                  eq(t.componentGraphs.graphId, graphId),
+                ),
+              )
+              .returning({ id: t.componentGraphs.componentId })
+            if (deleted.length === 0) {
+              throw new NotFoundError({ entity: 'Component', id: componentId })
+            }
+          }),
+        catch: notFoundOr('Failed to remove the component from the graph'),
+      }),
 
     saveComponentPositions: (params) =>
       Effect.tryPromise({
@@ -1518,18 +1523,18 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             const now = new Date().toISOString()
             if (params.clearAll) {
               await tx
-                .update(t.components)
+                .update(t.componentGraphs)
                 .set({ posX: null, posY: null })
-                .where(eq(t.components.graphId, params.graphId))
+                .where(eq(t.componentGraphs.graphId, params.graphId))
             }
             for (const pos of params.positions) {
               await tx
-                .update(t.components)
+                .update(t.componentGraphs)
                 .set({ posX: pos.x, posY: pos.y })
                 .where(
                   and(
-                    eq(t.components.id, pos.componentId),
-                    eq(t.components.graphId, params.graphId),
+                    eq(t.componentGraphs.componentId, pos.componentId),
+                    eq(t.componentGraphs.graphId, params.graphId),
                   ),
                 )
             }
@@ -1581,14 +1586,12 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.transaction(async (tx) => {
-            const graphId = input.graphId ?? schema.DEFAULT_GRAPH_ID
             if (input.rejectDuplicateMessage) {
               const [existing] = await tx
                 .select({ id: t.dependencies.id })
                 .from(t.dependencies)
                 .where(
                   and(
-                    eq(t.dependencies.graphId, graphId),
                     eq(t.dependencies.sourceId, input.sourceId),
                     eq(t.dependencies.targetId, input.targetId),
                   ),
@@ -1602,7 +1605,6 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             const id = `dep-${crypto.randomUUID().slice(0, 8)}`
             const row = {
               id,
-              graphId,
               sourceId: input.sourceId,
               targetId: input.targetId,
               type: input.type,
@@ -1801,273 +1803,187 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           store.transaction(async (tx) => {
             await requireGraphTx(tx, t, graphId)
             const now = new Date().toISOString()
+            const before = await readMesh(tx, t)
+            const componentBySlug = new Map(before.components.map((c) => [c.slug, c]))
+            const imported = new Set(graph.components.map((c) => c.slug))
 
-            // Preserve existing component IDs, positions, snapshots, history, subscriptions, and (optionally) events by slug for this graph only
-            const existingComponents = await tx
-              .select()
-              .from(t.components)
-              .where(eq(t.components.graphId, graphId))
-            const existingCompIds = existingComponents.map((c) => c.id)
-            const existingTags = await tx
-              .select()
-              .from(t.tags)
-              .where(eq(t.tags.graphId, graphId))
-            const existingDeps = await tx
-              .select({ id: t.dependencies.id })
-              .from(t.dependencies)
-              .where(eq(t.dependencies.graphId, graphId))
-            const existingDepIds = existingDeps.map((d) => d.id)
-            const existingCompTags =
-              existingCompIds.length > 0
-                ? await tx
-                    .select()
-                    .from(t.componentTags)
-                    .where(inArray(t.componentTags.componentId, existingCompIds))
-                : []
-            const oldTagSlugById = new Map(existingTags.map((tag) => [tag.id, tag.slug]))
-            const oldTagSlugsByCompId = new Map<string, Array<string>>()
-            for (const ct of existingCompTags) {
-              const slug = oldTagSlugById.get(ct.tagId)
-              if (!slug) continue
-              const list = oldTagSlugsByCompId.get(ct.componentId) ?? []
-              list.push(slug)
-              oldTagSlugsByCompId.set(ct.componentId, list)
-            }
-
-            const oldIdToSlug = new Map(
-              existingComponents.map((c) => [c.id, c.slug]),
-            )
-            const oldSlugToId = new Map(
-              existingComponents.map((c) => [c.slug, c.id]),
-            )
-            const oldPosBySlug = new Map(
-              existingComponents.map((c) => [
-                c.slug,
-                { posX: c.posX, posY: c.posY, historyFrom: c.historyFrom },
-              ]),
-            )
-            const oldStateBySlug = new Map(
-              existingComponents.map((c) => [
-                c.slug,
-                {
-                  tags: oldTagSlugsByCompId.get(c.id) ?? [],
-                  customFields: parseCustomFieldsJson(c.customFieldsJson),
-                },
-              ]),
-            )
-
-            const existingHistory =
-              existingCompIds.length > 0
-                ? (
-                    await tx
-                      .select()
-                      .from(t.componentHistory)
-                      .where(inArray(t.componentHistory.componentId, existingCompIds))
-                  )
-                    .map((h) => ({
-                      ...h,
-                      componentSlug: oldIdToSlug.get(h.componentId) ?? null,
-                    }))
-                    .filter((h) => h.componentSlug !== null)
-                : []
-
-            const existingSubs =
-              existingCompIds.length > 0
-                ? (
-                    await tx
-                      .select()
-                      .from(t.subscriptions)
-                      .where(inArray(t.subscriptions.componentId, existingCompIds))
-                  )
-                    .map((s) => ({
-                      ...s,
-                      componentSlug: oldIdToSlug.get(s.componentId) ?? null,
-                    }))
-                    .filter((s) => s.componentSlug !== null)
-                : []
-
-            const existingEvents =
-              graph.events === null && existingCompIds.length > 0
-                ? (
-                    await tx
-                      .select()
-                      .from(t.downtimeEvents)
-                      .where(inArray(t.downtimeEvents.componentId, existingCompIds))
-                  )
-                    .map((e) => ({
-                      ...e,
-                      componentSlug: oldIdToSlug.get(e.componentId) ?? null,
-                    }))
-                    .filter((e) => e.componentSlug !== null)
-                : []
-
-            const existingSchedules =
-              graph.tagSchedules === undefined && existingCompIds.length > 0
-                ? (
-                    await tx
-                      .select()
-                      .from(t.tagSchedules)
-                      .where(inArray(t.tagSchedules.componentId, existingCompIds))
-                  )
-                    .map((s) => ({
-                      ...s,
-                      componentSlug: oldIdToSlug.get(s.componentId) ?? null,
-                      tagSlug: oldTagSlugById.get(s.tagId) ?? null,
-                    }))
-                    .filter(
-                      (s) => s.componentSlug !== null && s.tagSlug !== null,
-                    )
-                : []
-
-            // Clear only this graph's rows in foreign-key-safe order
-            if (existingCompIds.length > 0) {
-              await tx
-                .delete(t.componentHistory)
-                .where(inArray(t.componentHistory.componentId, existingCompIds))
-              await tx
-                .delete(t.tagSchedules)
-                .where(inArray(t.tagSchedules.componentId, existingCompIds))
-              await tx
-                .delete(t.componentTags)
-                .where(inArray(t.componentTags.componentId, existingCompIds))
-              await tx
-                .delete(t.downtimeEvents)
-                .where(inArray(t.downtimeEvents.componentId, existingCompIds))
-              await tx
-                .delete(t.subscriptions)
-                .where(inArray(t.subscriptions.componentId, existingCompIds))
-            }
-            if (existingDepIds.length > 0) {
-              await tx
-                .delete(t.dependencyTags)
-                .where(inArray(t.dependencyTags.dependencyId, existingDepIds))
-            }
-            await tx.delete(t.dependencies).where(eq(t.dependencies.graphId, graphId))
-            await tx.delete(t.components).where(eq(t.components.graphId, graphId))
-            await tx.delete(t.tags).where(eq(t.tags.graphId, graphId))
-            await tx.delete(t.customFields).where(eq(t.customFields.graphId, graphId))
-
-            // 1. Insert tags
-            const nodeTagIdBySlug = new Map<string, string>()
-            const depTagIdBySlug = new Map<string, string>()
+            // 1. Tags and custom fields. Other graphs may use the ones the file does not have.
+            const tagIds = new Map(before.tags.map((tag) => [`${tag.scope}:${tag.slug}`, tag.id]))
             for (const tag of graph.tags) {
-              const id = `tag-${tag.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`
-              await tx.insert(t.tags).values({
-                id,
-                graphId,
-                scope: tag.scope,
-                slug: tag.slug,
-                name: tag.name,
-                description: tag.description,
-                color: tag.color,
-                lineWidth: tag.lineWidth,
-                lineStyle: tag.lineStyle,
-                animationType: tag.animationType,
-                computedRuleJson: tag.computedRule
-                  ? JSON.stringify(tag.computedRule)
-                  : null,
-                alertLevel: tag.alertLevel,
-                createdAt: now,
-                updatedAt: now,
-              })
-              if (tag.scope === 'node') {
-                nodeTagIdBySlug.set(tag.slug, id)
+              const key = `${tag.scope}:${tag.slug}`
+              const row = buildTagRow(tag, now)
+              const id = tagIds.get(key)
+              if (id === undefined) {
+                await tx.insert(t.tags).values(row)
+                tagIds.set(key, row.id)
               } else {
-                depTagIdBySlug.set(tag.slug, id)
+                const { id: _id, createdAt: _createdAt, ...values } = row
+                await tx.update(t.tags).set(values).where(eq(t.tags.id, id))
               }
             }
+            const tagIdsOf = (scope: TagItem['scope'], slugs: ReadonlyArray<string>) =>
+              Array.from(new Set(slugs)).flatMap((slug) => tagIds.get(`${scope}:${slug}`) ?? [])
 
-            // 2. Insert custom field definitions
             for (const field of graph.customFields) {
-              const id = `cf-${field.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`
-              await tx.insert(t.customFields).values({
-                id,
-                graphId,
+              const values = {
                 scope: field.scope,
                 key: field.key,
                 label: field.label,
                 fieldType: field.fieldType,
                 optionsJson: JSON.stringify(field.options),
                 showOnGraph: field.showOnGraph,
-                computedRuleJson: field.computedRule
-                  ? JSON.stringify(field.computedRule)
-                  : null,
-                createdAt: now,
+                computedRuleJson: field.computedRule ? JSON.stringify(field.computedRule) : null,
                 updatedAt: now,
-              })
+              }
+              await tx
+                .insert(t.customFields)
+                .values({
+                  id: `cf-${field.scope === 'node' ? 'n' : 'd'}-${crypto.randomUUID().slice(0, 8)}`,
+                  createdAt: now,
+                  ...values,
+                })
+                .onConflictDoUpdate({
+                  target: [t.customFields.scope, t.customFields.key],
+                  set: values,
+                })
             }
 
-            // 3. Insert components and component tags
-            const compIdBySlug = new Map<string, string>()
+            // 2. Components that leave the graph
+            const wereHere = before.components.filter((c) => isOnGraph(c, graphId))
+            const leaving = wereHere.filter((c) => !imported.has(c.slug))
+            await tx.delete(t.components).where(
+              inArray(
+                t.components.id,
+                leaving.filter((c) => c.graphIds?.length === 1).map((c) => c.id),
+              ),
+            )
+            await tx.delete(t.componentGraphs).where(
+              and(
+                eq(t.componentGraphs.graphId, graphId),
+                inArray(
+                  t.componentGraphs.componentId,
+                  leaving.map((c) => c.id),
+                ),
+              ),
+            )
+
+            // 3. Components with their tags
+            const allTags = await readTags(tx, t)
+            const componentIds = new Map<string, string>()
             for (const comp of graph.components) {
-              const id =
-                oldSlugToId.get(comp.slug) ??
-                `cmp-${crypto.randomUUID().slice(0, 8)}`
-              const prevPos = oldPosBySlug.get(comp.slug)
-              compIdBySlug.set(comp.slug, id)
-              await tx.insert(t.components).values({
-                id,
-                graphId,
-                slug: comp.slug,
+              const existing = componentBySlug.get(comp.slug)
+              const id = existing?.id ?? `cmp-${crypto.randomUUID().slice(0, 8)}`
+              componentIds.set(comp.slug, id)
+              const values = {
                 name: comp.name,
                 team: comp.team,
                 ownerGroup: comp.ownerGroup,
                 description: comp.description,
                 tier: comp.tier,
                 customFieldsJson: JSON.stringify(comp.customFields),
-                posX: prevPos?.posX ?? null,
-                posY: prevPos?.posY ?? null,
-                historyFrom: prevPos?.historyFrom ?? now,
-                createdAt: now,
                 updatedAt: now,
-              })
-
-              const uniqueTagSlugs = Array.from(new Set(comp.tags))
-              for (const tagSlug of uniqueTagSlugs) {
-                const tagId = nodeTagIdBySlug.get(tagSlug)
-                if (!tagId) continue
-                await tx.insert(t.componentTags).values({
-                  id: `ct-${crypto.randomUUID().slice(0, 8)}`,
-                  componentId: id,
-                  tagId,
-                })
               }
+              if (existing) {
+                await tx.update(t.components).set(values).where(eq(t.components.id, id))
+                await tx.delete(t.componentTags).where(eq(t.componentTags.componentId, id))
+              } else {
+                await tx
+                  .insert(t.components)
+                  .values({ id, slug: comp.slug, historyFrom: now, createdAt: now, ...values })
+              }
+              await tx
+                .insert(t.componentGraphs)
+                .values({ componentId: id, graphId, createdAt: now })
+                .onConflictDoNothing()
+              const nextTagIds = tagIdsOf('node', comp.tags)
+              if (nextTagIds.length > 0) {
+                await tx.insert(t.componentTags).values(
+                  nextTagIds.map((tagId) => ({
+                    id: `ct-${crypto.randomUUID().slice(0, 8)}`,
+                    componentId: id,
+                    tagId,
+                  })),
+                )
+              }
+              await recordHistoryTx(tx, t, {
+                componentId: id,
+                kind: 'import',
+                actor: actorName,
+                tags: allTags,
+                before: existing ?? { tagIds: [], customFields: {} },
+                after: { tagIds: nextTagIds, customFields: comp.customFields },
+              })
             }
 
-            // 4. Insert dependencies and dependency tags
-            for (const dep of graph.dependencies) {
-              const sourceId = compIdBySlug.get(dep.source)
-              const targetId = compIdBySlug.get(dep.target)
-              if (!sourceId || !targetId) continue
-              const depId = `dep-${crypto.randomUUID().slice(0, 8)}`
+            // 4. Dependencies. The file replaces the ones the graph showed between its components.
+            // Two components may have several, even of one type, so each of the file takes over one
+            // that is there: the one with the same description, or else another of its type.
+            const keyOf = (d: Pick<DependencyItem, 'sourceId' | 'targetId' | 'type'>) =>
+              `${d.sourceId}>${d.targetId}:${d.type}`
+            const unclaimed = new Map<string, Array<DependencyItem>>()
+            for (const d of before.dependencies) {
+              unclaimed.set(keyOf(d), [...(unclaimed.get(keyOf(d)) ?? []), d])
+            }
+            const wanted = graph.dependencies.flatMap((dep) => {
+              const sourceId = componentIds.get(dep.source)
+              const targetId = componentIds.get(dep.target)
+              return sourceId && targetId ? [{ ...dep, sourceId, targetId }] : []
+            })
+            const claim = (
+              dep: (typeof wanted)[number],
+              fits: (d: DependencyItem) => boolean,
+            ): DependencyItem | undefined => {
+              const candidates = unclaimed.get(keyOf(dep)) ?? []
+              const index = candidates.findIndex(fits)
+              return index < 0 ? undefined : candidates.splice(index, 1)[0]
+            }
+            const same = wanted.map((dep) =>
+              claim(dep, (d) => d.impactDescription === dep.impactDescription),
+            )
+            for (const [index, dep] of wanted.entries()) {
+              const existing = same[index] ?? claim(dep, () => true)
+              const id = existing?.id ?? `dep-${crypto.randomUUID().slice(0, 8)}`
+              // Added again, so that they come in the order of the file.
+              await tx.delete(t.dependencies).where(eq(t.dependencies.id, id))
               await tx.insert(t.dependencies).values({
-                id: depId,
-                graphId,
-                sourceId,
-                targetId,
+                id,
+                sourceId: dep.sourceId,
+                targetId: dep.targetId,
                 type: dep.type,
                 impactDescription: dep.impactDescription,
                 customFieldsJson: JSON.stringify(dep.customFields),
-                createdAt: now,
+                createdAt: existing?.createdAt ?? now,
               })
-
-              const uniqueTagSlugs = Array.from(new Set(dep.tags))
-              for (const tagSlug of uniqueTagSlugs) {
-                const tagId = depTagIdBySlug.get(tagSlug)
-                if (!tagId) continue
-                await tx.insert(t.dependencyTags).values({
-                  id: `dt-${crypto.randomUUID().slice(0, 8)}`,
-                  dependencyId: depId,
-                  tagId,
-                })
+              const nextTagIds = tagIdsOf('dependency', dep.tags)
+              if (nextTagIds.length > 0) {
+                await tx.insert(t.dependencyTags).values(
+                  nextTagIds.map((tagId) => ({
+                    id: `dt-${crypto.randomUUID().slice(0, 8)}`,
+                    dependencyId: id,
+                    tagId,
+                  })),
+                )
               }
             }
+            const stayed = new Set(wereHere.filter((c) => imported.has(c.slug)).map((c) => c.id))
+            await tx.delete(t.dependencies).where(
+              inArray(
+                t.dependencies.id,
+                [...unclaimed.values()]
+                  .flat()
+                  .filter((d) => stayed.has(d.sourceId) && stayed.has(d.targetId))
+                  .map((d) => d.id),
+              ),
+            )
 
-            // 5. Insert events (imported or preserved)
-            let eventCount = 0
+            // 5. Events and tag schedules: the ones in the file, or else those there are
+            const ids = [...componentIds.values()]
+            let eventCount = before.events.filter((e) => ids.includes(e.componentId)).length
             if (graph.events !== null) {
+              await tx.delete(t.downtimeEvents).where(inArray(t.downtimeEvents.componentId, ids))
+              eventCount = 0
               for (const evt of graph.events) {
-                const componentId = compIdBySlug.get(evt.component)
+                const componentId = componentIds.get(evt.component)
                 if (!componentId) continue
                 await tx.insert(t.downtimeEvents).values({
                   id: `evt-${crypto.randomUUID().slice(0, 8)}`,
@@ -2085,114 +2001,12 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 })
                 eventCount += 1
               }
-            } else {
-              for (const evt of existingEvents) {
-                if (!evt.componentSlug) continue
-                const componentId = compIdBySlug.get(evt.componentSlug)
-                if (!componentId) continue
-                await tx.insert(t.downtimeEvents).values({
-                  id: evt.id,
-                  componentId,
-                  kind: evt.kind,
-                  status: evt.status,
-                  title: evt.title,
-                  description: evt.description,
-                  startsAt: evt.startsAt,
-                  endsAt: evt.endsAt,
-                  externalSource: evt.externalSource,
-                  externalRef: evt.externalRef,
-                  createdBy: evt.createdBy,
-                  createdAt: evt.createdAt,
-                })
-                eventCount += 1
-              }
             }
-
-            // 6. Restore user subscriptions for surviving components
-            let preservedSubscriptions = 0
-            for (const sub of existingSubs) {
-              if (!sub.componentSlug) continue
-              const componentId = compIdBySlug.get(sub.componentSlug)
-              if (!componentId) continue
-              await tx.insert(t.subscriptions).values({
-                id: sub.id,
-                userSub: sub.userSub,
-                componentId,
-                notifyPlanned: sub.notifyPlanned,
-                notifyUnplanned: sub.notifyUnplanned,
-                createdAt: sub.createdAt,
-              })
-              preservedSubscriptions += 1
-            }
-
-            // 7. Restore history for surviving components + log import diffs
-            for (const h of existingHistory) {
-              if (!h.componentSlug) continue
-              const componentId = compIdBySlug.get(h.componentSlug)
-              if (!componentId) continue
-              await tx.insert(t.componentHistory).values({
-                id: h.id,
-                componentId,
-                kind: h.kind,
-                actor: h.actor,
-                tagsAddedJson: h.tagsAddedJson,
-                tagsRemovedJson: h.tagsRemovedJson,
-                fieldChangesJson: h.fieldChangesJson,
-                createdAt: h.createdAt,
-              })
-            }
-
-            for (const comp of graph.components) {
-              const componentId = compIdBySlug.get(comp.slug)
-              if (!componentId) continue
-              const prev = oldStateBySlug.get(comp.slug)
-              if (!prev) {
-                const fieldChanges = withoutMeasurements(
-                  diffCustomFields({}, comp.customFields),
-                )
-                if (comp.tags.length > 0 || fieldChanges.length > 0) {
-                  await tx.insert(t.componentHistory).values({
-                    id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-                    componentId,
-                    kind: 'import',
-                    actor: actorName,
-                    tagsAddedJson: JSON.stringify(
-                      Array.from(new Set(comp.tags)).sort(),
-                    ),
-                    tagsRemovedJson: '[]',
-                    fieldChangesJson: JSON.stringify(fieldChanges),
-                    createdAt: now,
-                  })
-                }
-              } else {
-                const tagDiff = diffTagSlugs(prev.tags, comp.tags)
-                const fieldChanges = withoutMeasurements(
-                  diffCustomFields(prev.customFields, comp.customFields),
-                )
-                if (
-                  tagDiff.added.length > 0 ||
-                  tagDiff.removed.length > 0 ||
-                  fieldChanges.length > 0
-                ) {
-                  await tx.insert(t.componentHistory).values({
-                    id: `hist-${crypto.randomUUID().slice(0, 10)}`,
-                    componentId,
-                    kind: 'import',
-                    actor: actorName,
-                    tagsAddedJson: JSON.stringify(tagDiff.added),
-                    tagsRemovedJson: JSON.stringify(tagDiff.removed),
-                    fieldChangesJson: JSON.stringify(fieldChanges),
-                    createdAt: now,
-                  })
-                }
-              }
-            }
-
-            // 5b. Restore or import tag schedules
             if (graph.tagSchedules !== undefined) {
+              await tx.delete(t.tagSchedules).where(inArray(t.tagSchedules.componentId, ids))
               for (const sch of graph.tagSchedules) {
-                const componentId = compIdBySlug.get(sch.component)
-                const tagId = nodeTagIdBySlug.get(sch.tag)
+                const componentId = componentIds.get(sch.component)
+                const tagId = tagIds.get(`node:${sch.tag}`)
                 if (!componentId || !tagId) continue
                 await tx.insert(t.tagSchedules).values({
                   id: `sch-${crypto.randomUUID().slice(0, 8)}`,
@@ -2209,35 +2023,19 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                   updatedAt: now,
                 })
               }
-            } else {
-              for (const sch of existingSchedules) {
-                const componentId = compIdBySlug.get(sch.componentSlug!)
-                const tagId = nodeTagIdBySlug.get(sch.tagSlug!)
-                if (!componentId || !tagId) continue
-                await tx.insert(t.tagSchedules).values({
-                  id: sch.id,
-                  componentId,
-                  tagId,
-                  title: sch.title,
-                  description: sch.description,
-                  startsAt: sch.startsAt,
-                  endsAt: sch.endsAt,
-                  externalRef: sch.externalRef,
-                  cancelledAt: sch.cancelledAt,
-                  createdBy: sch.createdBy,
-                  createdAt: sch.createdAt,
-                  updatedAt: sch.updatedAt,
-                })
-              }
             }
 
+            const subscriptions = await tx
+              .select({ id: t.subscriptions.id })
+              .from(t.subscriptions)
+              .where(inArray(t.subscriptions.componentId, ids))
             return {
               tags: graph.tags.length,
               customFields: graph.customFields.length,
               components: graph.components.length,
               dependencies: graph.dependencies.length,
               events: eventCount,
-              preservedSubscriptions,
+              preservedSubscriptions: subscriptions.length,
             }
           }),
         catch: notFoundOr('Failed to import graph JSON'),
@@ -2247,26 +2045,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
       Effect.tryPromise({
         try: () =>
           store.snapshot(async (tx) => {
-            const wanted =
-              'id' in target
-                ? eq(t.components.id, target.id)
-                : and(
-                    eq(
-                      t.components.graphId,
-                      pickGraph(await readGraphs(tx, t), target.graph).graph.id,
-                    ),
-                    eq(t.components.slug, target.slug),
-                  )
-            const [component] = await tx
-              .select({ id: t.components.id })
-              .from(t.components)
-              .where(wanted)
-            if (!component) {
-              throw new NotFoundError({
-                entity: 'Component',
-                id: 'id' in target ? target.id : target.slug,
-              })
-            }
+            const component = await findComponentRow(tx, t, target)
             const rows = await tx
               .select()
               .from(t.componentHistory)
@@ -2283,13 +2062,15 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
         try: () => {
           const read = async (tx: ReadDb) => {
             const { graph } = pickGraph(await readGraphs(tx, t), slugOrId)
-            const components = await readComponents(tx, t, graph.id)
+            const components = (await readComponents(tx, t, graph.id)).filter((c) =>
+              isOnGraph(c, graph.id),
+            )
             const componentIds = components.map((c) => c.id)
             const { entries, recordedFrom, period } = await readHistory(tx, t, componentIds, input)
             return {
               ...period,
               components,
-              tags: await readTags(tx, t, graph.id),
+              tags: await readTags(tx, t),
               entries,
               recordedFrom,
               series: await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
