@@ -1306,6 +1306,14 @@ export function MeshCanvas({
   )
   const fitKey = `${snapshot.graph.id}:${layoutVersion}:${search.display}:${search.mode}:${search.events}:${search.depTag}:${activeNodeIds.join(',')}`
 
+  const depFieldDefs = useMemo(
+    () =>
+      snapshot.customFields.filter(
+        (f) => f.scope === 'dependency' && f.computedRule === null,
+      ),
+    [snapshot.customFields],
+  )
+
   const quickDialogs = (
     <>
       <QuickAddNodeDialog
@@ -1316,6 +1324,9 @@ export function MeshCanvas({
         existingTeams={existingTeams}
         manualNodeTags={manualNodeTags}
         manualDepTags={manualDepTags}
+        depFieldDefs={depFieldDefs}
+        canManageFieldDefs={canEditLayout}
+        onFieldDefsChanged={onMutated}
         onClose={() => setQuickAddRequest(null)}
         onCreated={async ({ componentId, position }) => {
           setDragPositions((prev) => ({ ...prev, [componentId]: position }))
@@ -1326,6 +1337,9 @@ export function MeshCanvas({
         request={quickConnectRequest}
         existingDependencies={snapshot.dependencies}
         manualDepTags={manualDepTags}
+        depFieldDefs={depFieldDefs}
+        canManageFieldDefs={canEditLayout}
+        onFieldDefsChanged={onMutated}
         onClose={() => setQuickConnectRequest(null)}
         onCreated={async () => {
           await onMutated?.()

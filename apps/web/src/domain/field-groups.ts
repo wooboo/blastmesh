@@ -4,6 +4,18 @@ export function isValidCustomFieldKey(key: string): boolean {
   return CUSTOM_FIELD_KEY_RE.test(key)
 }
 
+/** Suggest a valid custom field key (preserving dots for prefix grouping) from a human label. */
+export function suggestCustomFieldKey(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '_')
+    .replace(/\.{2,}/g, '.')
+    .replace(/_+/g, '_')
+    .replace(/\._+|_+\./g, '.')
+    .replace(/^[_.]+|[_.]+$/g, '')
+}
+
 export interface ParsedFieldKey {
   readonly fullKey: string
   /** Dot-separated prefix before the last dot, or null when ungrouped. */

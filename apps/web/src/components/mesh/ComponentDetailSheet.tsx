@@ -52,15 +52,13 @@ import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type {
   ComponentItem,
-  CustomFieldDef,
-  CustomFieldValue,
   DependencyItem,
   EventKind,
   SessionUser,
   TagItem,
   TagScheduleItem,
 } from '@/domain/schema'
-import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
+import { parseFieldKey } from '@/domain/field-groups'
 import { isJobField, listJobs } from '@/domain/jobs'
 import { DEPENDENCY_TYPE_META, isOnGraph } from '@/domain/schema'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
@@ -90,6 +88,7 @@ import { EVENT_KIND_LABELS, SEVERITY_STYLES } from './status-styles'
 import { ComponentGraphs } from './ComponentGraphs'
 import { ComponentJobs } from './ComponentJobs'
 import { NodeHistoryPanel } from './NodeHistoryPanel'
+import { PropertyEditor } from './PropertyEditor'
 
 interface ComponentDetailSheetProps {
   readonly component: ComponentItem | null
@@ -126,16 +125,7 @@ export function ComponentDetailSheet({
     useState<TagScheduleItem | null>(null)
   const [showPastSchedules, setShowPastSchedules] = useState(false)
   const [editingDepId, setEditingDepId] = useState<string | null>(null)
-  const [editingNodeFields, setEditingNodeFields] = useState(false)
-  const [nodeFieldDraft, setNodeFieldDraft] = useState<
-    Record<string, CustomFieldValue>
-  >({})
-  const [editingDepFieldsId, setEditingDepFieldsId] = useState<string | null>(
-    null,
-  )
-  const [depFieldDraft, setDepFieldDraft] = useState<
-    Record<string, CustomFieldValue>
-  >({})
+  const [openDepPropsId, setOpenDepPropsId] = useState<string | null>(null)
 
   // Auto-refresh open NodeHistoryPanel when SSE reports changes for this component
   useEffect(() => {
@@ -148,7 +138,6 @@ export function ComponentDetailSheet({
     }
   }, [component, realtime.revision, realtime.lastComponentSlugs])
 
-  // Build dynamic dot-prefixed property groups for the Properties & Tags tabs
   const nodeFieldDefs = useMemo(
     () =>
       snapshot.customFields.filter(
@@ -157,43 +146,11 @@ export function ComponentDetailSheet({
     [snapshot.customFields],
   )
 
-  const propertyGroups = useMemo(() => {
-    if (!component) return []
-    const defByKey = new Map(nodeFieldDefs.map((f) => [f.key, f]))
-    const entries: Array<{
-      key: string
-      label: string
-      fieldType: CustomFieldDef['fieldType']
-      showOnGraph: boolean
-      value: CustomFieldValue | undefined
-    }> = nodeFieldDefs.map((f) => ({
-      key: f.key,
-      label: f.label,
-      fieldType: f.fieldType,
-      showOnGraph: f.showOnGraph,
-      value: component.customFields[f.key],
-    }))
-    for (const [k, v] of Object.entries(component.customFields)) {
-      // Jobs have their own section on the Overview tab.
-      if (!defByKey.has(k) && !isJobField(k)) {
-        entries.push({
-          key: k,
-          label: parseFieldKey(k).leaf,
-          fieldType:
-            typeof v === 'string' && /^https?:\/\//i.test(v)
-              ? 'url'
-              : typeof v === 'boolean'
-                ? 'boolean'
-                : typeof v === 'number'
-                  ? 'number'
-                  : 'text',
-          showOnGraph: false,
-          value: v,
-        })
-      }
-    }
-    return groupFieldsByPrefix(entries)
-  }, [component, nodeFieldDefs])
+  const visiblePropertyCount = useMemo(() => {
+    if (!component) return 0
+    return Object.keys(component.customFields).filter((k) => !isJobField(k))
+      .length
+  }, [component])
 
   if (!component) {
     return <Sheet open={false} onOpenChange={() => {}} />
@@ -255,13 +212,13 @@ export function ComponentDetailSheet({
   )
   const computedForComp = snapshot.computedFields[component.id] ?? {}
   const depFieldDefs = snapshot.customFields.filter(
-    (f) => f.scope === 'dependency',
+    (f) => f.scope === 'dependency' && f.computedRule === null,
   )
 
   const validPropTabKeys = [
     'tags',
+    'properties',
     ...(computedFieldDefs.length > 0 ? ['computed'] : []),
-    ...propertyGroups.map((g) => `grp:${g.title}`),
   ]
   const effectivePropTab = validPropTabKeys.includes(activePropTab)
     ? activePropTab
@@ -472,164 +429,6 @@ export function ComponentDetailSheet({
     }
   }
 
-  async function handleSaveNodeFields(e: React.FormEvent) {
-    e.preventDefault()
-    if (!component) return
-    setBusy(true)
-    setError(null)
-    try {
-      await setComponentCustomFieldsFn({
-        data: { componentId: component.id, customFields: nodeFieldDraft },
-      })
-      setEditingNodeFields(false)
-      setHistoryRefreshToken((n) => n + 1)
-      await onMutated()
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to save custom fields.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleSaveDepFields(e: React.FormEvent, depId: string) {
-    e.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      await setDependencyCustomFieldsFn({
-        data: { dependencyId: depId, customFields: depFieldDraft },
-      })
-      setEditingDepFieldsId(null)
-      await onMutated()
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to save custom fields.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function renderFieldEditor(
-    defs: ReadonlyArray<CustomFieldDef>,
-    draft: Record<string, CustomFieldValue>,
-    setDraft: React.Dispatch<
-      React.SetStateAction<Record<string, CustomFieldValue>>
-    >,
-  ) {
-    const groups = groupFieldsByPrefix(defs)
-    return (
-      <div className="space-y-3">
-        {groups.map((grp) => (
-          <div
-            key={grp.title}
-            className="space-y-2 rounded-md border bg-muted/20 p-2.5"
-          >
-            {(groups.length > 1 || grp.group !== null) && (
-              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {grp.title}
-              </div>
-            )}
-            {grp.items.map((field) => {
-              const val = draft[field.key]
-              if (field.fieldType === 'boolean') {
-                return (
-                  <div
-                    key={field.id}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <Label>{field.label}</Label>
-                    <Switch
-                      checked={val === true}
-                      onCheckedChange={(checked) =>
-                        setDraft((prev) => ({ ...prev, [field.key]: checked }))
-                      }
-                    />
-                  </div>
-                )
-              }
-              if (field.fieldType === 'select') {
-                return (
-                  <div key={field.id} className="space-y-1">
-                    <Label className="text-xs">{field.label}</Label>
-                    <Select
-                      value={typeof val === 'string' ? val : '__empty__'}
-                      onValueChange={(v) =>
-                        setDraft((prev) => {
-                          const next = { ...prev }
-                          if (v === '__empty__') {
-                            delete next[field.key]
-                          } else {
-                            next[field.key] = v
-                          }
-                          return next
-                        })
-                      }
-                    >
-                      <SelectTrigger className="h-8 text-xs">
-                        <SelectValue placeholder="Not set" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__empty__">Not set</SelectItem>
-                        {field.options.map((opt) => (
-                          <SelectItem key={opt} value={opt}>
-                            {opt}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )
-              }
-              return (
-                <div key={field.id} className="space-y-1">
-                  <Label className="text-xs">
-                    {field.label}
-                    <span className="ml-1.5 font-mono text-[10px] font-normal text-muted-foreground">
-                      {parseFieldKey(field.key).leaf}
-                    </span>
-                  </Label>
-                  <Input
-                    type={
-                      field.fieldType === 'number'
-                        ? 'number'
-                        : field.fieldType === 'url'
-                          ? 'url'
-                          : 'text'
-                    }
-                    className="h-8 text-xs"
-                    value={
-                      val === undefined || typeof val === 'boolean'
-                        ? ''
-                        : String(val)
-                    }
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      setDraft((prev) => {
-                        const next = { ...prev }
-                        if (!raw.trim()) {
-                          delete next[field.key]
-                        } else if (field.fieldType === 'number') {
-                          const n = Number(raw)
-                          if (!Number.isNaN(n)) next[field.key] = n
-                        } else {
-                          next[field.key] = raw
-                        }
-                        return next
-                      })
-                    }}
-                  />
-                </div>
-              )
-            })}
-          </div>
-        ))}
-      </div>
-    )
-  }
-
   function renderDependencyRow(
     dep: DependencyItem,
     directionLabel: string,
@@ -643,9 +442,22 @@ export function ComponentDetailSheet({
       .map((id) => tagById.get(id))
       .filter((t): t is TagItem => Boolean(t))
     const isEditingTags = editingDepId === dep.id
-    const isEditingFields = editingDepFieldsId === dep.id
-    const populatedDepFields = depFieldDefs.filter(
-      (f) => dep.customFields[f.key] !== undefined,
+    const isPropsOpen = openDepPropsId === dep.id
+    const depDefByKey = new Map(depFieldDefs.map((f) => [f.key, f]))
+    const populatedDepEntries = Object.entries(dep.customFields).map(
+      ([k, v]) => {
+        const def = depDefByKey.get(k)
+        const isUrl =
+          typeof v === 'string' &&
+          /^https?:\/\//i.test(v) &&
+          (def === undefined || def.fieldType === 'url')
+        return {
+          key: k,
+          label: def ? def.label : parseFieldKey(k).leaf,
+          isUrl,
+          value: v,
+        }
+      },
     )
 
     return (
@@ -681,25 +493,18 @@ export function ComponentDetailSheet({
                   <Tag className="mr-1 h-3 w-3" />
                   Tags
                 </Button>
-                {depFieldDefs.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-1.5 text-[11px]"
-                    onClick={() => {
-                      if (isEditingFields) {
-                        setEditingDepFieldsId(null)
-                      } else {
-                        setDepFieldDraft({ ...dep.customFields })
-                        setEditingDepFieldsId(dep.id)
-                      }
-                    }}
-                  >
-                    <ListChecks className="mr-1 h-3 w-3" />
-                    Fields
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-1.5 text-[11px]"
+                  onClick={() =>
+                    setOpenDepPropsId(isPropsOpen ? null : dep.id)
+                  }
+                >
+                  <ListChecks className="mr-1 h-3 w-3" />
+                  Properties
+                </Button>
               </>
             )}
           </div>
@@ -760,21 +565,26 @@ export function ComponentDetailSheet({
           </div>
         )}
 
-        {!isEditingFields && populatedDepFields.length > 0 && (
+        {!isPropsOpen && populatedDepEntries.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {populatedDepFields.map((f) => {
-              const v = dep.customFields[f.key]
+            {populatedDepEntries.map((entry) => {
               const display =
-                typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)
+                typeof entry.value === 'boolean'
+                  ? entry.value
+                    ? 'Yes'
+                    : 'No'
+                  : String(entry.value)
               return (
                 <span
-                  key={f.id}
+                  key={entry.key}
                   className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
                 >
-                  <span className="font-medium text-foreground">{f.label}:</span>
-                  {f.fieldType === 'url' && typeof v === 'string' ? (
+                  <span className="font-medium text-foreground">
+                    {entry.label}:
+                  </span>
+                  {entry.isUrl && typeof entry.value === 'string' ? (
                     <a
-                      href={v}
+                      href={entry.value}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-0.5 underline"
@@ -791,27 +601,28 @@ export function ComponentDetailSheet({
           </div>
         )}
 
-        {isEditingFields && (
-          <form
-            onSubmit={(e) => handleSaveDepFields(e, dep.id)}
-            className="space-y-2.5 rounded-md bg-muted/50 p-2.5"
-          >
-            {renderFieldEditor(depFieldDefs, depFieldDraft, setDepFieldDraft)}
-            <div className="flex justify-end gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 text-xs"
-                onClick={() => setEditingDepFieldsId(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" className="h-7 text-xs" disabled={busy}>
-                Save
-              </Button>
-            </div>
-          </form>
+        {isPropsOpen && (
+          <div className="rounded-md bg-muted/40 p-2.5">
+            <PropertyEditor
+              key={dep.id}
+              scope="dependency"
+              values={dep.customFields}
+              fieldDefs={depFieldDefs}
+              canEdit={canEditDep}
+              canManageDefs={canToggleFieldVisibility}
+              compact
+              onSavePatch={async (patch) => {
+                await setDependencyCustomFieldsFn({
+                  data: { dependencyId: dep.id, customFields: patch },
+                })
+                await onMutated()
+              }}
+              onDefCreated={async () => {
+                await onMutated()
+              }}
+              onVisibilityChanged={onMutated}
+            />
+          </div>
         )}
 
         <p className="text-xs text-muted-foreground">
@@ -915,14 +726,11 @@ export function ComponentDetailSheet({
 
           {activeTab === 'properties' && (
             <div className="space-y-4">
-              {/* Sub-tabs for Tags, Computed, and each dot-prefixed property group */}
+              {/* Sub-tabs for Tags, Properties, and Computed */}
               <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingNodeFields(false)
-                    setActivePropTab('tags')
-                  }}
+                  onClick={() => setActivePropTab('tags')}
                   className={cn(
                     'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
                     effectivePropTab === 'tags'
@@ -937,13 +745,27 @@ export function ComponentDetailSheet({
                   </span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => setActivePropTab('properties')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    effectivePropTab === 'properties'
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  <ListChecks className="h-3 w-3" />
+                  <span>Properties</span>
+                  <span className="text-[10px] opacity-80">
+                    ({visiblePropertyCount})
+                  </span>
+                </button>
+
                 {computedFieldDefs.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditingNodeFields(false)
-                      setActivePropTab('computed')
-                    }}
+                    onClick={() => setActivePropTab('computed')}
                     className={cn(
                       'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
                       effectivePropTab === 'computed'
@@ -958,34 +780,6 @@ export function ComponentDetailSheet({
                     </span>
                   </button>
                 )}
-
-                {propertyGroups.map((grp) => {
-                  const tabKey = `grp:${grp.title}`
-                  const filledCount = grp.items.filter(
-                    (i) => i.value !== undefined,
-                  ).length
-                  return (
-                    <button
-                      key={tabKey}
-                      type="button"
-                      onClick={() => {
-                        setEditingNodeFields(false)
-                        setActivePropTab(tabKey)
-                      }}
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors',
-                        effectivePropTab === tabKey
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                      )}
-                    >
-                      <span>{grp.title}</span>
-                      <span className="text-[10px] opacity-80">
-                        ({filledCount}/{grp.items.length})
-                      </span>
-                    </button>
-                  )
-                })}
               </div>
 
               {/* Sub-tab: Tags */}
@@ -1206,168 +1000,31 @@ export function ComponentDetailSheet({
                 </div>
               )}
 
-              {/* Sub-tab: Specific dot-prefixed property group */}
-              {effectivePropTab.startsWith('grp:') && (() => {
-                const groupTitle = effectivePropTab.slice(4)
-                const grp = propertyGroups.find((g) => g.title === groupTitle)
-                if (!grp) return null
-                const groupFieldKeys = new Set(grp.items.map((i) => i.key))
-                const groupDefs = nodeFieldDefs.filter((f) =>
-                  groupFieldKeys.has(f.key),
-                )
-                return (
-                  <div className="space-y-2.5 rounded-lg border bg-card p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 font-mono text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        <ListChecks className="h-3.5 w-3.5" />
-                        {grp.title}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Link
-                          to="/settings"
-                          className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-                        >
-                          Graph visibility
-                        </Link>
-                        {canEdit && groupDefs.length > 0 && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-2 text-xs"
-                            onClick={() => {
-                              if (editingNodeFields) {
-                                setEditingNodeFields(false)
-                              } else {
-                                setNodeFieldDraft({ ...component.customFields })
-                                setEditingNodeFields(true)
-                              }
-                            }}
-                          >
-                            {editingNodeFields ? 'Cancel' : 'Edit'}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-
-                    {editingNodeFields ? (
-                      <form
-                        onSubmit={handleSaveNodeFields}
-                        className="space-y-3"
-                      >
-                        {renderFieldEditor(
-                          groupDefs,
-                          nodeFieldDraft,
-                          setNodeFieldDraft,
-                        )}
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 text-xs"
-                            onClick={() => setEditingNodeFields(false)}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            type="submit"
-                            size="sm"
-                            className="h-7 text-xs"
-                            disabled={busy}
-                          >
-                            Save Fields
-                          </Button>
-                        </div>
-                      </form>
-                    ) : (
-                      <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
-                        {grp.items.map((item) => {
-                          const val = item.value
-                          const fieldDef = nodeFieldDefs.find(
-                            (f) => f.key === item.key,
-                          )
-                          return (
-                            <div
-                              key={item.key}
-                              className="min-w-0 rounded-md bg-muted/25 p-2"
-                            >
-                              <dt className="flex items-center justify-between gap-1 text-muted-foreground">
-                                <span className="truncate">{item.label}</span>
-                                {fieldDef && canToggleFieldVisibility ? (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      handleToggleFieldOnGraph(
-                                        fieldDef.id,
-                                        !fieldDef.showOnGraph,
-                                      )
-                                    }
-                                    title={
-                                      fieldDef.showOnGraph
-                                        ? 'Visible on graph node (click to hide)'
-                                        : 'Hidden on graph node (click to show on node)'
-                                    }
-                                    className="inline-flex shrink-0 items-center text-muted-foreground/75 hover:text-foreground"
-                                  >
-                                    {fieldDef.showOnGraph ? (
-                                      <Eye className="h-3 w-3 text-primary" />
-                                    ) : (
-                                      <EyeOff className="h-3 w-3 opacity-45" />
-                                    )}
-                                  </button>
-                                ) : (
-                                  item.showOnGraph && (
-                                    <span
-                                      title="Pinned on graph node card"
-                                      className="inline-flex shrink-0 items-center text-muted-foreground/75"
-                                    >
-                                      <Eye className="h-3 w-3" />
-                                    </span>
-                                  )
-                                )}
-                              </dt>
-                              <dd
-                                className="mt-0.5 truncate font-medium"
-                                title={
-                                  val !== undefined ? String(val) : undefined
-                                }
-                              >
-                                {val === undefined ? (
-                                  <span className="text-muted-foreground/60">
-                                    —
-                                  </span>
-                                ) : item.fieldType === 'boolean' ? (
-                                  val ? (
-                                    'Yes'
-                                  ) : (
-                                    'No'
-                                  )
-                                ) : item.fieldType === 'url' &&
-                                  typeof val === 'string' &&
-                                  /^https?:\/\//i.test(val) ? (
-                                  <a
-                                    href={val}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="inline-flex items-center gap-1 underline underline-offset-2"
-                                  >
-                                    Open link
-                                    <ExternalLink className="h-3 w-3" />
-                                  </a>
-                                ) : (
-                                  String(val)
-                                )}
-                              </dd>
-                            </div>
-                          )
-                        })}
-                      </dl>
-                    )}
-                  </div>
-                )
-              })()}
+              {/* Sub-tab: Properties */}
+              {effectivePropTab === 'properties' && (
+                <div className="rounded-lg border bg-card p-3">
+                  <PropertyEditor
+                    key={component.id}
+                    scope="node"
+                    values={component.customFields}
+                    fieldDefs={nodeFieldDefs}
+                    excludeKey={isJobField}
+                    canEdit={canEdit}
+                    canManageDefs={canToggleFieldVisibility}
+                    onSavePatch={async (patch) => {
+                      await setComponentCustomFieldsFn({
+                        data: { componentId: component.id, customFields: patch },
+                      })
+                      setHistoryRefreshToken((n) => n + 1)
+                      await onMutated()
+                    }}
+                    onDefCreated={async () => {
+                      await onMutated()
+                    }}
+                    onVisibilityChanged={onMutated}
+                  />
+                </div>
+              )}
             </div>
           )}
 

@@ -94,6 +94,12 @@ export const CustomFieldsMapSchema = Schema.Record(
 )
 export type CustomFieldsMap = typeof CustomFieldsMapSchema.Type
 
+export const CustomFieldsPatchSchema = Schema.Record(
+  Schema.String,
+  Schema.NullOr(CustomFieldValueSchema),
+)
+export type CustomFieldsPatch = typeof CustomFieldsPatchSchema.Type
+
 export const DistanceBandSchema = Schema.Struct({
   maxDistance: Schema.Number,
   value: Schema.String,
@@ -396,14 +402,14 @@ export type DeleteCustomFieldInput = typeof DeleteCustomFieldInputSchema.Type
 
 export const SetComponentCustomFieldsInputSchema = Schema.Struct({
   componentId: Schema.String,
-  customFields: CustomFieldsMapSchema,
+  customFields: CustomFieldsPatchSchema,
 })
 export type SetComponentCustomFieldsInput =
   typeof SetComponentCustomFieldsInputSchema.Type
 
 export const SetDependencyCustomFieldsInputSchema = Schema.Struct({
   dependencyId: Schema.String,
-  customFields: CustomFieldsMapSchema,
+  customFields: CustomFieldsPatchSchema,
 })
 export type SetDependencyCustomFieldsInput =
   typeof SetDependencyCustomFieldsInputSchema.Type
@@ -618,12 +624,7 @@ export const ApplyNodeProbeStatusBodySchema = Schema.Struct({
   statusTag: Schema.String,
   managedTags: Schema.Array(Schema.String),
   autoCreateTag: Schema.NullOr(ProbeAutoCreateTagSchema),
-  customFields: Schema.NullOr(
-    Schema.Record(
-      Schema.String,
-      Schema.NullOr(CustomFieldValueSchema),
-    ),
-  ),
+  customFields: Schema.NullOr(CustomFieldsPatchSchema),
 })
 export type ApplyNodeProbeStatusBody =
   typeof ApplyNodeProbeStatusBodySchema.Type
@@ -658,6 +659,7 @@ export const CreateEdgeBodySchema = Schema.Struct({
   type: DependencyTypeSchema,
   impactDescription: Schema.String,
   tags: Schema.Array(Schema.String),
+  customFields: Schema.optional(CustomFieldsMapSchema),
 })
 export type CreateEdgeBody = typeof CreateEdgeBodySchema.Type
 
@@ -720,9 +722,7 @@ export const PatchEntityMetaBodySchema = Schema.Struct({
   tags: Schema.NullOr(Schema.Array(Schema.String)),
   addTags: Schema.NullOr(Schema.Array(Schema.String)),
   removeTags: Schema.NullOr(Schema.Array(Schema.String)),
-  customFields: Schema.NullOr(
-    Schema.Record(Schema.String, Schema.NullOr(CustomFieldValueSchema)),
-  ),
+  customFields: Schema.NullOr(CustomFieldsPatchSchema),
 })
 export type PatchEntityMetaBody = typeof PatchEntityMetaBodySchema.Type
 

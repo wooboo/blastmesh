@@ -149,8 +149,15 @@ describe('@blastmesh/sdk', () => {
     })
     const node = { slug: 'nightly', name: 'Nightly', team: 'Jobs' }
     const edge = { source: 'nas', target: 'nightly', type: 'hard' } as const
+    const edgeWithFields = {
+      source: 'nas',
+      target: 'nightly',
+      type: 'degraded',
+      customFields: { protocol: 'NFS', 'net.port': 2049, tls: true },
+    } as const
     await client.createNode(node)
     await client.createEdge(edge)
+    await client.createEdge(edgeWithFields)
     const res = await client.checkIn('nightly', { status: 'ok', durationSeconds: 12 })
     await client.deleteNode('nightly')
 
@@ -159,6 +166,7 @@ describe('@blastmesh/sdk', () => {
     expect(seen).toEqual([
       { url: `${base}/nodes`, method: 'POST', body: node },
       { url: `${base}/edges`, method: 'POST', body: edge },
+      { url: `${base}/edges`, method: 'POST', body: edgeWithFields },
       {
         url: `${base}/nodes/nightly/checkin`,
         method: 'POST',

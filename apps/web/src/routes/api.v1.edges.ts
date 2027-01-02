@@ -26,6 +26,7 @@ export const Route = createFileRoute('/api/v1/edges')({
         const parsed = await readJsonBody(request, CreateEdgeBodySchema, {
           impactDescription: '',
           tags: [],
+          customFields: {},
         })
         if ('error' in parsed) return parsed.error
         const graphSlug =

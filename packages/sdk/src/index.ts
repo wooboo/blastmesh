@@ -66,6 +66,7 @@ export interface CreateEdgeInput {
   readonly type: BlastMeshEdge['type']
   readonly impactDescription?: string
   readonly tags?: ReadonlyArray<string>
+  readonly customFields?: CustomFieldsMap
 }
 
 export interface ReportProbeStatusPayload {

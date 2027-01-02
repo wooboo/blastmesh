@@ -20,6 +20,8 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   DEPENDENCY_TYPE_META,
   type ComponentItem,
+  type CustomFieldDef,
+  type CustomFieldsMap,
   type DependencyItem,
   type DependencyType,
   isOnGraph,
@@ -35,6 +37,7 @@ import {
 } from '@/server/functions'
 import type { Mesh } from '@/server/service'
 import type { LayoutPosition, NeighborSide } from './layout'
+import { PropertyEditor, applyCustomFieldsPatch } from './PropertyEditor'
 
 export interface QuickAddNodeRequest {
   readonly anchorComponent: ComponentItem | null
@@ -164,6 +167,9 @@ export function QuickAddNodeDialog({
   existingTeams,
   manualNodeTags,
   manualDepTags,
+  depFieldDefs,
+  canManageFieldDefs,
+  onFieldDefsChanged,
   onClose,
   onCreated,
 }: {
@@ -174,6 +180,9 @@ export function QuickAddNodeDialog({
   readonly existingTeams: ReadonlyArray<string>
   readonly manualNodeTags: ReadonlyArray<TagItem>
   readonly manualDepTags: ReadonlyArray<TagItem>
+  readonly depFieldDefs: ReadonlyArray<CustomFieldDef>
+  readonly canManageFieldDefs: boolean
+  readonly onFieldDefsChanged?: () => Promise<void>
   readonly onClose: () => void
   readonly onCreated: (created: {
     readonly componentId: string
@@ -190,6 +199,7 @@ export function QuickAddNodeDialog({
   const [depType, setDepType] = useState<DependencyType>('degraded')
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
+  const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -205,6 +215,7 @@ export function QuickAddNodeDialog({
     setDepType('degraded')
     setDepTagIds(manualDepTags[0] ? [manualDepTags[0].id] : [])
     setImpactDescription('')
+    setDepCustomFields({})
     setError(null)
   }, [request, existingTeams, manualDepTags])
 
@@ -273,7 +284,7 @@ export function QuickAddNodeDialog({
               type: depType,
               impactDescription: impactDescription.trim(),
               tagIds: depTagIds,
-              customFields: {},
+              customFields: depCustomFields,
             },
           })
         }
@@ -307,7 +318,7 @@ export function QuickAddNodeDialog({
 
   return (
     <Dialog open={request !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -515,6 +526,28 @@ export function QuickAddNodeDialog({
                     className="h-9"
                   />
                 </div>
+
+                <div className="border-t pt-2.5">
+                  <PropertyEditor
+                    scope="dependency"
+                    values={depCustomFields}
+                    fieldDefs={depFieldDefs}
+                    canEdit
+                    canManageDefs={canManageFieldDefs}
+                    nestedInForm
+                    showVisibilityToggle={false}
+                    showSettingsLink={false}
+                    compact
+                    onSavePatch={async (patch) => {
+                      setDepCustomFields((prev) =>
+                        applyCustomFieldsPatch(prev, patch),
+                      )
+                    }}
+                    onDefCreated={async () => {
+                      await onFieldDefsChanged?.()
+                    }}
+                  />
+                </div>
               </div>
             )}
 
@@ -548,12 +581,18 @@ export function QuickConnectEdgeDialog({
   request,
   existingDependencies,
   manualDepTags,
+  depFieldDefs,
+  canManageFieldDefs,
+  onFieldDefsChanged,
   onClose,
   onCreated,
 }: {
   readonly request: QuickConnectRequest | null
   readonly existingDependencies: ReadonlyArray<DependencyItem>
   readonly manualDepTags: ReadonlyArray<TagItem>
+  readonly depFieldDefs: ReadonlyArray<CustomFieldDef>
+  readonly canManageFieldDefs: boolean
+  readonly onFieldDefsChanged?: () => Promise<void>
   readonly onClose: () => void
   readonly onCreated: () => Promise<void>
 }) {
@@ -561,6 +600,7 @@ export function QuickConnectEdgeDialog({
   const [depType, setDepType] = useState<DependencyType>('degraded')
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
+  const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -570,6 +610,7 @@ export function QuickConnectEdgeDialog({
     setDepType('degraded')
     setDepTagIds(manualDepTags[0] ? [manualDepTags[0].id] : [])
     setImpactDescription('')
+    setDepCustomFields({})
     setError(null)
   }, [request, manualDepTags])
 
@@ -602,7 +643,7 @@ export function QuickConnectEdgeDialog({
           type: depType,
           impactDescription: impactDescription.trim(),
           tagIds: depTagIds,
-          customFields: {},
+          customFields: depCustomFields,
         },
       })
       onClose()
@@ -618,7 +659,7 @@ export function QuickConnectEdgeDialog({
 
   return (
     <Dialog open={request !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Connect Dependency</DialogTitle>
         </DialogHeader>
@@ -709,6 +750,28 @@ export function QuickConnectEdgeDialog({
                 value={impactDescription}
                 onChange={(e) => setImpactDescription(e.target.value)}
                 className="h-9"
+              />
+            </div>
+
+            <div className="border-t pt-2.5">
+              <PropertyEditor
+                scope="dependency"
+                values={depCustomFields}
+                fieldDefs={depFieldDefs}
+                canEdit
+                canManageDefs={canManageFieldDefs}
+                nestedInForm
+                showVisibilityToggle={false}
+                showSettingsLink={false}
+                compact
+                onSavePatch={async (patch) => {
+                  setDepCustomFields((prev) =>
+                    applyCustomFieldsPatch(prev, patch),
+                  )
+                }}
+                onDefCreated={async () => {
+                  await onFieldDefsChanged?.()
+                }}
               />
             </div>
 

@@ -3,8 +3,6 @@ import { Link } from '@tanstack/react-router'
 import {
   ArrowLeftRight,
   ArrowRight,
-  ExternalLink,
-  ListChecks,
   Pencil,
   Plus,
   Sparkles,
@@ -29,14 +27,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { Switch } from '@/components/ui/switch'
-import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
 import {
   DEPENDENCY_TYPE_META,
   isOnGraph,
   type ComponentItem,
-  type CustomFieldDef,
-  type CustomFieldValue,
+  type CustomFieldsMap,
   type DependencyItem,
   type DependencyType,
   type SessionUser,
@@ -50,8 +45,9 @@ import {
   setDependencyTagsFn,
   updateDependencyFn,
 } from '@/server/functions'
-import { canManageDependencies } from '@/server/rbac'
+import { canManageDependencies, canManageTags } from '@/server/rbac'
 import type { MeshSnapshot } from '@/server/service'
+import { PropertyEditor, applyCustomFieldsPatch } from './PropertyEditor'
 
 interface EdgeDetailSheetProps {
   readonly source: ComponentItem | null
@@ -81,15 +77,11 @@ export function EdgeDetailSheet({
   const [editType, setEditType] = useState<DependencyType>('degraded')
   const [editImpact, setEditImpact] = useState('')
 
-  const [editingFieldsId, setEditingFieldsId] = useState<string | null>(null)
-  const [fieldDraft, setFieldDraft] = useState<Record<string, CustomFieldValue>>(
-    {},
-  )
-
   const [addingNew, setAddingNew] = useState(false)
   const [newType, setNewType] = useState<DependencyType>('degraded')
   const [newImpact, setNewImpact] = useState('')
   const [newTagIds, setNewTagIds] = useState<Array<string>>([])
+  const [newCustomFields, setNewCustomFields] = useState<CustomFieldsMap>({})
 
   if (!source || !target) {
     return <Sheet open={false} onOpenChange={() => {}} />
@@ -102,6 +94,7 @@ export function EdgeDetailSheet({
     (d) => d.sourceId === target.id && d.targetId === source.id,
   )
   const canEdit = canManageDependencies(user, source, target)
+  const canManageFieldDefs = canManageTags(user)
   const shownIn = snapshot.graphs.filter((g) => isOnGraph(source, g.id) && isOnGraph(target, g.id))
 
   const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
@@ -109,7 +102,7 @@ export function EdgeDetailSheet({
     (t) => t.scope === 'dependency' && t.computedRule === null,
   )
   const depFieldDefs = snapshot.customFields.filter(
-    (f) => f.scope === 'dependency',
+    (f) => f.scope === 'dependency' && f.computedRule === null,
   )
 
   async function handleToggleDepTag(dep: DependencyItem, tagId: string) {
@@ -156,25 +149,6 @@ export function EdgeDetailSheet({
     }
   }
 
-  async function handleSaveFields(e: React.FormEvent, depId: string) {
-    e.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      await setDependencyCustomFieldsFn({
-        data: { dependencyId: depId, customFields: fieldDraft },
-      })
-      setEditingFieldsId(null)
-      await onMutated()
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to save edge properties.',
-      )
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function handleDeleteDep(depId: string) {
     if (
       shownIn.length > 1 &&
@@ -214,11 +188,12 @@ export function EdgeDetailSheet({
           type: newType,
           impactDescription: newImpact,
           tagIds: newTagIds,
-          customFields: {},
+          customFields: newCustomFields,
         },
       })
       setNewImpact('')
       setNewTagIds([])
+      setNewCustomFields({})
       setAddingNew(false)
       await onMutated()
     } catch (err) {
@@ -228,121 +203,6 @@ export function EdgeDetailSheet({
     } finally {
       setBusy(false)
     }
-  }
-
-  function renderFieldEditor(
-    defs: ReadonlyArray<CustomFieldDef>,
-    draft: Record<string, CustomFieldValue>,
-  ) {
-    const groups = groupFieldsByPrefix(defs)
-    return (
-      <div className="space-y-2.5">
-        {groups.map((grp) => (
-          <div
-            key={grp.title}
-            className="space-y-2 rounded-md border bg-muted/20 p-2.5"
-          >
-            {(groups.length > 1 || grp.group !== null) && (
-              <div className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {grp.title}
-              </div>
-            )}
-            {grp.items.map((field) => {
-              const val = draft[field.key]
-              if (field.fieldType === 'boolean') {
-                return (
-                  <div
-                    key={field.id}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <Label>{field.label}</Label>
-                    <Switch
-                      checked={val === true}
-                      onCheckedChange={(checked) =>
-                        setFieldDraft((prev) => ({
-                          ...prev,
-                          [field.key]: checked,
-                        }))
-                      }
-                    />
-                  </div>
-                )
-              }
-              if (field.fieldType === 'select') {
-                return (
-                  <div key={field.id} className="space-y-1">
-                    <Label className="text-xs">{field.label}</Label>
-                    <Select
-                      value={typeof val === 'string' ? val : '__empty__'}
-                      onValueChange={(v) =>
-                        setFieldDraft((prev) => {
-                          const next = { ...prev }
-                          if (v === '__empty__') delete next[field.key]
-                          else next[field.key] = v
-                          return next
-                        })
-                      }
-                    >
-                      <SelectTrigger className="h-8 text-xs">
-                        <SelectValue placeholder="Not set" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__empty__">Not set</SelectItem>
-                        {field.options.map((opt) => (
-                          <SelectItem key={opt} value={opt}>
-                            {opt}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )
-              }
-              return (
-                <div key={field.id} className="space-y-1">
-                  <Label className="text-xs">
-                    {field.label}
-                    <span className="ml-1.5 font-mono text-[10px] font-normal text-muted-foreground">
-                      {parseFieldKey(field.key).leaf}
-                    </span>
-                  </Label>
-                  <Input
-                    type={
-                      field.fieldType === 'number'
-                        ? 'number'
-                        : field.fieldType === 'url'
-                          ? 'url'
-                          : 'text'
-                    }
-                    className="h-8 text-xs"
-                    value={
-                      val === undefined || typeof val === 'boolean'
-                        ? ''
-                        : String(val)
-                    }
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      setFieldDraft((prev) => {
-                        const next = { ...prev }
-                        if (!raw.trim()) {
-                          delete next[field.key]
-                        } else if (field.fieldType === 'number') {
-                          const n = Number(raw)
-                          if (!Number.isNaN(n)) next[field.key] = n
-                        } else {
-                          next[field.key] = raw
-                        }
-                        return next
-                      })
-                    }}
-                  />
-                </div>
-              )
-            })}
-          </div>
-        ))}
-      </div>
-    )
   }
 
   return (
@@ -410,43 +270,11 @@ export function EdgeDetailSheet({
           ) : (
             dependencies.map((dep, idx) => {
               const isEditingMeta = editingMetaId === dep.id
-              const isEditingFields = editingFieldsId === dep.id
               const computedTagIds =
                 snapshot.computedTags.depTagIdsByDependency[dep.id] ?? []
               const computedTags = computedTagIds
                 .map((id) => tagById.get(id))
                 .filter((t): t is TagItem => Boolean(t))
-
-              const defByKey = new Map(depFieldDefs.map((f) => [f.key, f]))
-              const fieldEntries: Array<{
-                key: string
-                label: string
-                fieldType: CustomFieldDef['fieldType']
-                value: CustomFieldValue | undefined
-              }> = depFieldDefs.map((f) => ({
-                key: f.key,
-                label: f.label,
-                fieldType: f.fieldType,
-                value: dep.customFields[f.key],
-              }))
-              for (const [k, v] of Object.entries(dep.customFields)) {
-                if (!defByKey.has(k)) {
-                  fieldEntries.push({
-                    key: k,
-                    label: parseFieldKey(k).leaf,
-                    fieldType:
-                      typeof v === 'string' && /^https?:\/\//i.test(v)
-                        ? 'url'
-                        : typeof v === 'boolean'
-                          ? 'boolean'
-                          : typeof v === 'number'
-                            ? 'number'
-                            : 'text',
-                    value: v,
-                  })
-                }
-              }
-              const fieldGroups = groupFieldsByPrefix(fieldEntries)
 
               return (
                 <div
@@ -522,12 +350,17 @@ export function EdgeDetailSheet({
                       className="space-y-3 rounded-md border bg-muted/20 p-2.5"
                     >
                       <div className="space-y-1">
-                        <Label className="text-xs">Outage propagation</Label>
+                        <Label htmlFor={`dep-type-${dep.id}`} className="text-xs">
+                          Outage propagation
+                        </Label>
                         <Select
                           value={editType}
                           onValueChange={(v) => setEditType(v as DependencyType)}
                         >
-                          <SelectTrigger className="h-8 text-xs">
+                          <SelectTrigger
+                            id={`dep-type-${dep.id}`}
+                            className="h-8 text-xs"
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -547,8 +380,11 @@ export function EdgeDetailSheet({
                         </Select>
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-xs">Impact description</Label>
+                        <Label htmlFor={`dep-impact-${dep.id}`} className="text-xs">
+                          Impact description
+                        </Label>
                         <Input
+                          id={`dep-impact-${dep.id}`}
                           className="h-8 text-xs"
                           value={editImpact}
                           onChange={(e) => setEditImpact(e.target.value)}
@@ -656,114 +492,26 @@ export function EdgeDetailSheet({
                   </div>
 
                   {/* Dependency Custom Fields */}
-                  {(depFieldDefs.length > 0 || fieldEntries.length > 0) && (
-                    <div className="space-y-2 border-t pt-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          <ListChecks className="h-3 w-3" />
-                          Properties
-                        </span>
-                        {canEdit && depFieldDefs.length > 0 && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-6 px-2 text-xs"
-                            onClick={() => {
-                              if (isEditingFields) {
-                                setEditingFieldsId(null)
-                              } else {
-                                setFieldDraft({ ...dep.customFields })
-                                setEditingFieldsId(dep.id)
-                              }
-                            }}
-                          >
-                            {isEditingFields ? 'Cancel' : 'Edit'}
-                          </Button>
-                        )}
-                      </div>
-
-                      {isEditingFields ? (
-                        <form
-                          onSubmit={(e) => handleSaveFields(e, dep.id)}
-                          className="space-y-2.5"
-                        >
-                          {renderFieldEditor(depFieldDefs, fieldDraft)}
-                          <div className="flex justify-end gap-2">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 text-xs"
-                              onClick={() => setEditingFieldsId(null)}
-                            >
-                              Cancel
-                            </Button>
-                            <Button
-                              type="submit"
-                              size="sm"
-                              className="h-7 text-xs"
-                              disabled={busy}
-                            >
-                              Save Properties
-                            </Button>
-                          </div>
-                        </form>
-                      ) : (
-                        <div className="space-y-2">
-                          {fieldGroups.map((grp) => (
-                            <div
-                              key={grp.title}
-                              className="rounded-md border bg-muted/20 p-2"
-                            >
-                              {(fieldGroups.length > 1 ||
-                                grp.group !== null) && (
-                                <div className="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                  {grp.title}
-                                </div>
-                              )}
-                              <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
-                                {grp.items.map((item) => (
-                                  <div key={item.key} className="min-w-0">
-                                    <dt className="text-muted-foreground">
-                                      {item.label}
-                                    </dt>
-                                    <dd className="mt-0.5 truncate font-medium">
-                                      {item.value === undefined ? (
-                                        <span className="text-muted-foreground/60">
-                                          —
-                                        </span>
-                                      ) : item.fieldType === 'boolean' ? (
-                                        item.value ? (
-                                          'Yes'
-                                        ) : (
-                                          'No'
-                                        )
-                                      ) : item.fieldType === 'url' &&
-                                        typeof item.value === 'string' &&
-                                        /^https?:\/\//i.test(item.value) ? (
-                                        <a
-                                          href={item.value}
-                                          target="_blank"
-                                          rel="noreferrer"
-                                          className="inline-flex items-center gap-1 underline"
-                                        >
-                                          Open link
-                                          <ExternalLink className="h-3 w-3" />
-                                        </a>
-                                      ) : (
-                                        String(item.value)
-                                      )}
-                                    </dd>
-                                  </div>
-                                ))}
-                              </dl>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  <div className="border-t pt-2.5">
+                    <PropertyEditor
+                      key={dep.id}
+                      scope="dependency"
+                      values={dep.customFields}
+                      fieldDefs={depFieldDefs}
+                      canEdit={canEdit}
+                      canManageDefs={canManageFieldDefs}
+                      onSavePatch={async (patch) => {
+                        await setDependencyCustomFieldsFn({
+                          data: { dependencyId: dep.id, customFields: patch },
+                        })
+                        await onMutated()
+                      }}
+                      onDefCreated={async () => {
+                        await onMutated()
+                      }}
+                      onVisibilityChanged={onMutated}
+                    />
+                  </div>
                 </div>
               )
             })
@@ -781,12 +529,14 @@ export function EdgeDetailSheet({
                     Add another dependency ({source.name} → {target.name})
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">Outage propagation</Label>
+                    <Label htmlFor="edge-extra-type" className="text-xs">
+                      Outage propagation
+                    </Label>
                     <Select
                       value={newType}
                       onValueChange={(v) => setNewType(v as DependencyType)}
                     >
-                      <SelectTrigger className="h-8 text-xs">
+                      <SelectTrigger id="edge-extra-type" className="h-8 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -841,13 +591,37 @@ export function EdgeDetailSheet({
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">Impact description</Label>
+                    <Label htmlFor="edge-extra-impact" className="text-xs">
+                      Impact description
+                    </Label>
                     <Input
+                      id="edge-extra-impact"
                       required
                       className="h-8 text-xs"
                       value={newImpact}
                       onChange={(e) => setNewImpact(e.target.value)}
                       placeholder="e.g. Secondary business SLA impacted..."
+                    />
+                  </div>
+                  <div className="border-t pt-2.5">
+                    <PropertyEditor
+                      scope="dependency"
+                      values={newCustomFields}
+                      fieldDefs={depFieldDefs}
+                      canEdit
+                      canManageDefs={canManageFieldDefs}
+                      nestedInForm
+                      showVisibilityToggle={false}
+                      showSettingsLink={false}
+                      compact
+                      onSavePatch={async (patch) => {
+                        setNewCustomFields((prev) =>
+                          applyCustomFieldsPatch(prev, patch),
+                        )
+                      }}
+                      onDefCreated={async () => {
+                        await onMutated()
+                      }}
                     />
                   </div>
                   <div className="flex justify-end gap-2">
@@ -856,7 +630,10 @@ export function EdgeDetailSheet({
                       variant="ghost"
                       size="sm"
                       className="h-7 text-xs"
-                      onClick={() => setAddingNew(false)}
+                      onClick={() => {
+                        setAddingNew(false)
+                        setNewCustomFields({})
+                      }}
                     >
                       Cancel
                     </Button>

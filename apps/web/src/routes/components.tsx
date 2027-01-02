@@ -7,6 +7,10 @@ import {
 } from '@tanstack/react-router'
 import { ArrowRight, Link2, Plus, RotateCcw, Search, Star, Waypoints } from 'lucide-react'
 import { MultiSelectFilter } from '@/components/MultiSelectFilter'
+import {
+  PropertyEditor,
+  applyCustomFieldsPatch,
+} from '@/components/mesh/PropertyEditor'
 import { SEVERITY_STYLES } from '@/components/mesh/status-styles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,6 +41,7 @@ import {
   isOnGraph,
   type ComponentsSearch,
   type ComponentsStatusFilter,
+  type CustomFieldsMap,
   type DependencyType,
   type TagItem,
 } from '@/domain/schema'
@@ -47,7 +52,7 @@ import {
   getMeshSnapshotFn,
   getSessionInfoFn,
 } from '@/server/functions'
-import { canCreateComponent } from '@/server/rbac'
+import { canCreateComponent, canManageTags } from '@/server/rbac'
 
 export const Route = createFileRoute('/components')({
   validateSearch: componentsSearchValidator,
@@ -131,6 +136,7 @@ function ComponentsPage() {
   const navigate = Route.useNavigate()
   const router = useRouter()
   const canCreate = canCreateComponent(session.user)
+  const canManageFieldDefs = canManageTags(session.user)
 
   const [queryDraft, setQueryDraft] = useState(search.q)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -177,6 +183,13 @@ function ComponentsPage() {
         (t) => t.scope === 'dependency' && t.computedRule === null,
       ),
     [snapshot.tags],
+  )
+  const depFieldDefs = useMemo(
+    () =>
+      snapshot.customFields.filter(
+        (f) => f.scope === 'dependency' && f.computedRule === null,
+      ),
+    [snapshot.customFields],
   )
   const tagById = useMemo(
     () => new Map(snapshot.tags.map((t) => [t.id, t])),
@@ -308,6 +321,7 @@ function ComponentsPage() {
     depTags[0] ? [depTags[0].id] : [],
   )
   const [impactDescription, setImpactDescription] = useState('')
+  const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
 
   function toggleInList(list: Array<string>, id: string): Array<string> {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
@@ -367,10 +381,11 @@ function ComponentsPage() {
           type: depType,
           impactDescription,
           tagIds: depTagIds,
-          customFields: {},
+          customFields: depCustomFields,
         },
       })
       setImpactDescription('')
+      setDepCustomFields({})
       setDepDialogOpen(false)
       await router.invalidate()
     } catch (err) {
@@ -399,14 +414,20 @@ function ComponentsPage() {
 
         {canCreate && (
           <div className="flex flex-wrap items-center gap-2">
-            <Dialog open={depDialogOpen} onOpenChange={setDepDialogOpen}>
+            <Dialog
+              open={depDialogOpen}
+              onOpenChange={(open) => {
+                setDepDialogOpen(open)
+                if (!open) setDepCustomFields({})
+              }}
+            >
               <DialogTrigger asChild>
                 <Button variant="outline" size="sm" className="h-9 gap-1.5">
                   <Link2 className="h-4 w-4" />
                   Add Dependency
                 </Button>
               </DialogTrigger>
-              <DialogContent>
+              <DialogContent className="max-h-[90dvh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>Link Dependency</DialogTitle>
                 </DialogHeader>
@@ -486,6 +507,27 @@ function ComponentsPage() {
                       placeholder="e.g. Card freeze fails; account transfers still work."
                       value={impactDescription}
                       onChange={(e) => setImpactDescription(e.target.value)}
+                    />
+                  </div>
+                  <div className="border-t pt-3">
+                    <PropertyEditor
+                      scope="dependency"
+                      values={depCustomFields}
+                      fieldDefs={depFieldDefs}
+                      canEdit
+                      canManageDefs={canManageFieldDefs}
+                      nestedInForm
+                      showVisibilityToggle={false}
+                      showSettingsLink={false}
+                      compact
+                      onSavePatch={async (patch) => {
+                        setDepCustomFields((prev) =>
+                          applyCustomFieldsPatch(prev, patch),
+                        )
+                      }}
+                      onDefCreated={async () => {
+                        await router.invalidate()
+                      }}
                     />
                   </div>
                   <div className="flex justify-end gap-2">
