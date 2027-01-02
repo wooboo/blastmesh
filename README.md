@@ -218,35 +218,74 @@ pnpm db:generate  # Generate Drizzle SQL migrations after schema edits
 pnpm check:deprecations # List what is going to be removed, and when
 ```
 
-## Docker & Kubernetes / AKS
+## Docker & Kubernetes
 
-Every [release](https://github.com/wooboo/blastmesh/releases) has images for `amd64` and `arm64`:
+Every [release](https://github.com/wooboo/blastmesh/releases) publishes `amd64` and `arm64` images:
 
 - `ghcr.io/wooboo/blastmesh-web`
 - `ghcr.io/wooboo/blastmesh-probe`
 
-Use the same version of both. The tag `0.1.0` is one release, `0.1` gets its fixes, and `latest` is the newest release, breaking changes included.
+Run the same version of both. Tag `0.1.0` pins one release, `0.1` tracks its patches, and `latest` moves to every new release, breaking changes included. The version and commit in use appear at the top right of a wide window, at the bottom of Settings, and in `GET /healthz`.
 
-Try both with Docker Compose and sample data:
+### Docker Compose
+
+Try both services with sample data on SQLite:
 
 ```bash
 docker compose up
 ```
 
-**Upgrading**: back up the database first (see [Backups and switching databases](#backups-and-switching-databases)), then change the tag. Migrations run on start and only lead forward, so going back to an older version means restoring the backup.
-
-The version and the commit in use are at the top right of a wide window, at the bottom of Settings, and in `GET /healthz`.
-
-To run your own changes, use `docker compose up --build`.
-
-Or build individual images from the monorepo root:
+To build local changes, run `docker compose up --build`, or build each image from the monorepo root:
 
 ```bash
 docker build -f apps/web/Dockerfile -t blastmesh-web:local .
 docker build -f packages/probe/Dockerfile -t blastmesh-probe:local .
 ```
 
-Configure Kubernetes probes for `@blastmesh/web` (port `3000`) with liveness on `GET /livez` (answers `200` while the process is running, without touching the database) and readiness on `GET /healthz` (checks the database and alert loop, returning `503` during a database outage so pods are taken out of rotation without restarting). For `@blastmesh/probe` (port `3001`), point liveness and readiness at `GET /healthz`.
+### Kubernetes
+
+Plain manifests live in [`deploy/kubernetes`](deploy/kubernetes) (`web.yaml`, `probe.yaml`, `secret.example.yaml`, and `kustomization.yaml`). They set no namespace (`-n` decides).
+
+**What the cluster must provide:**
+
+- A **PostgreSQL 18** server reachable directly or through a session-mode pooler, using TLS outside localhost (see [PostgreSQL requirements](#postgresql-requirements)).
+- An **Ingress with TLS** forwarding to Service `blastmesh-web` on port `3000`.
+
+**Install:**
+
+Copy [`deploy/kubernetes/secret.example.yaml`](deploy/kubernetes/secret.example.yaml) outside the repository, replace every placeholder, apply it, and apply the kustomization:
+
+```bash
+kubectl create namespace blastmesh
+kubectl -n blastmesh apply -f secret.yaml
+kubectl -n blastmesh apply -k deploy/kubernetes
+```
+
+`secret.example.yaml` is intentionally excluded from `kustomization.yaml`, so placeholders are never applied by accident. `blastmesh-web` loads all settings from the `blastmesh` Secret (`envFrom`). `blastmesh-probe` reads only `BLASTMESH_API_TOKEN` and never sees `DATABASE_URL`.
+
+**First sign-in (OIDC):**
+
+Production browser sign-in delegates to an OpenID Connect provider (there is no local user database). Set these keys in the `blastmesh` Secret:
+
+- `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`
+- `OIDC_REDIRECT_URI` (`https://<your-host>/api/auth/callback`)
+- `OIDC_ADMIN_GROUP` and `OIDC_OWNER_GROUP` (defaults: `blastmesh-admins`, `blastmesh-owners`; adjust `OIDC_GROUPS_CLAIM` and `OIDC_SCOPES` if your provider uses different claim names)
+
+Keep `BLASTMESH_API_TOKEN` for the probe and automation.
+
+**Replicas and database:**
+
+- **PostgreSQL 18** supports multiple replicas of `blastmesh-web`. The manifest runs 2 replicas spread across nodes when possible, with `maxUnavailable: 0`, `maxSurge: 1`, and a `PodDisruptionBudget` with `maxUnavailable: 1`. Scale up by changing `replicas` (for example `kubectl -n blastmesh scale deployment/blastmesh-web --replicas=3`). Keep `blastmesh-probe` at 1 replica with strategy `Recreate` so two probes never run side by side.
+- **SQLite** supports **1 replica** of `blastmesh-web` only, with a `ReadWriteOnce` volume at `/data` and `strategy.type: Recreate` (no rolling update, because two pods cannot share one SQLite file).
+
+**Health probes:**
+
+- `blastmesh-web` (port `3000`): liveness on `GET /livez` (returns `200` without touching the database), readiness on `GET /healthz` (returns `503` when the database or alert loop is unavailable, pulling the pod from the Service without restarting it).
+- `blastmesh-probe` (port `3001`): readiness on `GET /healthz`, liveness on TCP port `3001`. `/healthz` returns `503` after three failed sync cycles when `web` or the database is unreachable, so using it for liveness would restart the probe in a loop during an outage.
+
+**Upgrading:**
+
+Back up the database first (see [Backups and switching databases](#backups-and-switching-databases)). Update the pinned image tag in [`deploy/kubernetes/kustomization.yaml`](deploy/kubernetes/kustomization.yaml) (never use `:latest`, or replicas can run different versions) and re-apply with `kubectl -n blastmesh apply -k deploy/kubernetes`. On PostgreSQL, the rolling update runs the old and new versions side by side while draining old pods. Migrations run on start and only lead forward, so going back to an older version means restoring the backup.
 
 ## Contributing
 

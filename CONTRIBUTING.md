@@ -10,6 +10,8 @@ pnpm check:deprecations && pnpm build && pnpm typecheck && pnpm test
 
 With `TEST_DATABASE_URL` set to a PostgreSQL 18 server whose account may create databases, `pnpm test` uses that server in place of PGlite, and `pnpm --filter @blastmesh/web test:replicas` tests two built servers on it. CI runs both.
 
+`scripts/test-kubernetes.sh <web image> <probe image>` tests `deploy/kubernetes` on a throwaway `kind` cluster with PostgreSQL 18 (strict validation, HTTP and ping checks, pod deletion under traffic without lost alerts, rolling restart, and database outage recovery). CI runs it on pull requests that touch the manifests, Dockerfiles, startup/shutdown, health, database, alerts, or probe code.
+
 ## Commit messages
 
 Commits and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, in the imperative, starting with a lowercase letter. They decide the next version and become its changelog, so write the summary for someone who runs BlastMesh.
@@ -37,6 +39,12 @@ BlastMesh is alpha software. Versions 0.x.y promise no backward compatibility: a
 Breaking something is still a decision to weigh. Compare what users have to do by hand with what keeping the old way costs in code and tests. When keeping it is cheap, deprecate it first. When it is not, break it in one go and describe the upgrade in the `BREAKING CHANGE:` footer. This covers the REST API, the SDK, environment variables, custom fields and tags with a meaning, and the exported JSON.
 
 The database is stricter: migrations lead from every released version to the newest one, and a released migration is never edited. There is no way back, so a downgrade means restoring a backup.
+
+### Schema changes and migrations
+
+Rolling updates on PostgreSQL run the old and new versions of `web` side by side. A PostgreSQL migration may therefore only add things (new tables, nullable or defaulted columns, indexes). Anything the previous release still reads or writes must stay until a later release, after the code no longer uses it.
+
+After editing `apps/web/src/db/schema.sqlite.ts` and `apps/web/src/db/schema.pg.ts`, run `pnpm db:generate` and commit the new migrations in both `apps/web/drizzle/sqlite` and `apps/web/drizzle/pg`. CI fails if generated migrations are missing or out of sync.
 
 ### Deprecating
 
