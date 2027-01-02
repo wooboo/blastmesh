@@ -1,4 +1,4 @@
-import { getStore, type Store } from '@/db/client'
+import { getStore, resolveDatabaseConfig, type DatabaseConfig, type Store } from '@/db/client'
 import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
 import { finishRoundTx, startRoundTx } from './jobs'
 import {
@@ -11,12 +11,23 @@ import {
 } from './measurements'
 
 const FLUSH_MS = 60_000
+const POSTGRES_FLUSH_MS = 5_000
 const PRUNE_MS = 60 * 60_000
 /** A period is averaged only once, and other processes write their checks up to a minute late. */
 const ROLLUP_LAG_MS = 2 * 60_000
 const HISTORY_JOB = 'history'
 const HISTORY_PRUNE_JOB = 'history-prune'
 const GLOBAL_KEY = '__blastmesh_history_maintenance__'
+
+interface MaintenanceTimers {
+  maintenance: ReturnType<typeof setInterval>
+  flush: ReturnType<typeof setInterval> | null
+}
+
+/** How often a process writes its waiting checks: every 5 s on PostgreSQL, once a minute on SQLite. */
+export function checkFlushIntervalMs(kind: DatabaseConfig['kind']): number {
+  return kind === 'postgresql' ? POSTGRES_FLUSH_MS : FLUSH_MS
+}
 
 /** New levels are averaged from the old ones before those are deleted, all up to the same time. */
 export async function changeRetention(
@@ -58,8 +69,13 @@ export async function runMaintenanceTick(store: Store): Promise<void> {
   })
 }
 
-/** Writes the checks once a minute, averages finished periods, and deletes old rows once an hour. */
-export function startHistoryMaintenance(): void {
+/**
+ * Writes waiting checks (every 5 s on PostgreSQL, once a minute on SQLite), averages finished
+ * periods, and deletes old rows once an hour.
+ */
+export function startHistoryMaintenance(
+  kind: DatabaseConfig['kind'] = resolveDatabaseConfig().kind,
+): void {
   const g = globalThis as Record<string, unknown>
   if (g[GLOBAL_KEY]) return
   let running = false
@@ -74,18 +90,38 @@ export function startHistoryMaintenance(): void {
       running = false
     }
   }
-  const timer = setInterval(() => void tick(), FLUSH_MS)
-  // The HTTP server keeps the process alive; the timer must not delay a shutdown.
-  timer.unref()
-  g[GLOBAL_KEY] = timer
-  // Runs after srvx closes the HTTP server on SIGTERM, while async I/O can still finish.
-  process.once('beforeExit', () => {
-    if (!hasPendingChecks()) return
-    void getStore()
-      .then((store) => flushChecks(store))
-      .catch((err) => {
-        console.error('[history] the last minute of checks is lost', err)
-      })
-  })
+  const maintenance = setInterval(() => void tick(), FLUSH_MS)
+  // The HTTP server keeps the process alive; the timers must not delay a shutdown.
+  maintenance.unref()
+
+  let flush: ReturnType<typeof setInterval> | null = null
+  const flushInterval = checkFlushIntervalMs(kind)
+  if (flushInterval < FLUSH_MS) {
+    let flushing = false
+    const flushTick = async () => {
+      if (flushing || !hasPendingChecks()) return
+      flushing = true
+      try {
+        await flushChecks(await getStore())
+      } catch (err) {
+        console.error('[history] check flush failed', err)
+      } finally {
+        flushing = false
+      }
+    }
+    flush = setInterval(() => void flushTick(), flushInterval)
+    flush.unref()
+  }
+
+  g[GLOBAL_KEY] = { maintenance, flush } satisfies MaintenanceTimers
   void tick()
+}
+
+export function stopHistoryMaintenance(): void {
+  const g = globalThis as Record<string, unknown>
+  const timers = g[GLOBAL_KEY] as MaintenanceTimers | undefined
+  if (!timers) return
+  clearInterval(timers.maintenance)
+  if (timers.flush) clearInterval(timers.flush)
+  delete g[GLOBAL_KEY]
 }

@@ -19,6 +19,16 @@ export interface Dialect {
   readonly isUniqueViolation: (err: unknown) => boolean
 }
 
+/** Cross-replica event channel behind the Store boundary (null on SQLite). */
+export interface LiveUpdates {
+  readonly send: (payload: string) => Promise<void>
+  readonly listen: (
+    onMessage: (payload: string) => void,
+    onReconnect: () => void,
+  ) => void
+  readonly stop: () => Promise<void>
+}
+
 export interface Store {
   /** Read-only connection; never sees uncommitted writes from an open transaction. */
   readonly db: ReadDb
@@ -28,6 +38,7 @@ export interface Store {
   /** Reads several queries from one consistent moment without taking the write lock. */
   readonly snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
   readonly dialect: Dialect
+  readonly liveUpdates: LiveUpdates | null
   readonly close: () => Promise<void>
 }
 
@@ -89,10 +100,46 @@ export function validateStartupConfig(
 
 const GLOBAL_STORE_KEY = '__blastmesh_store_promise__'
 
-function storeSlot(): { promise: Promise<Store> | null } {
+type StoreOpenListener = (store: Store) => void
+
+interface StoreSlot {
+  promise: Promise<Store> | null
+  listeners?: Set<StoreOpenListener>
+}
+
+function storeSlot(): { promise: Promise<Store> | null; listeners: Set<StoreOpenListener> } {
   const g = globalThis as Record<string, unknown>
-  g[GLOBAL_STORE_KEY] ??= { promise: null }
-  return g[GLOBAL_STORE_KEY] as { promise: Promise<Store> | null }
+  g[GLOBAL_STORE_KEY] ??= { promise: null, listeners: new Set<StoreOpenListener>() }
+  const slot = g[GLOBAL_STORE_KEY] as StoreSlot
+  slot.listeners ??= new Set<StoreOpenListener>()
+  return slot as { promise: Promise<Store> | null; listeners: Set<StoreOpenListener> }
+}
+
+/** Runs `listener` once the process-wide store opens (or immediately if already open). */
+export function onStoreOpen(listener: StoreOpenListener): () => void {
+  const slot = storeSlot()
+  slot.listeners.add(listener)
+  if (slot.promise) {
+    void slot.promise
+      .then((store) => {
+        if (slot.listeners.has(listener)) listener(store)
+      })
+      .catch(() => {})
+  }
+  return () => {
+    slot.listeners.delete(listener)
+  }
+}
+
+/** Returns the store if it was already opened, without triggering a new connection. */
+export async function getOpenedStore(): Promise<Store | null> {
+  const slot = storeSlot()
+  if (!slot.promise) return null
+  try {
+    return await slot.promise
+  } catch {
+    return null
+  }
 }
 
 export function getStore(): Promise<Store> {
@@ -104,6 +151,16 @@ export function getStore(): Promise<Store> {
         return config.kind === 'postgresql'
           ? createPostgresStore(config.url)
           : createSqliteStore(config.path)
+      })
+      .then((store) => {
+        for (const listener of slot.listeners) {
+          try {
+            listener(store)
+          } catch (err) {
+            console.error('[db] store open listener failed:', err)
+          }
+        }
+        return store
       })
       .catch((err) => {
         slot.promise = null

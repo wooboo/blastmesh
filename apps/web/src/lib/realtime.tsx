@@ -32,7 +32,7 @@ export function useRealtime(): RealtimeContextValue {
   return useContext(RealtimeContext)
 }
 
-interface IncomingEventPayload {
+export interface IncomingEventPayload {
   readonly id?: number
   readonly type?: string
   readonly reason?: string
@@ -46,6 +46,76 @@ const EVENT_TYPES = [
   'schedule.transition',
   'event.updated',
 ] as const
+
+export interface RealtimeEventSource {
+  onopen: ((ev: Event) => unknown) | null
+  onerror: ((ev: Event) => unknown) | null
+  addEventListener: (type: string, listener: (ev: MessageEvent) => void) => void
+  removeEventListener: (type: string, listener: (ev: MessageEvent) => void) => void
+  close: () => void
+}
+
+/** Wires an EventSource and notifies `onReconnect` when the stream returns after being lost. */
+export function bindRealtimeStream(
+  source: RealtimeEventSource,
+  callbacks: {
+    readonly onConnectedChange: (connected: boolean) => void
+    readonly onEvent: (payload: IncomingEventPayload) => void
+    readonly onReconnect: () => void
+  },
+): () => void {
+  let hasConnected = false
+  let lost = false
+
+  const markConnected = () => {
+    callbacks.onConnectedChange(true)
+    if (lost) {
+      lost = false
+      callbacks.onReconnect()
+    }
+    hasConnected = true
+  }
+
+  const handleConnected = () => {
+    markConnected()
+  }
+
+  const handleDomainEvent = (ev: MessageEvent) => {
+    markConnected()
+    try {
+      const parsed = JSON.parse(String(ev.data)) as IncomingEventPayload
+      callbacks.onEvent(parsed)
+    } catch {
+      callbacks.onEvent({})
+    }
+  }
+
+  source.addEventListener('connected', handleConnected)
+  for (const evtType of EVENT_TYPES) {
+    source.addEventListener(evtType, handleDomainEvent)
+  }
+
+  source.onopen = () => {
+    markConnected()
+  }
+
+  source.onerror = () => {
+    callbacks.onConnectedChange(false)
+    if (hasConnected) {
+      lost = true
+    }
+  }
+
+  return () => {
+    source.removeEventListener('connected', handleConnected)
+    for (const evtType of EVENT_TYPES) {
+      source.removeEventListener(evtType, handleDomainEvent)
+    }
+    source.onopen = null
+    source.onerror = null
+    source.close()
+  }
+}
 
 export function RealtimeProvider({
   children,
@@ -108,33 +178,11 @@ export function RealtimeProvider({
     }
 
     const source = new EventSource('/api/v1/stream')
-
-    const handleConnected = () => {
-      setConnected(true)
-    }
-
-    const handleDomainEvent = (ev: MessageEvent) => {
-      setConnected(true)
-      try {
-        const parsed = JSON.parse(String(ev.data)) as IncomingEventPayload
-        scheduleRefresh(parsed)
-      } catch {
-        scheduleRefresh({})
-      }
-    }
-
-    source.addEventListener('connected', handleConnected)
-    for (const evtType of EVENT_TYPES) {
-      source.addEventListener(evtType, handleDomainEvent)
-    }
-
-    source.onopen = () => {
-      setConnected(true)
-    }
-
-    source.onerror = () => {
-      setConnected(false)
-    }
+    const unbind = bindRealtimeStream(source, {
+      onConnectedChange: setConnected,
+      onEvent: scheduleRefresh,
+      onReconnect: () => scheduleRefresh({}),
+    })
 
     const handleVisibility = () => {
       if (!document.hidden && pendingRefreshRef.current) {
@@ -145,11 +193,7 @@ export function RealtimeProvider({
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility)
-      source.removeEventListener('connected', handleConnected)
-      for (const evtType of EVENT_TYPES) {
-        source.removeEventListener(evtType, handleDomainEvent)
-      }
-      source.close()
+      unbind()
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current)
         debounceTimerRef.current = null

@@ -5,8 +5,8 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core'
-import { Pool } from 'pg'
-import type { ReadDb, Store, StoreOptions, TxDb } from './client'
+import { Client, Pool } from 'pg'
+import type { LiveUpdates, ReadDb, Store, StoreOptions, TxDb } from './client'
 import * as pgSchema from './schema.pg'
 import { seedIfEmpty } from './seed'
 
@@ -16,6 +16,10 @@ export const PG_WRITE_LOCK_KEY = 1_651_269_987
 /** Ends a write transaction whose server vanished, so that it does not keep the lock. */
 const IDLE_IN_TX_TIMEOUT_MS = 30_000
 const CONNECTION_TIMEOUT_MS = 10_000
+const LIVE_UPDATES_CHANNEL = 'blastmesh_events'
+const LISTEN_KEEPALIVE_DELAY_MS = 10_000
+const LISTEN_INITIAL_RETRY_MS = 250
+const LISTEN_MAX_RETRY_MS = 5_000
 
 export function isPgUniqueViolation(err: unknown): boolean {
   let cur: unknown = err
@@ -34,6 +38,7 @@ export function isPgUniqueViolation(err: unknown): boolean {
 export function buildPostgresStore(
   db: PgDatabase<PgQueryResultHKT, typeof pgSchema>,
   close: () => Promise<void>,
+  liveUpdates: LiveUpdates | null = null,
 ): Store {
   const inTx = new AsyncLocalStorage<{ active: boolean }>()
   let tail: Promise<unknown> = Promise.resolve()
@@ -109,7 +114,124 @@ export function buildPostgresStore(
       },
       isUniqueViolation: isPgUniqueViolation,
     },
+    liveUpdates,
     close,
+  }
+}
+
+function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
+  let closed = false
+  let started = false
+  let hasConnectedOnce = false
+  let attempt = 0
+  let client: Client | null = null
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let onMessageCb: ((payload: string) => void) | null = null
+  let onReconnectCb: (() => void) | null = null
+
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer) return
+    const delay = Math.min(LISTEN_MAX_RETRY_MS, LISTEN_INITIAL_RETRY_MS * 2 ** Math.min(attempt, 6))
+    attempt++
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      void connect()
+    }, delay)
+    reconnectTimer.unref()
+  }
+
+  const connect = async () => {
+    if (closed) return
+    const nextClient = new Client({
+      connectionString: url,
+      connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+      // Keep quiet LISTEN sockets alive across NATs and firewalls.
+      keepAlive: true,
+      keepAliveInitialDelayMillis: LISTEN_KEEPALIVE_DELAY_MS,
+    })
+    client = nextClient
+
+    let connected = false
+    let ended = false
+    const handleDisconnect = () => {
+      if (ended) return
+      ended = true
+      if (client === nextClient) client = null
+      if (closed) return
+      scheduleReconnect()
+    }
+
+    nextClient.on('error', (err) => {
+      if (connected && !closed) {
+        console.error('[realtime] PostgreSQL listener error:', err.message)
+      }
+      handleDisconnect()
+    })
+    nextClient.on('end', () => {
+      handleDisconnect()
+    })
+    nextClient.on('notification', (msg) => {
+      if (msg.channel === LIVE_UPDATES_CHANNEL && msg.payload) {
+        onMessageCb?.(msg.payload)
+      }
+    })
+
+    try {
+      await nextClient.connect()
+      if (closed) {
+        await nextClient.end().catch(() => {})
+        return
+      }
+      await nextClient.query(`LISTEN ${LIVE_UPDATES_CHANNEL}`)
+      if (closed) {
+        await nextClient.end().catch(() => {})
+        return
+      }
+      connected = true
+      // Must not keep the event loop alive, or beforeExit never runs after SIGTERM.
+      ;(nextClient as Client & { unref?: () => void }).unref?.()
+      const reconnected = hasConnectedOnce
+      hasConnectedOnce = true
+      attempt = 0
+      if (reconnected) {
+        onReconnectCb?.()
+      }
+    } catch (err) {
+      if (!closed) {
+        console.error(
+          '[realtime] PostgreSQL listener failed:',
+          err instanceof Error ? err.message : String(err),
+        )
+      }
+      await nextClient.end().catch(() => {})
+      handleDisconnect()
+    }
+  }
+
+  return {
+    send: async (payload: string) => {
+      await pool.query('SELECT pg_notify($1, $2)', [LIVE_UPDATES_CHANNEL, payload])
+    },
+    listen: (onMessage, onReconnect) => {
+      onMessageCb = onMessage
+      onReconnectCb = onReconnect
+      if (started || closed) return
+      started = true
+      void connect()
+    },
+    stop: async () => {
+      if (closed) return
+      closed = true
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      const active = client
+      client = null
+      if (active) {
+        await active.end().catch(() => {})
+      }
+    },
   }
 }
 
@@ -132,10 +254,13 @@ export async function createPostgresStore(
     })
   })
 
+  const liveUpdates = createPostgresLiveUpdates(url, pool)
+
   let closed = false
   const close = async () => {
     if (closed) return
     closed = true
+    await liveUpdates.stop().catch(() => {})
     await pool.end()
   }
 
@@ -156,7 +281,7 @@ export async function createPostgresStore(
     }
 
     const db = drizzle(pool, { schema: pgSchema })
-    const store = buildPostgresStore(db, close)
+    const store = buildPostgresStore(db, close, liveUpdates)
 
     if (options?.runSeed !== false) {
       await seedIfEmpty(store)

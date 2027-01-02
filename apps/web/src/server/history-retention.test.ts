@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Store } from '@/db/client'
 import { createStorePair, createTestStore, withClock, type TestStore } from '@/db/test-store'
 import { DEFAULT_RETENTION, type HistoryRetention } from '@/domain/retention'
-import { changeRetention, runMaintenanceTick } from './history-maintenance'
+import {
+  changeRetention,
+  checkFlushIntervalMs,
+  runMaintenanceTick,
+  startHistoryMaintenance,
+  stopHistoryMaintenance,
+} from './history-maintenance'
 import {
   flushChecks,
   getRetention,
@@ -402,6 +408,34 @@ describe('history of checks', () => {
       expect(avg).toMatchObject({ n: 9, sum: 170, min: 10, max: 90 })
     } finally {
       await cleanup()
+    }
+  })
+
+  it('flushes waiting checks every 5 s on PostgreSQL and keeps 60 s on SQLite', () => {
+    expect(checkFlushIntervalMs('postgresql')).toBe(5_000)
+    expect(checkFlushIntervalMs('sqlite')).toBe(60_000)
+
+    stopHistoryMaintenance()
+    const g = globalThis as Record<string, unknown>
+    try {
+      startHistoryMaintenance('sqlite')
+      const sqliteTimers = g['__blastmesh_history_maintenance__'] as {
+        maintenance: unknown
+        flush: unknown
+      }
+      expect(sqliteTimers.maintenance).toBeTruthy()
+      expect(sqliteTimers.flush).toBeNull()
+
+      stopHistoryMaintenance()
+      startHistoryMaintenance('postgresql')
+      const pgTimers = g['__blastmesh_history_maintenance__'] as {
+        maintenance: unknown
+        flush: unknown
+      }
+      expect(pgTimers.maintenance).toBeTruthy()
+      expect(pgTimers.flush).toBeTruthy()
+    } finally {
+      stopHistoryMaintenance()
     }
   })
 })
