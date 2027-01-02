@@ -18,8 +18,8 @@ const admin: SessionUser = {
 const viewer: SessionUser = { ...admin, sub: 'viewer', role: 'user' }
 
 const opened: Array<TestStore> = []
-afterEach(() => {
-  while (opened.length > 0) opened.pop()!.cleanup()
+afterEach(async () => {
+  while (opened.length > 0) await opened.pop()!.cleanup()
 })
 
 async function setup() {

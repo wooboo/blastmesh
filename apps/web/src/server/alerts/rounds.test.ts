@@ -919,18 +919,22 @@ describe('claimed job rounds and claimed deliveries', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     cleanups.push(() => void vi.useRealTimers())
 
-    let sending = false
+    let onSending!: () => void
+    const sending = new Promise<void>((r) => {
+      onSending = r
+    })
     const run = deliverChannel(storeA, {
       id: 'ntfy',
       send: () => {
-        sending = true
+        onSending()
         return new Promise(() => {})
       },
     })
-    while (!sending) await Promise.resolve()
+    await sending
     const beforeClaimEnds = DELIVERY_CLAIM_MS - 20_000
     clock += beforeClaimEnds
-    await vi.advanceTimersByTimeAsync(beforeClaimEnds)
+    vi.advanceTimersByTime(beforeClaimEnds)
+    vi.useRealTimers()
     await run
 
     const [hung] = await listNotifications(storeA)

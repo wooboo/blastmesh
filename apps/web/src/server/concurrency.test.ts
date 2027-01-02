@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const { store, cleanup } of opened.splice(0)) {
     // The waiting checks are global and must not reach the next test.
     await flushChecks(store)
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -44,6 +44,12 @@ async function setup(options?: { readonly now?: () => number }) {
   )
   return {
     store: testStore.store,
+    cleanup: async () => {
+      const idx = opened.indexOf(testStore)
+      if (idx !== -1) opened.splice(idx, 1)
+      await flushChecks(testStore.store)
+      await testStore.cleanup()
+    },
     run: <A, E>(fn: (svc: BlastMeshServiceShape) => Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
@@ -74,7 +80,7 @@ describe('atomic component and edge updates under concurrency', () => {
       }),
     )
 
-    const count = 20
+    const count = 30
     await Promise.all(
       Array.from({ length: count }, (_, i) =>
         run((s) =>
@@ -758,43 +764,47 @@ describe('atomic component and edge updates under concurrency', () => {
 
   it('shows changes and measurements of the same age while less history is being kept', async () => {
     for (let i = 0; i < 10; i++) {
-      const { run, store } = await setup()
-      const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
-      const now = Date.now()
-      const old = now - 20 * 24 * 60 * 60_000
-      await store.transaction(async (tx) => {
-        const createdAt = new Date(old).toISOString()
-        await tx.update(store.t.componentHistory).set({ createdAt })
-        await tx.update(store.t.components).set({ createdAt, historyFrom: createdAt })
-      })
-      const check = { componentId: id, values: [[LATENCY, 25]] as const, statusSlugs: [] }
-      queueCheck(check, old + 2 * 60 * 60_000)
-      const keepDays = (days: number) => ({
-        checksDays: days,
-        statusesDays: days,
-        changesDays: days,
-        tiers: [{ stepMinutes: 60, keepDays: days + 1 }],
-      })
-      await changeRetention(store, keepDays(30))
+      const { run, store, cleanup } = await setup()
+      try {
+        const { id } = await run((s) => s.createNodeForApi(admin, { ...NODE, slug: 'web' }))
+        const now = Date.now()
+        const old = now - 20 * 24 * 60 * 60_000
+        await store.transaction(async (tx) => {
+          const createdAt = new Date(old).toISOString()
+          await tx.update(store.t.componentHistory).set({ createdAt })
+          await tx.update(store.t.components).set({ createdAt, historyFrom: createdAt })
+        })
+        const check = { componentId: id, values: [[LATENCY, 25]] as const, statusSlugs: [] }
+        queueCheck(check, old + 2 * 60 * 60_000)
+        const keepDays = (days: number) => ({
+          checksDays: days,
+          statusesDays: days,
+          changesDays: days,
+          tiers: [{ stepMinutes: 60, keepDays: days + 1 }],
+        })
+        await changeRetention(store, keepDays(30))
 
-      const [mesh] = await Promise.all([
-        run((s) =>
-          s.getMeshHistory({
-            graph: 'default',
-            startMs: null,
-            endMs: null,
-            tags: [],
-            fields: [LATENCY],
-          }),
-        ),
-        // Keeps less a little later each time.
-        (async () => {
-          for (let n = 0; n < i; n++) await Promise.resolve()
-          await changeRetention(store, keepDays(7))
-        })(),
-      ])
-      const past = mesh.components[0]
-      expect(past?.series[LATENCY] !== undefined).toBe(mesh.startMs === old)
+        const [mesh] = await Promise.all([
+          run((s) =>
+            s.getMeshHistory({
+              graph: 'default',
+              startMs: null,
+              endMs: null,
+              tags: [],
+              fields: [LATENCY],
+            }),
+          ),
+          // Keeps less a little later each time.
+          (async () => {
+            for (let n = 0; n < i; n++) await Promise.resolve()
+            await changeRetention(store, keepDays(7))
+          })(),
+        ])
+        const past = mesh.components[0]
+        expect(past?.series[LATENCY] !== undefined).toBe(mesh.startMs === old)
+      } finally {
+        await cleanup()
+      }
     }
   })
 

@@ -19,8 +19,8 @@ const T0 = Date.parse('2030-01-01T00:00:00.000Z')
 const DAY = 24 * 3_600_000
 
 const opened: Array<TestStore> = []
-afterEach(() => {
-  while (opened.length > 0) opened.pop()!.cleanup()
+afterEach(async () => {
+  while (opened.length > 0) await opened.pop()!.cleanup()
 })
 
 async function setup() {
