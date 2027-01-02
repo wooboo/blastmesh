@@ -187,8 +187,6 @@ function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
         return
       }
       connected = true
-      // Must not keep the event loop alive, or beforeExit never runs after SIGTERM.
-      ;(nextClient as Client & { unref?: () => void }).unref?.()
       attempt = 0
       onConnectCb?.()
     } catch (err) {

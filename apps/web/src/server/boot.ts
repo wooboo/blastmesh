@@ -45,6 +45,7 @@ function registerShutdown(state: BootState): void {
     stopHistoryMaintenance()
     stopScheduleTicker()
     closeRealtimeStreams()
+    // An open listener would keep the process alive, and beforeExit would never come.
     void getOpenedStore()
       .then((store) => store?.liveUpdates?.stop())
       .catch(() => {})
