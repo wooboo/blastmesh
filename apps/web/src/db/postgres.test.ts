@@ -236,7 +236,7 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
   )
 
   it.skipIf(isPglite())(
-    'ends write transactions that stay idle for 30 s and survives a terminated idle connection',
+    'sets a 30 s idle timeout in write transactions and survives a terminated idle connection',
     async () => {
       const adminUrl = testDatabaseUrl()!
       const tempDb = await createTempPostgresDatabase(adminUrl)
