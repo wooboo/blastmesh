@@ -390,6 +390,18 @@ kubectl -n "$ns" apply --validate=strict -k "$workdir/overlay" >/dev/null
 kubectl -n "$ns" rollout status deployment/blastmesh-web --timeout=120s >/dev/null
 kubectl -n "$ns" rollout status deployment/blastmesh-probe --timeout=120s >/dev/null
 
+# Pods are ready a moment before the node routes the Service to them.
+kubectl -n "$ns" exec client -- node -e '
+  const deadline = Date.now() + 30000;
+  const ask = async () => {
+    const ok = await fetch("http://blastmesh-web:3000/healthz").then((r) => r.ok, () => false);
+    if (ok) return;
+    if (Date.now() > deadline) { console.error("the Service does not answer"); process.exit(1); }
+    setTimeout(ask, 250);
+  };
+  ask();
+'
+
 # Confirm probe never receives database credentials.
 probe_pod=$(kubectl -n "$ns" get pod -l app.kubernetes.io/component=probe -o jsonpath='{.items[0].metadata.name}')
 if kubectl -n "$ns" exec "$probe_pod" -- env | grep -qE '^(DATABASE_URL|SESSION_SECRET)='; then
