@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.0](https://github.com/wooboo/blastmesh/compare/v0.3.0...v0.4.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **web:** a dependency has an `impact` in place of a `type`. Existing ones are translated: `degraded` is now `partial`, `async` is `performance`, and `deployment` is `soft`. Nothing passes over a `soft` dependency any more, not even a release, so change the impact of an old `deployment` dependency if you want to see releases behind it. Planned downtime passes over `performance` as planned downtime, not as a delay. The REST API, the SDK and the graph JSON still accept and return `type` next to `impact`; it is deprecated and will be removed in 0.6.0. Update the server before the SDK, because an older server does not know `impact`.
+* the probe and the alerts no longer read the names replaced in 0.1.0. Rename them before the update; the log of the 0.3.0 probe names the components with old fields. Custom fields: `endpoint` is now `probe.http.url`, `probe.tcp.address` or `probe.icmp.host`, `ping_host` is `probe.icmp.host`, `probe_expected_status` is `probe.http.expected_status`, and `probe_timeout_ms` is `probe.http.timeout_ms`, `probe.tcp.timeout_ms` or `probe.icmp.timeout_ms`. Instead of `PROBE_ENDPOINT_FIELD` and `PROBE_PING_FIELD` set `PROBE_HTTP_URL_FIELD`, `PROBE_TCP_ADDRESS_FIELD` or `PROBE_ICMP_HOST_FIELD`. The tag `probe-down` no longer means an outage: if `PROBE_TAG_UP`, `PROBE_TAG_DEGRADED` and `PROBE_TAG_DOWN` come from the old `.env.example`, remove them, restart the probe, point computed tags to `probe.status.up`, `probe.status.degraded` and `probe.status.down`, and delete the tags `probe-up`, `probe-degraded` and `probe-down` in Settings. To keep `probe-down` instead, set `ALERT_DOWN_TAGS` to `probe.status.down,probe-down`. Scripts that report `probe_checked_at`, `probe_error` or `probe_http_status` must send `probe.result.checked_at`, `probe.result.error` and `probe.result.http_status`.
+
+### Features
+
+* stop reading the field and tag names replaced in 0.1.0 ([#15](https://github.com/wooboo/blastmesh/issues/15)) ([a22ae15](https://github.com/wooboo/blastmesh/commit/a22ae15d9aa06803c891fe23a6109cc7906bd818))
+* **web:** add and edit properties of components and dependencies on the map ([#13](https://github.com/wooboo/blastmesh/issues/13)) ([6949923](https://github.com/wooboo/blastmesh/commit/694992353233d130a784998e01ef6187923cba41))
+* **web:** say what an outage does to each dependent component ([#16](https://github.com/wooboo/blastmesh/issues/16)) ([8ef646a](https://github.com/wooboo/blastmesh/commit/8ef646a243d279c7247dcece36e3e2d3708248e4))
+
 ## [0.3.0](https://github.com/wooboo/blastmesh/compare/v0.2.1...v0.3.0) (2027-01-02)
 
 
