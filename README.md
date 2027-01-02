@@ -277,7 +277,7 @@ Production browser sign-in delegates to an OpenID Connect provider (there is no 
 
 **Replicas and database:**
 
-- **PostgreSQL 18** supports multiple replicas of `blastmesh-web`. The manifest runs 2 replicas spread across nodes when possible, with `maxUnavailable: 0`, `maxSurge: 1`, and a `PodDisruptionBudget` with `maxUnavailable: 1`. Scale up by changing `replicas` (for example `kubectl -n blastmesh scale deployment/blastmesh-web --replicas=3`). Keep `blastmesh-probe` at 1 replica with strategy `Recreate` so two probes never run side by side.
+- **PostgreSQL 18** supports multiple replicas of `blastmesh-web`. The manifest runs 2 replicas spread across nodes when possible, with `maxUnavailable: 0`, `maxSurge: 1`, and a `PodDisruptionBudget` with `maxUnavailable: 1`. Scale up by changing `replicas` in `web.yaml`; the next `kubectl apply` resets a count set with `kubectl scale`. Keep `blastmesh-probe` at 1 replica with strategy `Recreate` so two probes never run side by side.
 - **SQLite** supports **1 replica** of `blastmesh-web` only, with a `ReadWriteOnce` volume at `/data`, `strategy.type: Recreate` (no rolling update, because two pods cannot share one SQLite file), and no `DATABASE_URL` in the Secret. Set `fsGroup: 1000` in the pod `securityContext` when the volume is not writable for UID 1000.
 
 **Health probes:**
