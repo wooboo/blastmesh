@@ -112,7 +112,8 @@ BlastMesh supports **SQLite** (default) and **PostgreSQL 18**. Both run **one re
   ```text
   DATABASE_URL=postgresql://blastmesh:password@db.example.com:5432/blastmesh?sslmode=verify-full
   ```
-  (or `sslmode=require` when using a CA not in the default trust store).
+  The certificate is always checked, with `sslmode=require` too. For a private CA, mount its certificate and add `&sslrootcert=/path/to/ca.crt`.
+- Connect to the server directly or through a pooler in session mode. Transaction pooling breaks the lock that protects migrations.
 - The PostgreSQL account must **own its database** (or have `CREATE` privilege on the database and `public` schema) so BlastMesh can create the `drizzle` migration schema and apply migrations on start.
 - To try PostgreSQL locally with Docker Compose:
   ```bash
@@ -123,10 +124,12 @@ BlastMesh supports **SQLite** (default) and **PostgreSQL 18**. Both run **one re
 
 Migrations run automatically on start and only lead forward, so back up before upgrading:
 
-- **PostgreSQL**: back up with `pg_dump` (no downtime needed):
+- **PostgreSQL**: back up with `pg_dump` (no downtime needed) and restore into an empty database with `pg_restore`:
   ```bash
   pg_dump --format=custom --file=blastmesh.dump "$DATABASE_URL"
+  pg_restore --no-owner --dbname="$NEW_DATABASE_URL" blastmesh.dump
   ```
+  With `sslmode=verify-full` and a public CA, these tools also need `&sslrootcert=system` in the URL.
 - **SQLite**: stop BlastMesh so the WAL is folded into the single database file and copy `/data/blastmesh.db`, or take a live copy with `better-sqlite3`:
   ```bash
   docker compose exec web node -e "require('better-sqlite3')('/data/blastmesh.db').backup('/data/backup.db')"

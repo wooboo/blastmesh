@@ -804,7 +804,7 @@
         },
         "tier": {
           "name": "tier",
-          "type": "integer",
+          "type": "double precision",
           "primaryKey": false,
           "notNull": true,
           "default": 1

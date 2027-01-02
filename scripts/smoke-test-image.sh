@@ -116,7 +116,8 @@ if [[ $kind == web ]]; then
 
   pg_ready=false
   for _ in $(seq 60); do
-    if docker exec "$pg_container" pg_isready -U blastmesh -d blastmesh >/dev/null 2>&1; then
+    # Over TCP, because the image first starts a temporary server that only has a socket.
+    if docker exec "$pg_container" pg_isready -h 127.0.0.1 -U blastmesh -d blastmesh >/dev/null 2>&1; then
       pg_ready=true
       break
     fi

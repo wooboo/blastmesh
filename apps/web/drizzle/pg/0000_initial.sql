@@ -112,7 +112,7 @@ CREATE TABLE "components" (
 	"team" text COLLATE "C" NOT NULL,
 	"owner_group" text COLLATE "C",
 	"description" text COLLATE "C" NOT NULL,
-	"tier" integer DEFAULT 1 NOT NULL,
+	"tier" double precision DEFAULT 1 NOT NULL,
 	"custom_fields_json" text COLLATE "C" DEFAULT '{}' NOT NULL,
 	"pos_x" double precision,
 	"pos_y" double precision,

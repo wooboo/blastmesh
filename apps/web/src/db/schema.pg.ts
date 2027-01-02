@@ -120,7 +120,8 @@ export const components = pgTable(
     team: cText('team').notNull(),
     ownerGroup: cText('owner_group'),
     description: cText('description').notNull(),
-    tier: integer('tier').notNull().default(1),
+    // The API accepts fractions, and an `integer` column of SQLite keeps them.
+    tier: doublePrecision('tier').notNull().default(1),
     customFieldsJson: cText('custom_fields_json').notNull().default('{}'),
     posX: doublePrecision('pos_x'),
     posY: doublePrecision('pos_y'),

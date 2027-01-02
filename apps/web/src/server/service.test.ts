@@ -1,6 +1,7 @@
+import { sql } from 'drizzle-orm'
 import { Cause, Effect, Exit, Layer } from 'effect'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createTestStore, type TestStore } from '@/db/test-store'
+import { createTestStore, testDialect, type TestStore } from '@/db/test-store'
 import type { SessionUser } from '@/domain/schema'
 import { buildCanonicalOidcCallbackUrl } from './auth'
 import { resolveRoleFromGroups } from './rbac'
@@ -571,5 +572,88 @@ describe('OIDC role mapping & BlastMeshService', () => {
         expect(err.value._tag).toBe('ValidationError')
       }
     }
+  })
+
+  it('returns components and edges in the same order after they are updated', async () => {
+    const layer = await makeTestLayer()
+    if (testDialect() === 'postgresql') {
+      // So few rows would come from an index, in order by chance. Large tables are read as they lie.
+      const { store } = opened[0]!
+      const useIndexes = (value: string) =>
+        store.db
+          .select({
+            index: sql`set_config('enable_indexscan', ${value}, false)`,
+            bitmap: sql`set_config('enable_bitmapscan', ${value}, false)`,
+          })
+          .from(sql`(values (1)) as _one`)
+      await useIndexes('off')
+      const { cleanup } = opened[0]!
+      opened[0] = { store, cleanup: () => useIndexes('on').then(cleanup) }
+    }
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        for (const slug of ['c', 'a', 'b']) {
+          yield* svc.createNodeForApi(adminUser, {
+            slug,
+            name: slug,
+            team: 'Platform',
+            description: '',
+            tier: 1,
+            tags: [],
+            customFields: {},
+          })
+        }
+        for (const [source, target] of [['c', 'a'], ['a', 'b'], ['c', 'b']] as const) {
+          yield* svc.createEdgeForApi(adminUser, {
+            source,
+            target,
+            type: 'hard',
+            impactDescription: '',
+            tags: [],
+          })
+        }
+        const order = Effect.map(svc.getMeshSnapshot(adminUser), (mesh) => ({
+          components: mesh.components.map((c) => c.slug),
+          dependencies: mesh.dependencies.map((d) => d.id),
+        }))
+
+        const before = yield* order
+        expect(before.components).toEqual(['a', 'b', 'c'])
+        yield* svc.patchNodeMeta(adminUser, {
+          slug: 'a',
+          tags: null,
+          addTags: [],
+          removeTags: [],
+          customFields: { note: 'x' },
+        })
+        yield* svc.updateDependency(adminUser, {
+          id: before.dependencies[0]!,
+          type: 'hard',
+          impactDescription: 'changed',
+        })
+        expect(yield* order).toEqual(before)
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  it('accepts a tier with a fraction', async () => {
+    const layer = await makeTestLayer()
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        yield* svc.createNodeForApi(adminUser, {
+          slug: 'half',
+          name: 'Half',
+          team: 'Platform',
+          description: '',
+          tier: 1.5,
+          tags: [],
+          customFields: {},
+        })
+        const mesh = yield* svc.getMeshSnapshot(adminUser)
+        expect(mesh.components[0]?.tier).toBe(1.5)
+      }).pipe(Effect.provide(layer)),
+    )
   })
 })

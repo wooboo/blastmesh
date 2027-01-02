@@ -8,9 +8,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-postgres-password}
       POSTGRES_DB: ${POSTGRES_DB:-blastmesh}
     volumes:
-      - blastmesh-pgdata:/var/lib/postgresql/data
+      - blastmesh-pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-blastmesh} -d ${POSTGRES_DB:-blastmesh}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-blastmesh} -d ${POSTGRES_DB:-blastmesh}"]
       interval: 5s
       timeout: 5s
       retries: 10

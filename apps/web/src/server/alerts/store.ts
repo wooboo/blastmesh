@@ -73,7 +73,7 @@ export type RecipientRow = Tables['alertRecipients']['$inferSelect']
 
 export async function listRecipientRows(store: Store): Promise<ReadonlyArray<RecipientRow>> {
   const { db, t } = store
-  return db.select().from(t.alertRecipients).orderBy(asc(t.alertRecipients.name))
+  return db.select().from(t.alertRecipients).orderBy(asc(t.alertRecipients.name), asc(t.alertRecipients.id))
 }
 
 export async function saveRecipientRow(

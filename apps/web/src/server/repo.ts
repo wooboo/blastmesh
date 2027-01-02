@@ -720,23 +720,29 @@ async function readTags(db: ReadDb, t: Tables, graphId: string): Promise<Readonl
     .select()
     .from(t.tags)
     .where(eq(t.tags.graphId, graphId))
-    .orderBy(asc(t.tags.scope), asc(t.tags.name))
+    .orderBy(asc(t.tags.scope), asc(t.tags.name), asc(t.tags.id))
   return rows.map(mapTagRow)
 }
 
 // The readers of components and dependencies need two queries, so only inside a transaction do an
-// item and its tags come from the same moment.
+// item and its tags come from the same moment. They name their order, because PostgreSQL returns a
+// row in another place after each update, and the automatic layout of the map follows the order.
 async function readComponents(
   db: ReadDb,
   t: Tables,
   graphId: string,
 ): Promise<ReadonlyArray<ComponentItem>> {
-  const rows = await db.select().from(t.components).where(eq(t.components.graphId, graphId))
+  const rows = await db
+    .select()
+    .from(t.components)
+    .where(eq(t.components.graphId, graphId))
+    .orderBy(asc(t.components.slug))
   if (rows.length === 0) return []
   const joinRows = await db
     .select()
     .from(t.componentTags)
     .where(inArray(t.componentTags.componentId, rows.map((r) => r.id)))
+    .orderBy(asc(t.componentTags.tagId))
   const tagsByComp = groupTagIds(joinRows, (j) => j.componentId)
   return rows.map((r) => mapComponentRow(r, tagsByComp.get(r.id) ?? []))
 }
@@ -746,12 +752,17 @@ async function readDependencies(
   t: Tables,
   graphId: string,
 ): Promise<ReadonlyArray<DependencyItem>> {
-  const rows = await db.select().from(t.dependencies).where(eq(t.dependencies.graphId, graphId))
+  const rows = await db
+    .select()
+    .from(t.dependencies)
+    .where(eq(t.dependencies.graphId, graphId))
+    .orderBy(asc(t.dependencies.createdAt), asc(t.dependencies.id))
   if (rows.length === 0) return []
   const joinRows = await db
     .select()
     .from(t.dependencyTags)
     .where(inArray(t.dependencyTags.dependencyId, rows.map((r) => r.id)))
+    .orderBy(asc(t.dependencyTags.tagId))
   const tagsByDep = groupTagIds(joinRows, (j) => j.dependencyId)
   return rows.map((r) => mapDependencyRow(r, tagsByDep.get(r.id) ?? []))
 }
@@ -767,6 +778,7 @@ async function readComponentById(
     .select({ tagId: t.componentTags.tagId })
     .from(t.componentTags)
     .where(eq(t.componentTags.componentId, id))
+    .orderBy(asc(t.componentTags.tagId))
   return mapComponentRow(
     row,
     joinRows.map((j) => j.tagId),
@@ -817,7 +829,7 @@ async function readGraphState(
     .select()
     .from(t.customFields)
     .where(eq(t.customFields.graphId, graphId))
-    .orderBy(asc(t.customFields.scope), asc(t.customFields.label))
+    .orderBy(asc(t.customFields.scope), asc(t.customFields.label), asc(t.customFields.id))
   const components = await readComponents(db, t, graphId)
   const dependencies = await readDependencies(db, t, graphId)
   const compIds = components.map((c) => c.id)
@@ -827,7 +839,7 @@ async function readGraphState(
           .select()
           .from(t.downtimeEvents)
           .where(inArray(t.downtimeEvents.componentId, compIds))
-          .orderBy(desc(t.downtimeEvents.startsAt))
+          .orderBy(desc(t.downtimeEvents.startsAt), asc(t.downtimeEvents.id))
       : []
   const scheduleRows =
     compIds.length > 0
@@ -835,7 +847,7 @@ async function readGraphState(
           .select()
           .from(t.tagSchedules)
           .where(inArray(t.tagSchedules.componentId, compIds))
-          .orderBy(asc(t.tagSchedules.startsAt))
+          .orderBy(asc(t.tagSchedules.startsAt), asc(t.tagSchedules.id))
       : []
   const subRows =
     userSub !== undefined && compIds.length > 0
@@ -898,6 +910,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.componentTags.tagId })
             .from(t.componentTags)
             .where(eq(t.componentTags.componentId, row.id))
+            .orderBy(asc(t.componentTags.tagId))
           const component = mapComponentRow(
             row,
             joinRows.map((j) => j.tagId),
@@ -1024,6 +1037,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.dependencyTags.tagId })
             .from(t.dependencyTags)
             .where(eq(t.dependencyTags.dependencyId, id))
+            .orderBy(asc(t.dependencyTags.tagId))
           const dependency = mapDependencyRow(
             depRow,
             depTagRows.map((j) => j.tagId),
@@ -1545,6 +1559,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             .select({ tagId: t.dependencyTags.tagId })
             .from(t.dependencyTags)
             .where(eq(t.dependencyTags.dependencyId, id))
+            .orderBy(asc(t.dependencyTags.tagId))
           return mapDependencyRow(
             row,
             joinRows.map((j) => j.tagId),
@@ -1629,6 +1644,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               .select({ tagId: t.dependencyTags.tagId })
               .from(t.dependencyTags)
               .where(eq(t.dependencyTags.dependencyId, input.id))
+              .orderBy(asc(t.dependencyTags.tagId))
             return mapDependencyRow(
               updated,
               joinRows.map((j) => j.tagId),
