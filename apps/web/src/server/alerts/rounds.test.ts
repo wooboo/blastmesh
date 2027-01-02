@@ -692,70 +692,26 @@ describe('claimed job rounds and claimed deliveries', () => {
     ])
   })
 
-  it('filters out a graph deleted between listing graphs and snapshotting during evaluation', async () => {
+  it('sends one alert for a component on two graphs', async () => {
     saveEnv('NTFY_URL')
-    let clock = T0
-    const { storeA } = await openPairedStores(() => clock)
-    const baseRun = makeRunService(storeA)
+    const { storeA } = await openPairedStores(() => T0)
+    const run = makeRunService(storeA)
     const ntfy = await startFakeNtfy()
     process.env.NTFY_URL = ntfy.topicUrl('ops-default')
 
     const config = testConfig({ timing: { ...testConfig().timing, graceMs: 0 } })
-    await createDownNode(baseRun, 'core-db', 'Core DB', 'default')
-    const extra = await baseRun(
+    await createDownNode(run, 'core-db', 'Core DB')
+    await run(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
-        return yield* svc.createGraph(admin, { name: 'Extra', slug: 'extra', description: '' })
+        yield* svc.createGraph(admin, { name: 'Extra', slug: 'extra', description: '' })
+        yield* svc.setNodeOnGraph(admin, { slug: 'core-db', graphSlug: 'extra', shown: true })
       }),
     )
 
-    // Intercept the service so that `extra` is deleted after `listGraphs()` returns both graphs
-    // and before `getMeshSnapshot(null, 'extra')` runs (which falls back to `default`).
-    // Changing `core-db` to up right before that fallback exposes any unfiltered duplicate snapshot:
-    // without the filter, evaluateAlerts sees `core-db` twice (down then up) and drops its cause.
-    const raceRun: RunService = (effect) => {
-      const realLayer = BlastMeshServiceLive.pipe(
-        Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(storeA))),
-      )
-      const wrappedLayer = Layer.effect(
-        BlastMeshService,
-        Effect.gen(function* () {
-          const svc = yield* BlastMeshService
-          let deleted = false
-          return {
-            ...svc,
-            getMeshSnapshot: (user, slug, nowMs) =>
-              Effect.gen(function* () {
-                if (slug === 'extra' && !deleted) {
-                  deleted = true
-                  yield* svc.deleteGraph(admin, extra.id)
-                  yield* svc.applyNodeProbeStatus(admin, {
-                    slug: 'core-db',
-                    statusTag: 'probe.status.up',
-                    managedTags: ['probe.status.up', 'probe.status.down'],
-                    autoCreateTag: {
-                      name: 'Probe Up',
-                      description: 'Healthy',
-                      color: '#16a34a',
-                      lineWidth: null,
-                      lineStyle: null,
-                    },
-                    customFields: {},
-                    graphSlug: 'default',
-                  })
-                }
-                return yield* svc.getMeshSnapshot(user, slug, nowMs)
-              }),
-          }
-        }),
-      ).pipe(Layer.provide(realLayer))
-      return Effect.runPromise(effect.pipe(Effect.provide(wrappedLayer)))
-    }
-
-    expect(await evaluateAlertRound(storeA, config, raceRun)).toBe(true)
+    expect(await evaluateAlertRound(storeA, config, run)).toBe(true)
     const snapshot = await readAlertSnapshot(storeA)
-    expect(snapshot.states).toHaveLength(1)
-    expect(snapshot.states[0]!.name).toBe('Core DB')
+    expect(snapshot.states.map((s) => s.name)).toEqual(['Core DB'])
     expect(await listNotifications(storeA)).toHaveLength(1)
   })
 

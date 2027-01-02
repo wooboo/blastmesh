@@ -94,7 +94,8 @@ export const DEFAULT_ALERT_TIMING: AlertTiming = {
   updateMs: 180_000,
 }
 
-export interface AlertGraph {
+/** All components, so that a component on several graphs alerts once. */
+export interface AlertMesh {
   readonly components: ReadonlyArray<ComponentItem>
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly tags: ReadonlyArray<TagItem>
@@ -202,18 +203,18 @@ function isMaintenanceSlug(slug: string): boolean {
 
 /** Components in an active planned downtime or maintenance/downtime tag window. */
 function findMaintenance(
-  graph: AlertGraph,
+  mesh: AlertMesh,
   tagSlugById: ReadonlyMap<string, string>,
   nowMs: number,
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>()
-  for (const evt of graph.events) {
+  for (const evt of mesh.events) {
     if (evt.kind !== 'planned_downtime' || evt.status === 'resolved') continue
     const start = Date.parse(evt.startsAt)
     const end = evt.endsAt ? Date.parse(evt.endsAt) : Infinity
     if (nowMs >= start && nowMs < end) out.set(evt.componentId, evt.title)
   }
-  for (const schedule of graph.tagSchedules) {
+  for (const schedule of mesh.tagSchedules) {
     if (getTagSchedulePhase(schedule, nowMs) !== 'active') continue
     const slug = tagSlugById.get(schedule.tagId)
     if (slug && isMaintenanceSlug(slug)) {
@@ -239,20 +240,20 @@ function reachable(
   return seen
 }
 
-function observeGraph(
-  graph: AlertGraph,
+function observeMesh(
+  mesh: AlertMesh,
   downTags: ReadonlySet<string>,
   nowMs: number,
 ): ReadonlyArray<Observation> {
-  const tagSlugById = new Map(graph.tags.map((t) => [t.id, t.slug]))
-  const nodeTags = graph.tags.filter((t) => t.scope === 'node')
+  const tagSlugById = new Map(mesh.tags.map((t) => [t.id, t.slug]))
+  const nodeTags = mesh.tags.filter((t) => t.scope === 'node')
   const nodeTagById = new Map(nodeTags.map((t) => [t.id, t]))
-  const byId = new Map(graph.components.map((c) => [c.id, c]))
+  const byId = new Map(mesh.components.map((c) => [c.id, c]))
   const down = new Set<string>()
   const muted = new Set<string>()
   const critical = new Set<string>()
   const outageLevels = new Map<string, AlertSeverity>()
-  for (const c of graph.components) {
+  for (const c of mesh.components) {
     for (const tagId of c.tagIds) {
       const tag = nodeTagById.get(tagId)
       if (!tag) continue
@@ -266,17 +267,17 @@ function observeGraph(
       if (slug === CRITICAL_TAG) critical.add(c.id)
     }
   }
-  const maintenance = findMaintenance(graph, tagSlugById, nowMs)
+  const maintenance = findMaintenance(mesh, tagSlugById, nowMs)
 
   const children = new Map<string, Array<string>>()
   const softTargets = new Map<string, Array<string>>()
-  for (const dep of graph.dependencies) {
+  for (const dep of mesh.dependencies) {
     if (dep.type === 'deployment') continue
     const map = dep.type === 'hard' ? children : softTargets
     map.set(dep.sourceId, [...(map.get(dep.sourceId) ?? []), dep.targetId])
   }
   const downstream = new Map(
-    graph.components.map((c) => [c.id, reachable(c.id, children)]),
+    mesh.components.map((c) => [c.id, reachable(c.id, children)]),
   )
   const reaches = (from: string, to: string) =>
     downstream.get(from)?.has(to) ?? false
@@ -323,7 +324,7 @@ function observeGraph(
     string,
     { readonly component: ComponentItem; readonly job: ComponentJob }
   >(
-    graph.components.flatMap((c) =>
+    mesh.components.flatMap((c) =>
       listJobs(c).map((job) => [`${c.slug}#${job.id}`, { component: c, job }] as const),
     ),
   )
@@ -372,7 +373,7 @@ function observeGraph(
     return found
   }
 
-  return graph.components.flatMap((c): ReadonlyArray<Observation> => {
+  return mesh.components.flatMap((c): ReadonlyArray<Observation> => {
     const isDown = down.has(c.id)
     const below = downstream.get(c.id) ?? new Set<string>()
     const own: Observation = {
@@ -434,8 +435,8 @@ function observeGraph(
     )
     const activeTagIds = new Set([
       ...c.tagIds,
-      ...(graph.tagScheduleEval.activeTagIdsByComponent[c.id] ?? []),
-      ...(graph.computedTags.nodeTagIdsByComponent[c.id] ?? []),
+      ...(mesh.tagScheduleEval.activeTagIdsByComponent[c.id] ?? []),
+      ...(mesh.computedTags.nodeTagIdsByComponent[c.id] ?? []),
     ])
     const tagged = nodeTags.flatMap((tag): ReadonlyArray<Observation> => {
       if (tag.alertLevel === null || downTags.has(tag.slug)) return []
@@ -466,11 +467,11 @@ function observeGraph(
 }
 
 function observeProbe(
-  graphs: ReadonlyArray<AlertGraph>,
+  mesh: AlertMesh,
   staleMs: number,
   nowMs: number,
 ): Observation | null {
-  const probed = graphs.flatMap((g) => g.components).filter(hasProbeTarget)
+  const probed = mesh.components.filter(hasProbeTarget)
   if (probed.length === 0) return null
   let newest = -Infinity
   for (const c of probed) {
@@ -593,7 +594,7 @@ function mergeTold(
  * stays whole when the component that linked it recovers.
  */
 export function evaluateAlerts(params: {
-  readonly graphs: ReadonlyArray<AlertGraph>
+  readonly mesh: AlertMesh
   readonly previous: ReadonlyArray<AlertState>
   readonly incidents: ReadonlyArray<IncidentState>
   readonly nowMs: number
@@ -601,13 +602,13 @@ export function evaluateAlerts(params: {
   readonly downTags?: ReadonlyArray<string>
   readonly newId?: () => string
 }): AlertEvaluation {
-  const { graphs, nowMs } = params
+  const { mesh, nowMs } = params
   const timing = params.timing ?? DEFAULT_ALERT_TIMING
   const newId = params.newId ?? (() => `inc-${crypto.randomUUID()}`)
   const downTags = new Set<string>(params.downTags ?? DEFAULT_DOWN_TAGS)
 
-  const observations = graphs.flatMap((g) => observeGraph(g, downTags, nowMs))
-  const probe = observeProbe(graphs, timing.probeStaleMs, nowMs)
+  const observations = [...observeMesh(mesh, downTags, nowMs)]
+  const probe = observeProbe(mesh, timing.probeStaleMs, nowMs)
   if (probe) observations.push(probe)
 
   const prevByKey = new Map(params.previous.map((s) => [s.key, s]))

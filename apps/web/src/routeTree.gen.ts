@@ -33,6 +33,7 @@ import { Route as ApiV1NodesSlugRouteImport } from './routes/api.v1.nodes.$slug'
 import { Route as ApiV1NodesSlugCheckinRouteImport } from './routes/api.v1.nodes.$slug.checkin'
 import { Route as ApiV1NodesSlugHistoryRouteImport } from './routes/api.v1.nodes.$slug.history'
 import { Route as ApiV1NodesSlugProbeStatusRouteImport } from './routes/api.v1.nodes.$slug.probe-status'
+import { Route as ApiV1NodesSlugGraphsGraphRouteImport } from './routes/api.v1.nodes.$slug.graphs.$graph'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -155,6 +156,12 @@ const ApiV1NodesSlugProbeStatusRoute =
     path: '/probe-status',
     getParentRoute: () => ApiV1NodesSlugRoute,
   } as any)
+const ApiV1NodesSlugGraphsGraphRoute =
+  ApiV1NodesSlugGraphsGraphRouteImport.update({
+    id: '/graphs/$graph',
+    path: '/graphs/$graph',
+    getParentRoute: () => ApiV1NodesSlugRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -181,6 +188,7 @@ export interface FileRoutesByFullPath {
   '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
+  '/api/v1/nodes/$slug/graphs/$graph': typeof ApiV1NodesSlugGraphsGraphRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -207,6 +215,7 @@ export interface FileRoutesByTo {
   '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
+  '/api/v1/nodes/$slug/graphs/$graph': typeof ApiV1NodesSlugGraphsGraphRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -234,6 +243,7 @@ export interface FileRoutesById {
   '/api/v1/nodes/$slug/checkin': typeof ApiV1NodesSlugCheckinRoute
   '/api/v1/nodes/$slug/history': typeof ApiV1NodesSlugHistoryRoute
   '/api/v1/nodes/$slug/probe-status': typeof ApiV1NodesSlugProbeStatusRoute
+  '/api/v1/nodes/$slug/graphs/$graph': typeof ApiV1NodesSlugGraphsGraphRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -262,6 +272,7 @@ export interface FileRouteTypes {
     | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
+    | '/api/v1/nodes/$slug/graphs/$graph'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -288,6 +299,7 @@ export interface FileRouteTypes {
     | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
+    | '/api/v1/nodes/$slug/graphs/$graph'
   id:
     | '__root__'
     | '/'
@@ -314,6 +326,7 @@ export interface FileRouteTypes {
     | '/api/v1/nodes/$slug/checkin'
     | '/api/v1/nodes/$slug/history'
     | '/api/v1/nodes/$slug/probe-status'
+    | '/api/v1/nodes/$slug/graphs/$graph'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -507,6 +520,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1NodesSlugProbeStatusRouteImport
       parentRoute: typeof ApiV1NodesSlugRoute
     }
+    '/api/v1/nodes/$slug/graphs/$graph': {
+      id: '/api/v1/nodes/$slug/graphs/$graph'
+      path: '/graphs/$graph'
+      fullPath: '/api/v1/nodes/$slug/graphs/$graph'
+      preLoaderRoute: typeof ApiV1NodesSlugGraphsGraphRouteImport
+      parentRoute: typeof ApiV1NodesSlugRoute
+    }
   }
 }
 
@@ -538,12 +558,14 @@ interface ApiV1NodesSlugRouteChildren {
   ApiV1NodesSlugCheckinRoute: typeof ApiV1NodesSlugCheckinRoute
   ApiV1NodesSlugHistoryRoute: typeof ApiV1NodesSlugHistoryRoute
   ApiV1NodesSlugProbeStatusRoute: typeof ApiV1NodesSlugProbeStatusRoute
+  ApiV1NodesSlugGraphsGraphRoute: typeof ApiV1NodesSlugGraphsGraphRoute
 }
 
 const ApiV1NodesSlugRouteChildren: ApiV1NodesSlugRouteChildren = {
   ApiV1NodesSlugCheckinRoute: ApiV1NodesSlugCheckinRoute,
   ApiV1NodesSlugHistoryRoute: ApiV1NodesSlugHistoryRoute,
   ApiV1NodesSlugProbeStatusRoute: ApiV1NodesSlugProbeStatusRoute,
+  ApiV1NodesSlugGraphsGraphRoute: ApiV1NodesSlugGraphsGraphRoute,
 }
 
 const ApiV1NodesSlugRouteWithChildren = ApiV1NodesSlugRoute._addFileChildren(

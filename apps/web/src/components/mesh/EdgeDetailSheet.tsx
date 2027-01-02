@@ -33,6 +33,7 @@ import { Switch } from '@/components/ui/switch'
 import { groupFieldsByPrefix, parseFieldKey } from '@/domain/field-groups'
 import {
   DEPENDENCY_TYPE_META,
+  isOnGraph,
   type ComponentItem,
   type CustomFieldDef,
   type CustomFieldValue,
@@ -94,13 +95,14 @@ export function EdgeDetailSheet({
     return <Sheet open={false} onOpenChange={() => {}} />
   }
 
-  const dependencies = snapshot.dependencies.filter(
+  const dependencies = snapshot.mesh.dependencies.filter(
     (d) => d.sourceId === source.id && d.targetId === target.id,
   )
-  const reverseDeps = snapshot.dependencies.filter(
+  const reverseDeps = snapshot.mesh.dependencies.filter(
     (d) => d.sourceId === target.id && d.targetId === source.id,
   )
   const canEdit = canManageDependencies(user, source, target)
+  const shownIn = snapshot.graphs.filter((g) => isOnGraph(source, g.id) && isOnGraph(target, g.id))
 
   const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
   const manualDepTags = snapshot.tags.filter(
@@ -174,6 +176,14 @@ export function EdgeDetailSheet({
   }
 
   async function handleDeleteDep(depId: string) {
+    if (
+      shownIn.length > 1 &&
+      !window.confirm(
+        `Delete this dependency from every graph that shows it (${shownIn.map((g) => g.name).join(', ')})?`,
+      )
+    ) {
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -366,6 +376,8 @@ export function EdgeDetailSheet({
           <SheetDescription>
             Outages or delays on <strong>{source.name}</strong> propagate
             downstream to <strong>{target.name}</strong> along these links.
+            {shownIn.length > 1 &&
+              ` Shared by the graphs ${shownIn.map((g) => g.name).join(', ')}.`}
           </SheetDescription>
 
           {reverseDeps.length > 0 && (

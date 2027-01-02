@@ -532,15 +532,16 @@ export function MeshCanvas({
     [selectedDepTags],
   )
 
+  // What an outage reaches follows from the whole mesh, also from components that are not shown.
   const tagFilteredDeps = useMemo(
     () =>
       hasDepTagFilter && !hasComputedDepTagSelected
-        ? snapshot.dependencies.filter((d) =>
+        ? snapshot.mesh.dependencies.filter((d) =>
             d.tagIds.some((id) => selectedDepTagIdSet.has(id)),
           )
-        : snapshot.dependencies,
+        : snapshot.mesh.dependencies,
     [
-      snapshot.dependencies,
+      snapshot.mesh.dependencies,
       hasDepTagFilter,
       hasComputedDepTagSelected,
       selectedDepTagIdSet,
@@ -552,18 +553,18 @@ export function MeshCanvas({
       return snapshot.propagation
     }
     return computeImpactPropagation({
-      components: snapshot.components,
+      components: snapshot.mesh.components,
       dependencies: tagFilteredDeps,
-      events: snapshot.events,
+      events: snapshot.mesh.events,
       monitoredComponentIds: snapshot.subscriptions.map((s) => s.componentId),
     })
   }, [
     hasDepTagFilter,
     hasComputedDepTagSelected,
     snapshot.propagation,
-    snapshot.components,
+    snapshot.mesh.components,
     tagFilteredDeps,
-    snapshot.events,
+    snapshot.mesh.events,
     snapshot.subscriptions,
   ])
 
@@ -572,23 +573,23 @@ export function MeshCanvas({
       return snapshot.computedFields
     }
     return evaluateComputedFields({
-      components: snapshot.components,
+      components: snapshot.mesh.components,
       dependencies: tagFilteredDeps,
-      events: snapshot.events,
+      events: snapshot.mesh.events,
       tags: snapshot.tags,
       customFields: snapshot.customFields,
-      tagSchedules: snapshot.tagSchedules,
+      tagSchedules: snapshot.mesh.tagSchedules,
     })
   }, [
     hasDepTagFilter,
     hasComputedDepTagSelected,
     snapshot.computedFields,
-    snapshot.components,
+    snapshot.mesh.components,
     tagFilteredDeps,
-    snapshot.events,
+    snapshot.mesh.events,
     snapshot.tags,
     snapshot.customFields,
-    snapshot.tagSchedules,
+    snapshot.mesh.tagSchedules,
   ])
 
   const activeComputedTags = useMemo(() => {
@@ -597,21 +598,21 @@ export function MeshCanvas({
     // (skipping filter if any selected dep tag is itself computed so it stays matchable)
     if (hasComputedDepTagSelected) return snapshot.computedTags
     return evaluateComputedTags({
-      components: snapshot.components,
+      components: snapshot.mesh.components,
       dependencies: tagFilteredDeps,
-      events: snapshot.events,
+      events: snapshot.mesh.events,
       tags: snapshot.tags,
-      tagSchedules: snapshot.tagSchedules,
+      tagSchedules: snapshot.mesh.tagSchedules,
     })
   }, [
     hasDepTagFilter,
     hasComputedDepTagSelected,
     snapshot.computedTags,
-    snapshot.components,
+    snapshot.mesh.components,
     tagFilteredDeps,
-    snapshot.events,
+    snapshot.mesh.events,
     snapshot.tags,
-    snapshot.tagSchedules,
+    snapshot.mesh.tagSchedules,
   ])
 
   const effectiveTagFilteredDeps = useMemo(() => {
@@ -1310,6 +1311,8 @@ export function MeshCanvas({
       <QuickAddNodeDialog
         request={quickAddRequest}
         graphId={snapshot.graph.id}
+        mesh={snapshot.mesh}
+        graphs={snapshot.graphs}
         existingTeams={existingTeams}
         manualNodeTags={manualNodeTags}
         manualDepTags={manualDepTags}

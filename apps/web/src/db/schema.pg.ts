@@ -14,7 +14,6 @@ import {
 import type { IncidentTold } from '../domain/alerts'
 import type { AlertSeverity } from '../domain/severity'
 import {
-  DEFAULT_GRAPH_ID,
   type AlertDeliveryChannelEnum,
   type AlertDeliveryStatusEnum,
   type AlertNotificationKindEnum,
@@ -52,10 +51,6 @@ export const tags = pgTable(
   'tags',
   {
     id: cText('id').primaryKey(),
-    graphId: cText('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: cText<TagScopeEnum>('scope').notNull(),
     slug: cText('slug').notNull(),
     name: cText('name').notNull(),
@@ -70,11 +65,7 @@ export const tags = pgTable(
     updatedAt: cText('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('tags_graph_scope_slug_idx').on(
-      table.graphId,
-      table.scope,
-      table.slug,
-    ),
+    uniqueIndex('tags_scope_slug_idx').on(table.scope, table.slug),
   ],
 )
 
@@ -82,10 +73,6 @@ export const customFields = pgTable(
   'custom_fields',
   {
     id: cText('id').primaryKey(),
-    graphId: cText('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     scope: cText<TagScopeEnum>('scope').notNull(),
     key: cText('key').notNull(),
     label: cText('label').notNull(),
@@ -99,11 +86,7 @@ export const customFields = pgTable(
     updatedAt: cText('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('custom_fields_graph_scope_key_idx').on(
-      table.graphId,
-      table.scope,
-      table.key,
-    ),
+    uniqueIndex('custom_fields_scope_key_idx').on(table.scope, table.key),
   ],
 )
 
@@ -111,10 +94,6 @@ export const components = pgTable(
   'components',
   {
     id: cText('id').primaryKey(),
-    graphId: cText('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     slug: cText('slug').notNull(),
     name: cText('name').notNull(),
     team: cText('team').notNull(),
@@ -123,15 +102,33 @@ export const components = pgTable(
     // The API accepts fractions, and an `integer` column of SQLite keeps them.
     tier: doublePrecision('tier').notNull().default(1),
     customFieldsJson: cText('custom_fields_json').notNull().default('{}'),
-    posX: doublePrecision('pos_x'),
-    posY: doublePrecision('pos_y'),
     /** Nothing is known about the time before. */
     historyFrom: cText('history_from'),
     createdAt: cText('created_at').notNull(),
     updatedAt: cText('updated_at').notNull(),
   },
   (table) => [
-    uniqueIndex('components_graph_slug_idx').on(table.graphId, table.slug),
+    uniqueIndex('components_slug_idx').on(table.slug),
+  ],
+)
+
+/** The components on each graph, with their positions on its map. */
+export const componentGraphs = pgTable(
+  'component_graphs',
+  {
+    componentId: cText('component_id')
+      .notNull()
+      .references(() => components.id, { onDelete: 'cascade' }),
+    graphId: cText('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    posX: doublePrecision('pos_x'),
+    posY: doublePrecision('pos_y'),
+    createdAt: cText('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.componentId, table.graphId] }),
+    index('component_graphs_graph_idx').on(table.graphId),
   ],
 )
 
@@ -159,10 +156,6 @@ export const dependencies = pgTable(
   'dependencies',
   {
     id: cText('id').primaryKey(),
-    graphId: cText('graph_id')
-      .notNull()
-      .default(DEFAULT_GRAPH_ID)
-      .references(() => graphs.id, { onDelete: 'cascade' }),
     sourceId: cText('source_id')
       .notNull()
       .references(() => components.id, { onDelete: 'cascade' }),
@@ -174,7 +167,6 @@ export const dependencies = pgTable(
     customFieldsJson: cText('custom_fields_json').notNull().default('{}'),
     createdAt: cText('created_at').notNull(),
   },
-  (table) => [index('dependencies_graph_idx').on(table.graphId)],
 )
 
 export const dependencyTags = pgTable(

@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
   SelectContent,
@@ -108,6 +109,8 @@ export function AppShell({
   const [graphBusy, setGraphBusy] = useState(false)
   const [graphError, setGraphError] = useState<string | null>(null)
 
+  const [deleteGraphOpen, setDeleteGraphOpen] = useState(false)
+  const [deleteOwnComponents, setDeleteOwnComponents] = useState(false)
   const canManageGraphs = canManageTags(session.user)
   const requestedGraphSlug =
     typeof searchObj.graph === 'string' && searchObj.graph.trim()
@@ -195,21 +198,24 @@ export function AppShell({
     }
   }
 
+  function openDeleteGraph() {
+    setGraphError(null)
+    setDeleteOwnComponents(false)
+    setDeleteGraphOpen(true)
+  }
+
   async function handleDeleteActiveGraph() {
     if (!activeGraph || graphs.length <= 1) return
-    if (
-      !window.confirm(
-        `Delete graph "${activeGraph.name}" and all of its nodes, edges, tags, and schedules?`,
-      )
-    ) {
-      return
-    }
     setGraphBusy(true)
+    setGraphError(null)
     try {
-      await deleteGraphFn({ data: { id: activeGraph.id } })
+      await deleteGraphFn({ data: { id: activeGraph.id, deleteOwnComponents } })
+      setDeleteGraphOpen(false)
       const fallback = graphs.find((g) => g.id !== activeGraph.id)
       await onSessionChanged()
       switchGraph(fallback?.slug ?? 'default')
+    } catch (err) {
+      setGraphError(err instanceof Error ? err.message : 'Failed to delete graph.')
     } finally {
       setGraphBusy(false)
     }
@@ -366,7 +372,7 @@ export function AppShell({
                       )}
                       {activeGraph && graphs.length > 1 && (
                         <DropdownMenuItem
-                          onClick={handleDeleteActiveGraph}
+                          onClick={openDeleteGraph}
                           className="text-destructive focus:text-destructive"
                         >
                           <Trash2 className="mr-2 h-3.5 w-3.5" />
@@ -538,6 +544,39 @@ export function AppShell({
 
       <main className="flex min-h-0 flex-1 flex-col">{children}</main>
 
+      <Dialog open={deleteGraphOpen} onOpenChange={setDeleteGraphOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete &ldquo;{activeGraph?.name}&rdquo;</DialogTitle>
+            <DialogDescription>
+              Its components stay, with their dependencies, history and alerts. You find them under
+              Components.
+            </DialogDescription>
+          </DialogHeader>
+          {session.user?.role === 'admin' && (
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="delete-own-components">
+                Also delete the components that are on no other graph
+              </Label>
+              <Switch
+                id="delete-own-components"
+                checked={deleteOwnComponents}
+                onCheckedChange={setDeleteOwnComponents}
+              />
+            </div>
+          )}
+          {graphError && <p className="text-xs text-destructive">{graphError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setDeleteGraphOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" disabled={graphBusy} onClick={handleDeleteActiveGraph}>
+              Delete graph
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog
         open={graphDialogMode !== null}
         onOpenChange={(open) => !open && setGraphDialogMode(null)}
@@ -549,7 +588,7 @@ export function AppShell({
             </DialogTitle>
             <DialogDescription>
               {graphDialogMode === 'create'
-                ? 'Each graph has its own isolated nodes, edges, tags, custom fields, and schedules.'
+                ? 'A graph is a view: it shows the components you add to it and the dependencies between them. Graphs can share components.'
                 : 'Update the display name and description for this graph.'}
             </DialogDescription>
           </DialogHeader>

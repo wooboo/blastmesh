@@ -991,6 +991,13 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     await tx.insert(t.tags).values(seedTags)
     await tx.insert(t.customFields).values(seedCustomFields)
     await tx.insert(t.components).values(seedComponents)
+    await tx.insert(t.componentGraphs).values(
+      seedComponents.map((component) => ({
+        componentId: component.id,
+        graphId: DEFAULT_GRAPH_ID,
+        createdAt: isoNow,
+      })),
+    )
     await tx.insert(t.componentTags).values(
       seedComponentTags.map(([componentId, tagId], idx) => ({
         id: `ct-seed-${idx + 1}`,

@@ -193,16 +193,12 @@ export async function evaluateAlertRound(
   )
   if (!round) return false
   try {
-    const graphs = await runService(
+    const mesh = await runService(
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
         yield* svc.markOverdueCheckins(round.nowMs)
-        const all = yield* svc.listGraphs()
-        const snapshots = yield* Effect.all(
-          all.map((g) => svc.getMeshSnapshot(null, g.slug, round.nowMs)),
-        )
-        // A graph deleted since it was listed comes back as another one.
-        return snapshots.filter((s, i) => s.graph.id === all[i]!.id)
+        const snapshot = yield* svc.getMeshSnapshot(null, undefined, round.nowMs)
+        return { ...snapshot, ...snapshot.mesh }
       }),
     )
     const [{ states: previous, incidents: prevIncidents }, allRecipients] = await Promise.all([
@@ -210,7 +206,7 @@ export async function evaluateAlertRound(
       listRecipients(store, config),
     ])
     const evaluation = evaluateAlerts({
-      graphs,
+      mesh,
       previous,
       incidents: prevIncidents,
       nowMs: round.nowMs,

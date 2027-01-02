@@ -49,7 +49,6 @@ describe('Store', () => {
       const committedTx = store.transaction(async (tx) => {
         await tx.insert(store.t.tags).values({
           id: 'tag-open',
-          graphId: DEFAULT_GRAPH_ID,
           scope: 'node',
           slug: 'in-flight',
           name: 'In flight',
@@ -86,7 +85,6 @@ describe('Store', () => {
         store.transaction(async (tx) => {
           await tx.insert(store.t.tags).values({
             id: 'tag-rolled-back',
-            graphId: DEFAULT_GRAPH_ID,
             scope: 'node',
             slug: 'rolled-back',
             name: 'Rolled back',
@@ -123,7 +121,6 @@ describe('Store', () => {
     await store.transaction(async (tx) => {
       await tx.insert(store.t.tags).values({
         id: 'tag-keep',
-        graphId: DEFAULT_GRAPH_ID,
         scope: 'node',
         slug: 'keep',
         name: 'Keep',
@@ -143,7 +140,6 @@ describe('Store', () => {
       store.transaction(async (tx) => {
         await tx.insert(store.t.tags).values({
           id: 'tag-aborted',
-          graphId: DEFAULT_GRAPH_ID,
           scope: 'node',
           slug: 'aborted',
           name: 'Aborted',
