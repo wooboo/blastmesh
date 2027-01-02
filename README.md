@@ -15,7 +15,7 @@ Teams register the components they own, connect them with **typed dependencies**
 - **Alerts (`/alerts`)**: open incidents, recipients, and delivery history for ntfy, email, and Telegram. See [Alerts](#alerts).
 - **Component registry (`/components`)**: view and register system components and typed dependencies.
 - **OIDC-only auth + dev token + RBAC**: delegates production authentication to any OpenID Connect provider (no local user database) and maps groups into `admin`, `component_owner`, and `user` roles. Local development uses `DEV_AUTH_TOKEN`.
-- **Kubernetes / AKS ready**: multi-stage `Dockerfile` and `GET /healthz` probe.
+- **Kubernetes / AKS ready**: multi-stage `Dockerfile`, `GET /livez` (liveness) and `GET /healthz` (readiness) probes.
 
 ## Stack & Fit Decisions
 
@@ -97,7 +97,7 @@ When one run reports for several components, such as a backup of many databases,
 
 ## Database
 
-BlastMesh supports **SQLite** (default) and **PostgreSQL 18**. Both run **one replica of `web`** for now; multi-replica support on PostgreSQL is planned next (see [`docs/postgresql.md`](docs/postgresql.md)).
+BlastMesh supports **SQLite** (default, **one replica of `web`**) and **PostgreSQL 18** (**one or more replicas of `web`**; see [`docs/postgresql.md`](docs/postgresql.md)).
 
 | Variable | Meaning |
 | --- | --- |
@@ -108,12 +108,13 @@ BlastMesh supports **SQLite** (default) and **PostgreSQL 18**. Both run **one re
 
 ### PostgreSQL requirements
 
+- When running several replicas of `web`, every replica must share the same `SESSION_SECRET` and all other configuration (auth, tokens, alert channels and timing, `DATABASE_URL`, `TZ`, `BLASTMESH_PUBLIC_URL`). Replicas coordinate alert evaluation, alert delivery, history rollups, Telegram join codes, and live browser updates through PostgreSQL.
 - Use TLS for any non-local connection, for example:
   ```text
   DATABASE_URL=postgresql://blastmesh:password@db.example.com:5432/blastmesh?sslmode=verify-full
   ```
   The certificate is always checked, with `sslmode=require` too. For a private CA, mount its certificate and add `&sslrootcert=/path/to/ca.crt`.
-- Connect to the server directly or through a pooler in session mode. Transaction pooling breaks the lock that protects migrations.
+- Connect to the server directly or through a pooler in session mode. Transaction pooling breaks both the advisory lock that protects migrations/writes and the `LISTEN` connection used for live updates between replicas.
 - The PostgreSQL account must **own its database** (or have `CREATE` privilege on the database and `public` schema) so BlastMesh can create the `drizzle` migration schema and apply migrations on start.
 - To try PostgreSQL locally with Docker Compose:
   ```bash
@@ -152,7 +153,7 @@ Admins set in **Settings → History** how long each level is kept. The defaults
 
 Changes are recorded as they happen, so once the statuses of single checks expire, their changes remain. A status shares the row of its measurement, and the row goes when both have expired. A component that never stops changing keeps its newest 20,000 changes. With 40 measured components checked every 30 seconds, a full year takes about 35 MB.
 
-The tables are laid out to write little: checks are collected in memory and written once a minute in one transaction, the time leads the key, so new rows go to the end and expired ones leave as one block, and no row is changed later. SQLite uses the freed pages again, so the file stops growing, but it does not shrink. A crash loses at most the last minute of checks, never a change.
+The tables are laid out to write little: checks are collected in memory and written in one transaction (once a minute on SQLite, every 5 seconds per replica on PostgreSQL), the time leads the key, so new rows go to the end and expired ones leave as one block, and no row is changed later. SQLite uses the freed pages again, so the file stops growing, but it does not shrink. A crash loses at most the checks still buffered in memory, never a change.
 
 ## Alerts
 
@@ -176,7 +177,11 @@ The server evaluates all graphs every 15 seconds, with or without a browser open
 - **Silence**: turn off "Alert when down" on a component, or give it the tag `alerts-muted`, for example for a machine that is not always on. Its failing jobs and its dependents still alert, except for jobs that are overdue while it is down. Planned downtime and active schedules of a tag with `maintenance` or `downtime` in its slug silence the component and everything downstream.
 - **Probe watchdog**: if no probe result arrives for 10 minutes, one alert says so.
 
-Each channel is optional, and several can be active at once. Every channel retries on its own with backoff for up to 3 days.
+Each channel is optional, and several can be active at once. Every channel retries on its own with backoff for up to 3 days. If a replica crashes after a channel accepted a message and before it could be marked delivered, another replica sends it again rather than losing the alert:
+
+- **ntfy**: sends the delivery ID in `sequence_id`. On ntfy **2.16 or newer**, clients replace the earlier notification instead of showing a duplicate (older servers ignore the field).
+- **Email**: sets a fixed `Message-ID` (`<delivery-id@domain>`) so mail systems that deduplicate by Message-ID recognize the retry.
+- **Telegram**: its Bot API has no deduplication key, so a crash in that narrow window may deliver the message twice.
 
 | Variable | Meaning |
 |---|---|
@@ -241,7 +246,7 @@ docker build -f apps/web/Dockerfile -t blastmesh-web:local .
 docker build -f packages/probe/Dockerfile -t blastmesh-probe:local .
 ```
 
-Configure Kubernetes liveness and readiness probes against `GET /healthz` on both `@blastmesh/web` (port `3000`) and `@blastmesh/probe` (port `3001`).
+Configure Kubernetes probes for `@blastmesh/web` (port `3000`) with liveness on `GET /livez` (answers `200` while the process is running, without touching the database) and readiness on `GET /healthz` (checks the database and alert loop, returning `503` during a database outage so pods are taken out of rotation without restarting). For `@blastmesh/probe` (port `3001`), point liveness and readiness at `GET /healthz`.
 
 ## Contributing
 
