@@ -83,7 +83,7 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 
 | Single replica | Several replicas |
 | --- | --- |
-| Live updates reach only browsers of the same process | `pg_notify` through the pool right after the commit of the change, and one `LISTEN` connection per replica (`Store.liveUpdates`, `null` on SQLite). Each process ignores its own origin id, keeps `schedule.transition` local, and omits `componentSlugs` if the payload would not fit PostgreSQL's 8000-byte limit. After a listener or browser stream reconnect, browsers reload. Publishing stays synchronous after commit (the ~25 callers build events from the committed result; a crash in the millisecond between leaves other browsers stale only until the next event, and no alert depends on it). (done) |
+| Live updates reach only browsers of the same process | Each event also goes out with `NOTIFY` right after the commit of the change, and each replica has one connection with `LISTEN`. Whenever that connection is made again, all browsers reload, because events were missed. (done) |
 | Checks wait in memory for up to a minute | Averages wait 2 minutes so late checks count; on PostgreSQL each replica also writes its waiting checks every 5 s, while SQLite stays once a minute. (done) |
 | Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts. (done) |
 | The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, open browser streams close and background timers/listener stop so in-flight requests and deliveries finish, then `beforeExit` writes the last checks and closes the store cleanly on both databases. (done) |
@@ -91,6 +91,8 @@ Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved result
 | `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it. (done) |
 | State of the alert engine in `/healthz` | Read from `background_jobs`, so each replica knows about the last round of any; `/livez` answers 200 without touching the database. (done) |
 | Migrations and sample data on start | Under an advisory lock, so replicas starting together wait. (done) |
+
+`NOTIFY` runs after the change and not in its transaction, because the code that publishes an event builds it from the saved result, in about 25 places. A replica killed between the two leaves the browsers of the others without that change until the next event. Alerts never depend on it.
 
 ### Kubernetes
 

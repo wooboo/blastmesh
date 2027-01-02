@@ -3,7 +3,6 @@ import type { LiveUpdates } from '@/db/client'
 import {
   attachLiveUpdates,
   closeRealtimeStreams,
-  detachLiveUpdates,
   publishMeshEvent,
   registerRealtimeStream,
   subscribeMeshEvents,
@@ -13,7 +12,7 @@ import {
 function makeFakeLiveUpdates() {
   const sent: Array<string> = []
   let onMessage: ((payload: string) => void) | null = null
-  let onReconnect: (() => void) | null = null
+  let onConnect: (() => void) | null = null
   let sendError: Error | null = null
 
   const liveUpdates: LiveUpdates = {
@@ -21,9 +20,9 @@ function makeFakeLiveUpdates() {
       if (sendError) throw sendError
       sent.push(payload)
     },
-    listen: (msg, reconnect) => {
+    listen: (msg, connected) => {
       onMessage = msg
-      onReconnect = reconnect
+      onConnect = connected
     },
     stop: async () => {},
   }
@@ -32,7 +31,7 @@ function makeFakeLiveUpdates() {
     liveUpdates,
     sent,
     deliver: (payload: string) => onMessage?.(payload),
-    triggerReconnect: () => onReconnect?.(),
+    connect: () => onConnect?.(),
     failNextSend: (err: Error | null) => {
       sendError = err
     },
@@ -40,8 +39,7 @@ function makeFakeLiveUpdates() {
 }
 
 afterEach(() => {
-  detachLiveUpdates()
-  closeRealtimeStreams()
+  delete (globalThis as Record<string, unknown>)['__blastmesh_realtime_bus__']
 })
 
 describe('realtime event bus with LiveUpdates', () => {
@@ -155,20 +153,20 @@ describe('realtime event bus with LiveUpdates', () => {
     }
   })
 
-  it('publishes a local mesh.updated after a listener reconnect without sending it on', () => {
+  it('tells the browsers of every replica to reload when the listener connects', () => {
     const fake = makeFakeLiveUpdates()
     attachLiveUpdates(fake.liveUpdates)
 
     const seen: Array<MeshRealtimeEvent> = []
     const unsub = subscribeMeshEvents((e) => seen.push(e))
     try {
-      fake.triggerReconnect()
+      fake.connect()
       expect(seen).toHaveLength(1)
       expect(seen[0]).toMatchObject({
         type: 'mesh.updated',
-        reason: 'live-updates:reconnected',
+        reason: 'live-updates:connected',
       })
-      expect(fake.sent).toHaveLength(0)
+      expect(fake.sent).toHaveLength(1)
     } finally {
       unsub()
     }

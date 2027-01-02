@@ -368,11 +368,11 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
       expect(storeB.liveUpdates).not.toBeNull()
 
       const received: Array<string> = []
-      let reconnects = 0
+      let connects = 0
       storeB.liveUpdates!.listen(
         (payload) => received.push(payload),
         () => {
-          reconnects++
+          connects++
         },
       )
 
@@ -395,15 +395,15 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
       await vi.waitFor(() => {
         expect(received).toContain('{"msg":"first"}')
       })
-      expect(reconnects).toBe(0)
+      expect(connects).toBe(1)
 
-      // Drop the LISTEN connection from the server side and verify reconnect + onReconnect.
+      // Drop the LISTEN connection from the server side and verify that it connects again.
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
         await admin.query('SELECT pg_terminate_backend($1)', [listenPid])
         await vi.waitFor(
           () => {
-            expect(reconnects).toBe(1)
+            expect(connects).toBe(2)
           },
           { timeout: 5_000 },
         )

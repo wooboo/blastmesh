@@ -1,7 +1,6 @@
 import {
   getOpenedStore,
   getStore,
-  onStoreOpen,
   validateStartupConfig,
   type DatabaseConfig,
 } from '@/db/client'
@@ -14,8 +13,7 @@ import {
   stopScheduleTicker,
 } from './realtime'
 
-const BOOT_RETRY_INITIAL_MS = 500
-const BOOT_RETRY_MAX_MS = 5_000
+const BOOT_RETRY_MS = 1_000
 const GLOBAL_BOOT_KEY = '__blastmesh_boot__'
 
 interface BootState {
@@ -23,55 +21,26 @@ interface BootState {
   retryTimer: ReturnType<typeof setTimeout> | null
 }
 
-/**
- * Ensures the cross-replica listener comes up once the store opens, including when
- * the database is temporarily unavailable at startup.
- */
+/** Opens the store and listens for the other replicas, also when the database comes up later. */
 function startLiveUpdates(state: BootState): void {
-  let attached = false
-  const attach = (store: Awaited<ReturnType<typeof getStore>>) => {
-    if (attached || state.shuttingDown) return
-    attached = true
-    if (state.retryTimer) {
-      clearTimeout(state.retryTimer)
-      state.retryTimer = null
-    }
-    if (store.liveUpdates) {
-      attachLiveUpdates(store.liveUpdates)
+  const open = async () => {
+    try {
+      const store = await getStore()
+      if (store.liveUpdates && !state.shuttingDown) attachLiveUpdates(store.liveUpdates)
+    } catch {
+      if (state.shuttingDown) return
+      state.retryTimer = setTimeout(() => void open(), BOOT_RETRY_MS)
+      state.retryTimer.unref()
     }
   }
-  onStoreOpen(attach)
-
-  let attempt = 0
-  const tryOpen = () => {
-    if (attached || state.shuttingDown) return
-    void getStore()
-      .then(attach)
-      .catch(() => {
-        if (attached || state.shuttingDown) return
-        const delay = Math.min(
-          BOOT_RETRY_MAX_MS,
-          BOOT_RETRY_INITIAL_MS * 2 ** Math.min(attempt, 4),
-        )
-        attempt++
-        state.retryTimer = setTimeout(() => {
-          state.retryTimer = null
-          tryOpen()
-        }, delay)
-        state.retryTimer.unref()
-      })
-  }
-  tryOpen()
+  void open()
 }
 
 function registerShutdown(state: BootState): void {
   const stopBackground = () => {
     if (state.shuttingDown) return
     state.shuttingDown = true
-    if (state.retryTimer) {
-      clearTimeout(state.retryTimer)
-      state.retryTimer = null
-    }
+    if (state.retryTimer) clearTimeout(state.retryTimer)
     stopAlertEngine()
     stopHistoryMaintenance()
     stopScheduleTicker()

@@ -31,7 +31,6 @@ interface NtfyDelivery {
 
 interface TcpProxy {
   readonly port: number
-  dropConnections: () => void
   stop: () => Promise<void>
   start: () => Promise<void>
   close: () => Promise<void>
@@ -138,7 +137,6 @@ async function startTcpProxy(targetHost: string, targetPort: number): Promise<Tc
     get port() {
       return port
     },
-    dropConnections,
     stop,
     start,
     close: stop,
@@ -718,6 +716,7 @@ describe('two web replicas on PostgreSQL', () => {
     )
 
     // Cut all database connections and refuse new ones (DB outage).
+    const beforeOutage = sseB.events.length
     await proxy.stop()
 
     // During outage: /healthz is 503 and /livez is 200 on both replicas.
@@ -736,10 +735,14 @@ describe('two web replicas on PostgreSQL', () => {
     expect(replicaA.pid).toBe(pidA)
     expect(replicaB.pid).toBe(pidB)
 
-    await sseB.waitFor(
-      (e) => e.event === 'mesh.updated' && e.data.reason === 'live-updates:reconnected',
+    await waitFor(
+      async () =>
+        sseB.events
+          .slice(beforeOutage)
+          .some((e) => e.event === 'mesh.updated' && e.data.reason === 'live-updates:connected'),
       10_000,
-      'live-updates:reconnected after outage',
+      50,
+      'live-updates:connected after outage',
     )
 
     // New mutation on replica A again reaches replica B's browser stream.

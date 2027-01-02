@@ -1,4 +1,4 @@
-import { getStore, resolveDatabaseConfig, type DatabaseConfig, type Store } from '@/db/client'
+import { getStore, type DatabaseConfig, type Store } from '@/db/client'
 import { findRetentionProblem, type HistoryRetention } from '@/domain/retention'
 import { finishRoundTx, startRoundTx } from './jobs'
 import {
@@ -73,9 +73,7 @@ export async function runMaintenanceTick(store: Store): Promise<void> {
  * Writes waiting checks (every 5 s on PostgreSQL, once a minute on SQLite), averages finished
  * periods, and deletes old rows once an hour.
  */
-export function startHistoryMaintenance(
-  kind: DatabaseConfig['kind'] = resolveDatabaseConfig().kind,
-): void {
+export function startHistoryMaintenance(kind: DatabaseConfig['kind']): void {
   const g = globalThis as Record<string, unknown>
   if (g[GLOBAL_KEY]) return
   let running = false

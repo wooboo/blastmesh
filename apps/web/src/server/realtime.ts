@@ -138,28 +138,16 @@ function handleIncomingPayload(state: RealtimeBusState, raw: string): void {
   })
 }
 
-/**
- * Connects this process's event bus to a cross-replica channel (`Store.liveUpdates`).
- * Idempotent per channel instance.
- */
+/** Connects this process's event bus to the other replicas. */
 export function attachLiveUpdates(liveUpdates: LiveUpdates): void {
   const state = getBusState()
-  if (state.liveUpdates === liveUpdates) return
   state.liveUpdates = liveUpdates
   liveUpdates.listen(
     (payload) => handleIncomingPayload(state, payload),
-    () => {
-      publishLocalEvent({
-        type: 'mesh.updated',
-        reason: 'live-updates:reconnected',
-      })
-    },
+    // Without a connection this replica missed events, and maybe could not send its own either:
+    // every browser reloads.
+    () => publishMeshEvent({ type: 'mesh.updated', reason: 'live-updates:connected' }),
   )
-}
-
-/** Disconnects the current cross-replica channel (primarily for cleanup/tests). */
-export function detachLiveUpdates(): void {
-  getBusState().liveUpdates = null
 }
 
 /**

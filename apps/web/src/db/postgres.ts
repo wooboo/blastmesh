@@ -122,12 +122,11 @@ export function buildPostgresStore(
 function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
   let closed = false
   let started = false
-  let hasConnectedOnce = false
   let attempt = 0
   let client: Client | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let onMessageCb: ((payload: string) => void) | null = null
-  let onReconnectCb: (() => void) | null = null
+  let onConnectCb: (() => void) | null = null
 
   const scheduleReconnect = () => {
     if (closed || reconnectTimer) return
@@ -190,12 +189,8 @@ function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
       connected = true
       // Must not keep the event loop alive, or beforeExit never runs after SIGTERM.
       ;(nextClient as Client & { unref?: () => void }).unref?.()
-      const reconnected = hasConnectedOnce
-      hasConnectedOnce = true
       attempt = 0
-      if (reconnected) {
-        onReconnectCb?.()
-      }
+      onConnectCb?.()
     } catch (err) {
       if (!closed) {
         console.error(
@@ -203,8 +198,8 @@ function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
           err instanceof Error ? err.message : String(err),
         )
       }
-      await nextClient.end().catch(() => {})
       handleDisconnect()
+      await nextClient.end().catch(() => {})
     }
   }
 
@@ -212,9 +207,9 @@ function createPostgresLiveUpdates(url: string, pool: Pool): LiveUpdates {
     send: async (payload: string) => {
       await pool.query('SELECT pg_notify($1, $2)', [LIVE_UPDATES_CHANNEL, payload])
     },
-    listen: (onMessage, onReconnect) => {
+    listen: (onMessage, onConnect) => {
       onMessageCb = onMessage
-      onReconnectCb = onReconnect
+      onConnectCb = onConnect
       if (started || closed) return
       started = true
       void connect()
