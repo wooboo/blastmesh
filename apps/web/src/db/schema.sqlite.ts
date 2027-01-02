@@ -434,3 +434,9 @@ export const backgroundJobs = sqliteTable('background_jobs', {
   finished: integer('finished', { mode: 'boolean' }).notNull().default(true),
   succeededAt: text('succeeded_at'),
 })
+
+/** One-time codes that link a Telegram chat to a recipient across replicas. */
+export const telegramCodes = sqliteTable('telegram_codes', {
+  code: text('code').primaryKey(),
+  expiresAt: text('expires_at').notNull(),
+})

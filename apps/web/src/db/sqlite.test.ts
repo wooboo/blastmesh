@@ -22,6 +22,7 @@ describe('SQLite specifics', () => {
       const tempDir = spy.mock.results[0]?.value as string
       expect(tempDir).toBeTruthy()
       expect(fs.existsSync(tempDir)).toBe(true)
+      expect(store.liveUpdates).toBeNull()
       expect(await store.dialect.usedBytes()).toBeGreaterThan(0)
       expect((await store.db.select().from(store.t.components)).length).toBeGreaterThan(0)
 
@@ -81,7 +82,7 @@ describe('SQLite specifics', () => {
     }
   })
 
-  it('migrates a 0.1.0 database (0000-0007) cleanly and does not re-run migrations on a 0.2.1 database (0000-0008)', async () => {
+  it('migrates a 0.1.0 database (0000-0007) and a 0.2.1 database (0000-0008) cleanly and does not re-run applied migrations', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blastmesh-mig-compat-'))
     const migrations010 = path.join(dir, 'drizzle-0.1.0')
     const migrations021 = path.join(dir, 'drizzle-0.2.1')
@@ -103,6 +104,7 @@ describe('SQLite specifics', () => {
           breakpoints: boolean
         }>
       }
+      const totalMigrations = journal.entries.length
 
       const copySubset = (targetDir: string, maxIdx: number) => {
         fs.mkdirSync(path.join(targetDir, 'meta'), { recursive: true })
@@ -165,7 +167,7 @@ describe('SQLite specifics', () => {
         .run('dlv-legacy', createdAt)
       raw.close()
 
-      // Open with moved drizzle/sqlite: applies only 0008 and preserves rows.
+      // Open with current drizzle/sqlite: applies 0008+ and preserves rows.
       const upgraded = await createSqliteStore(db010Path, { runSeed: false })
       try {
         expect((await upgraded.db.select().from(upgraded.t.components)).length).toBe(
@@ -190,12 +192,13 @@ describe('SQLite specifics', () => {
           return r
         })
         expect(round?.run).toBe(1)
+        expect(await upgraded.db.select().from(upgraded.t.telegramCodes)).toEqual([])
       } finally {
         await upgraded.close()
       }
 
       const appliedAfter010 = readApplied(db010Path)
-      expect(appliedAfter010).toHaveLength(9)
+      expect(appliedAfter010).toHaveLength(totalMigrations)
       expect(appliedAfter010.slice(0, 8)).toEqual(appliedBefore010)
 
       // 2. Build a 0.2.1 database (migrations 0000-0008 from another folder path).
@@ -207,10 +210,16 @@ describe('SQLite specifics', () => {
       const appliedBefore021 = readApplied(db021Path)
       expect(appliedBefore021).toHaveLength(9)
 
-      // Opening with the moved drizzle/sqlite runs nothing again.
+      // Opening with current drizzle/sqlite applies only the new migration(s), and reopening runs nothing.
+      const upgraded021 = await createSqliteStore(db021Path, { runSeed: false })
+      await upgraded021.close()
+      const appliedAfter021 = readApplied(db021Path)
+      expect(appliedAfter021).toHaveLength(totalMigrations)
+      expect(appliedAfter021.slice(0, 9)).toEqual(appliedBefore021)
+
       const reopened021 = await createSqliteStore(db021Path, { runSeed: false })
       await reopened021.close()
-      expect(readApplied(db021Path)).toEqual(appliedBefore021)
+      expect(readApplied(db021Path)).toEqual(appliedAfter021)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

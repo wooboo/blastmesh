@@ -9,7 +9,7 @@ export type AlertAddresses = Readonly<Record<AlertChannelId, string | null>>
 
 export interface AlertChannel {
   readonly id: AlertChannelId
-  readonly send: (address: string, alert: AlertMessage) => Promise<void>
+  readonly send: (address: string, alert: AlertMessage, deliveryId: string) => Promise<void>
 }
 
 export interface AlertChannelStatus {
@@ -112,6 +112,15 @@ function originOf(raw: string | null): string | null {
   }
 }
 
+/** Extracts the domain part of a plain address or a `Display Name <addr@domain>` header. */
+function emailDomainOf(from: string): string {
+  const angle = /<([^<>]+)>\s*$/.exec(from.trim())
+  const addr = (angle ? angle[1]! : from).trim()
+  const at = addr.lastIndexOf('@')
+  const domain = at === -1 ? '' : addr.slice(at + 1).trim()
+  return /^[A-Za-z0-9.-]+$/.test(domain) && domain.length > 0 ? domain : 'blastmesh.local'
+}
+
 /** Base URL of the bot API. It contains the token: never log it or put it into an error. */
 export function telegramApiUrl(env: Env = process.env): string | null {
   const token = read(env, 'TELEGRAM_BOT_TOKEN')
@@ -147,13 +156,14 @@ export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
     const token = read(env, 'NTFY_TOKEN')
     channels.push({
       id: 'ntfy',
-      send: (topic, alert) =>
+      send: (topic, alert, deliveryId) =>
         // JSON publishing keeps non-ASCII titles intact (HTTP headers would not).
         postJson('ntfy', ntfy.server, token ? { Authorization: `Bearer ${token}` } : {}, {
           topic,
           title: truncate(alert.title, 200),
           message: truncate(alert.body, NTFY_MAX_CHARS),
           priority: NTFY_PRIORITY[alert.severity],
+          sequence_id: deliveryId,
           ...(click ? { click } : {}),
         }),
     })
@@ -189,13 +199,15 @@ export function loadAlertChannels(env: Env = process.env): AlertChannelSet {
       greetingTimeout: SEND_TIMEOUT_MS,
       socketTimeout: SEND_TIMEOUT_MS,
     })
+    const fromDomain = emailDomainOf(smtpFrom!)
     channels.push({
       id: 'email',
-      send: async (to, alert) => {
+      send: async (to, alert, deliveryId) => {
         try {
           await transport.sendMail({
             from: smtpFrom!,
             to,
+            messageId: `<${deliveryId}@${fromDomain}>`,
             subject: alert.title,
             text: click ? `${alert.body}\n\n${click}\n` : `${alert.body}\n`,
           })

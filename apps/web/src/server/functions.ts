@@ -517,14 +517,14 @@ export const deleteAlertRecipientFn = createServerFn({ method: 'POST' })
 
 export const createTelegramJoinLinkFn = createServerFn({ method: 'POST' }).handler(async () => {
   requireAlertAdmin()
-  return createTelegramJoinLink()
+  return createTelegramJoinLink(await getStore())
 })
 
 export const checkTelegramJoinLinkFn = createServerFn({ method: 'POST' })
   .validator(Schema.toStandardSchemaV1(TelegramJoinCodeInputSchema))
   .handler(async ({ data }) => {
     requireAlertAdmin()
-    return checkTelegramJoinLink(data.code)
+    return checkTelegramJoinLink(await getStore(), data.code)
   })
 
 export const setAlertsMutedFn = createServerFn({ method: 'POST' })
