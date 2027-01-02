@@ -115,7 +115,7 @@ describe('loadAlertChannels', () => {
 })
 
 describe('sending', () => {
-  it('publishes to ntfy as JSON', async () => {
+  it('publishes to ntfy as JSON with sequence_id set to the delivery id', async () => {
     const { url, seen } = await httpReceiver()
     await channel(
       {
@@ -124,7 +124,7 @@ describe('sending', () => {
         BLASTMESH_PUBLIC_URL: 'https://mesh.example.com',
       },
       'ntfy',
-    ).send('other-topic', ALERT)
+    ).send('other-topic', ALERT, 'dlv-abc-123')
     expect(seen).toEqual([
       {
         url: '/',
@@ -134,6 +134,7 @@ describe('sending', () => {
           title: ALERT.title,
           message: ALERT.body,
           priority: 5,
+          sequence_id: 'dlv-abc-123',
           click: 'https://mesh.example.com/alerts',
         },
       },
@@ -143,14 +144,15 @@ describe('sending', () => {
   it('sends a Telegram message', async () => {
     const { url, seen } = await httpReceiver()
     const env = { TELEGRAM_BOT_TOKEN: '1:secret', TELEGRAM_API_URL: url }
-    await channel(env, 'telegram').send('-100', { ...ALERT, severity: 'info' })
+    await channel(env, 'telegram').send('-100', { ...ALERT, severity: 'info' }, 'dlv-tg-1')
     expect(seen[0]).toMatchObject({
       url: '/bot1:secret/sendMessage',
       body: { chat_id: '-100', text: `${ALERT.title}\n\n${ALERT.body}`, disable_notification: true },
     })
+    expect(seen[0]?.body).not.toHaveProperty('sequence_id')
   })
 
-  it('sends an email', async () => {
+  it('sends an email with a fixed Message-ID from plain and display-name ALERT_EMAIL_FROM', async () => {
     const { port, seen } = await smtpReceiver()
     const env = {
       SMTP_HOST: '127.0.0.1',
@@ -158,15 +160,25 @@ describe('sending', () => {
       SMTP_ALLOW_PLAINTEXT: 'true',
       ALERT_EMAIL_FROM: 'mesh@example.com',
     }
-    await channel(env, 'email').send('ops@example.com', ALERT)
+    await channel(env, 'email').send('ops@example.com', ALERT, 'dlv-mail-1')
     expect(seen).toContain('MAIL FROM:<mesh@example.com>')
     expect(seen).toContain('RCPT TO:<ops@example.com>')
+    expect(seen).toContain('Message-ID: <dlv-mail-1@example.com>')
+
+    seen.length = 0
+    await channel(
+      { ...env, ALERT_EMAIL_FROM: 'BlastMesh Alerts <mesh@alerts.example.com>' },
+      'email',
+    ).send('ops@example.com', ALERT, 'dlv-mail-2')
+    expect(seen).toContain('Message-ID: <dlv-mail-2@alerts.example.com>')
   })
 
   it('insists on TLS unless plaintext is allowed', async () => {
     const { port, seen } = await smtpReceiver()
     const env = { SMTP_HOST: '127.0.0.1', SMTP_PORT: port, ALERT_EMAIL_FROM: 'mesh@example.com' }
-    await expect(channel(env, 'email').send('ops@example.com', ALERT)).rejects.toThrow(DeliveryError)
+    await expect(channel(env, 'email').send('ops@example.com', ALERT, 'dlv-tls')).rejects.toThrow(
+      DeliveryError,
+    )
     expect(seen.some((l) => l.startsWith('MAIL'))).toBe(false)
   })
 
@@ -186,10 +198,12 @@ describe('sending', () => {
       ALERT_EMAIL_FROM: 'mesh@example.com',
     }
     const fail = (id: string, to: string) =>
-      channel(env, id).send(to, ALERT).then(
-        () => 'sent',
-        (e: Error) => e.message,
-      )
+      channel(env, id)
+        .send(to, ALERT, 'dlv-err')
+        .then(
+          () => 'sent',
+          (e: Error) => e.message,
+        )
     expect(await fail('ntfy', 'topic-secret')).toBe('ntfy: HTTP 403')
     expect(await fail('telegram', '42')).toBe('telegram: ECONNREFUSED')
     expect(await fail('email', 'ops@example.com')).toBe('email: EENVELOPE (SMTP 550)')

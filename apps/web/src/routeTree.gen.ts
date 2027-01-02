@@ -15,6 +15,7 @@ import { Route as CalendarRouteImport } from './routes/calendar'
 import { Route as ComponentsRouteImport } from './routes/components'
 import { Route as HealthzRouteImport } from './routes/healthz'
 import { Route as HistoryRouteImport } from './routes/history'
+import { Route as LivezRouteImport } from './routes/livez'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ApiAuthCallbackRouteImport } from './routes/api.auth.callback'
 import { Route as ApiAuthDevLoginRouteImport } from './routes/api.auth.dev-login'
@@ -61,6 +62,11 @@ const HealthzRoute = HealthzRouteImport.update({
 const HistoryRoute = HistoryRouteImport.update({
   id: '/history',
   path: '/history',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LivezRoute = LivezRouteImport.update({
+  id: '/livez',
+  path: '/livez',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -157,6 +163,7 @@ export interface FileRoutesByFullPath {
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
   '/history': typeof HistoryRoute
+  '/livez': typeof LivezRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -182,6 +189,7 @@ export interface FileRoutesByTo {
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
   '/history': typeof HistoryRoute
+  '/livez': typeof LivezRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -208,6 +216,7 @@ export interface FileRoutesById {
   '/components': typeof ComponentsRoute
   '/healthz': typeof HealthzRoute
   '/history': typeof HistoryRoute
+  '/livez': typeof LivezRoute
   '/settings': typeof SettingsRoute
   '/api/auth/callback': typeof ApiAuthCallbackRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
@@ -235,6 +244,7 @@ export interface FileRouteTypes {
     | '/components'
     | '/healthz'
     | '/history'
+    | '/livez'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -260,6 +270,7 @@ export interface FileRouteTypes {
     | '/components'
     | '/healthz'
     | '/history'
+    | '/livez'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -285,6 +296,7 @@ export interface FileRouteTypes {
     | '/components'
     | '/healthz'
     | '/history'
+    | '/livez'
     | '/settings'
     | '/api/auth/callback'
     | '/api/auth/dev-login'
@@ -311,6 +323,7 @@ export interface RootRouteChildren {
   ComponentsRoute: typeof ComponentsRoute
   HealthzRoute: typeof HealthzRoute
   HistoryRoute: typeof HistoryRoute
+  LivezRoute: typeof LivezRoute
   SettingsRoute: typeof SettingsRoute
   ApiAuthCallbackRoute: typeof ApiAuthCallbackRoute
   ApiAuthDevLoginRoute: typeof ApiAuthDevLoginRoute
@@ -366,6 +379,13 @@ declare module '@tanstack/react-router' {
       path: '/history'
       fullPath: '/history'
       preLoaderRoute: typeof HistoryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/livez': {
+      id: '/livez'
+      path: '/livez'
+      fullPath: '/livez'
+      preLoaderRoute: typeof LivezRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -549,6 +569,7 @@ const rootRouteChildren: RootRouteChildren = {
   ComponentsRoute: ComponentsRoute,
   HealthzRoute: HealthzRoute,
   HistoryRoute: HistoryRoute,
+  LivezRoute: LivezRoute,
   SettingsRoute: SettingsRoute,
   ApiAuthCallbackRoute: ApiAuthCallbackRoute,
   ApiAuthDevLoginRoute: ApiAuthDevLoginRoute,

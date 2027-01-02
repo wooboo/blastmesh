@@ -1,6 +1,6 @@
 # Plan: PostgreSQL and several replicas
 
-Status: in progress — steps 1 (asynchronous data access on SQLite), 2 (job rounds and delivery claims on SQLite), and 3 (PostgreSQL with one replica) are built; multi-replica and Kubernetes steps remain planned.
+Status: in progress — steps 1 (asynchronous data access on SQLite), 2 (job rounds and delivery claims on SQLite), 3 (PostgreSQL with one replica), and 4 (several replicas) are built; Kubernetes manifests remain planned.
 
 ## Goal
 
@@ -24,6 +24,7 @@ interface Store {
   transaction: <A>(f: (tx: TxDb) => Promise<A>) => Promise<A>
   snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
   dialect: { now; usedBytes; isUniqueViolation }     // what SQL cannot express the same way
+  liveUpdates: { send; listen; stop } | null         // NOTIFY and LISTEN, null on SQLite
   close: () => Promise<void>                         // SQLite also folds the WAL on process exit
 }
 ```
@@ -73,24 +74,26 @@ A replica that dies is replaced in the next round after 60 s. One that was only 
 
 | Channel | Repeated message |
 | --- | --- |
-| ntfy | The same `sequence_id`, so the app replaces the notification |
-| Email | The same `Message-ID`, which many mail systems recognize |
+| ntfy | The same `sequence_id` (ntfy 2.16 or newer), so the app replaces the notification |
+| Email | The same `Message-ID` (`<delivery-id@domain>`), which many mail systems recognize |
 | Telegram | Shown twice: its API has no key against repetition |
 
 Tested with five processes against PostgreSQL 18: 20 rounds gave 19 saved results and 1 discarded late one, 19 distinct messages, none unsent. Two processes were killed right after sending, and exactly those two messages went out twice.
 
 ### Everything else kept in memory
 
-| Today | With several replicas |
+| Single replica | Several replicas |
 | --- | --- |
-| Live updates reach only browsers of the same process | `NOTIFY` in the transaction of the change, `LISTEN` on one connection per replica. After a reconnect, browsers reload. |
-| Checks wait in memory for up to a minute | Averages wait 2 minutes so late checks count (done); with PostgreSQL each replica also writes its checks every 5 s. |
-| Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts (done) |
-| The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, before the connections close |
-| One-time codes for Telegram | A table, since any replica can be asked |
-| `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it (done) |
-| State of the alert engine in `/healthz` | Read from `background_jobs`, so each replica knows about the last round of any (done) |
-| Migrations and sample data on start | Under an advisory lock, so replicas starting together wait (done) |
+| Live updates reach only browsers of the same process | Each event also goes out with `NOTIFY` right after the commit of the change, and each replica has one connection with `LISTEN`. Whenever that connection is made again, all browsers reload, because events were missed. (done) |
+| Checks wait in memory for up to a minute | Averages wait 2 minutes so late checks count; on PostgreSQL each replica also writes its waiting checks every 5 s, while SQLite stays once a minute. (done) |
+| Averages and deletion of old rows | Rounds in `background_jobs`, like the alerts. (done) |
+| The last checks are flushed asynchronously on `beforeExit` after `SIGTERM` closes the HTTP server | On `SIGTERM`, open browser streams close and background timers/listener stop so in-flight requests and deliveries finish, then `beforeExit` writes the last checks and closes the store cleanly on both databases. (done) |
+| One-time codes for Telegram | Stored in the `telegram_codes` table with database time (`dialect.now`), since any replica can be asked. (done) |
+| `SESSION_SECRET` may be missing (random per process) | Required with PostgreSQL; the server refuses to start without it. (done) |
+| State of the alert engine in `/healthz` | Read from `background_jobs`, so each replica knows about the last round of any; `/livez` answers 200 without touching the database. (done) |
+| Migrations and sample data on start | Under an advisory lock, so replicas starting together wait. (done) |
+
+`NOTIFY` runs after the change and not in its transaction, because the code that publishes an event builds it from the saved result, in about 25 places. A replica killed between the two leaves the browsers of the others without that change until the next event. Alerts never depend on it.
 
 ### Kubernetes
 
@@ -107,13 +110,15 @@ Each is a pull request that leaves `main` releasable.
 1. **Asynchronous data access, still SQLite only (done).** `Store`, `changeComponent`, `changeDependency`, and coherent graph reads. The largest and riskiest step, and the one that existing installations notice, so it gets a release of its own.
 2. **Job rounds and delivery claims, still SQLite only (done).** `background_jobs` rounds, outbox claims, history maintenance rounds and database-backed alert health.
 3. **PostgreSQL with one replica (done).** Tables (`schema.pg.ts` with `text COLLATE "C"`), single-writer advisory lock (`pg_advisory_xact_lock`), `Store.snapshot` (`REPEATABLE READ, READ ONLY`), initial migration, `DATABASE_URL`, required `SESSION_SECRET`. All tests run on both databases (PGlite locally, PostgreSQL 18 in CI). The smoke test of the image runs on both.
-4. **Several replicas.** Live updates, codes, health, shutdown, `sequence_id` and `Message-ID`.
+4. **Several replicas (done).** Live updates (`Store.liveUpdates` via `pg_notify` / `LISTEN` + browser reconnect refresh), `telegram_codes` table, `/livez`, 5 s check flush on PostgreSQL, clean shutdown with open streams, `sequence_id` and `Message-ID`, database-clock schedule evaluation in alerts, and the two-replica CI suite (`test:replicas`).
 5. **Kubernetes.** Manifests and documentation; the README states which combination is supported.
 
 ## Done when
 
-- The same tests pass on SQLite and PostgreSQL.
-- A test in CI starts two replicas, a PostgreSQL server and a fake ntfy. It takes components down, kills the replica that evaluates, and expects every alert once. A second case kills a sender between sending and marking, and expects the same `sequence_id` twice.
-- A hundred simultaneous check-ins through two replicas lose no result.
-- A change made through one replica appears in a browser connected to the other.
-- On SQLite the image and the configuration stay as they are, and the amount written to disk stays about the same (the rounds add about a tenth).
+- [x] The same tests pass on SQLite and PostgreSQL.
+- [x] A test in CI (`test:replicas`) starts two replicas, a PostgreSQL server and a fake ntfy. It takes components down, kills the replica that evaluates, and expects every alert once. A second case kills a sender between sending and marking, and expects the same `sequence_id` twice.
+- [x] A hundred simultaneous check-ins through two replicas lose no result.
+- [x] A change made through one replica appears in a browser connected to the other, also after the database connection was cut, and replicas survive a database outage (`/healthz` 503, `/livez` 200) and recover without a restart.
+- [x] A session from one replica works on the other, and a Telegram code made on one can be checked on the other.
+- [x] On SQLite the image and the configuration stay as they are, and the amount written to disk stays about the same (the rounds add about a tenth).
+- [ ] Plain Kubernetes manifests and deployment docs are in place (step 5).

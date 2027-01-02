@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { matchScheduledTagRule } from '@/domain/tag-schedules'
 import {
   ensureScheduleTicker,
+  registerRealtimeStream,
   subscribeMeshEvents,
   type MeshRealtimeEvent,
 } from '@/server/realtime'
@@ -109,11 +110,15 @@ export const Route = createFileRoute('/api/v1/stream')({
               }
             }
 
+            let unregisterStream: (() => void) | null = null
+
             const close = () => {
               if (closed) return
               closed = true
               clearInterval(heartbeat)
               unsubscribe()
+              unregisterStream?.()
+              unregisterStream = null
               try {
                 controller.close()
               } catch {
@@ -142,6 +147,7 @@ export const Route = createFileRoute('/api/v1/stream')({
               heartbeat.unref()
             }
 
+            unregisterStream = registerRealtimeStream(close)
             cleanup = close
             request.signal.addEventListener('abort', close, { once: true })
           },

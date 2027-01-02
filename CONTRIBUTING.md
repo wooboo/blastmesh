@@ -8,6 +8,8 @@ Before you push:
 pnpm check:deprecations && pnpm build && pnpm typecheck && pnpm test
 ```
 
+With `TEST_DATABASE_URL` set to a PostgreSQL 18 server whose account may create databases, `pnpm test` uses that server in place of PGlite, and `pnpm --filter @blastmesh/web test:replicas` tests two built servers on it. CI runs both.
+
 ## Commit messages
 
 Commits and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, in the imperative, starting with a lowercase letter. They decide the next version and become its changelog, so write the summary for someone who runs BlastMesh.

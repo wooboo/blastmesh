@@ -107,6 +107,7 @@ export async function createSqliteStore(
         isUniqueViolation: (err: unknown) =>
           err instanceof Error && err.message.includes('UNIQUE constraint failed'),
       },
+      liveUpdates: null,
       close: async () => {
         closeSync()
       },

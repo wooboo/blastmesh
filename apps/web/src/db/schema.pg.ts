@@ -427,3 +427,9 @@ export const backgroundJobs = pgTable('background_jobs', {
   finished: boolean('finished').notNull().default(true),
   succeededAt: cText('succeeded_at'),
 })
+
+/** One-time codes that link a Telegram chat to a recipient across replicas. */
+export const telegramCodes = pgTable('telegram_codes', {
+  code: cText('code').primaryKey(),
+  expiresAt: cText('expires_at').notNull(),
+})

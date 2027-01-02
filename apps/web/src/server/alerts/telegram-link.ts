@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import { and, eq, gt, lte } from 'drizzle-orm'
+import type { Store } from '@/db/client'
 import { telegramApiUrl } from './channels'
 
 /**
@@ -25,9 +27,6 @@ export type TelegramJoinResult =
 
 const LINK_TTL_MS = 15 * 60_000
 const REQUEST_TIMEOUT_MS = 10_000
-
-/** Kept in memory: after a restart the admin makes a new link. */
-const openCodes = new Map<string, number>()
 
 interface TelegramChat {
   readonly id?: unknown
@@ -58,27 +57,37 @@ async function callTelegram(method: string): Promise<unknown> {
   return body?.result
 }
 
-export async function createTelegramJoinLink(nowMs = Date.now()): Promise<TelegramJoinLink> {
+export async function createTelegramJoinLink(store: Store): Promise<TelegramJoinLink> {
   const me = (await callTelegram('getMe')) as { username?: unknown } | undefined
   if (typeof me?.username !== 'string') throw new Error('Telegram did not name the bot. Try again.')
-  for (const [code, expiresAt] of openCodes) if (expiresAt <= nowMs) openCodes.delete(code)
   const code = crypto.randomBytes(9).toString('hex')
-  openCodes.set(code, nowMs + LINK_TTL_MS)
+  const expiresAt = await store.transaction(async (tx) => {
+    const nowMs = await store.dialect.now(tx)
+    const nowIso = new Date(nowMs).toISOString()
+    const nextExpiresAt = new Date(nowMs + LINK_TTL_MS).toISOString()
+    await tx.delete(store.t.telegramCodes).where(lte(store.t.telegramCodes.expiresAt, nowIso))
+    await tx.insert(store.t.telegramCodes).values({ code, expiresAt: nextExpiresAt })
+    return nextExpiresAt
+  })
   return {
     code,
     botUsername: me.username,
     personUrl: `https://t.me/${me.username}?start=${code}`,
     groupUrl: `https://t.me/${me.username}?startgroup=${code}`,
-    expiresAt: new Date(nowMs + LINK_TTL_MS).toISOString(),
+    expiresAt,
   }
 }
 
 export async function checkTelegramJoinLink(
+  store: Store,
   code: string,
-  nowMs = Date.now(),
 ): Promise<TelegramJoinResult> {
-  const expiresAt = openCodes.get(code)
-  if (expiresAt === undefined || expiresAt <= nowMs) return { state: 'expired' }
+  const { db, t } = store
+  const [row] = await db
+    .select({ expiresAt: t.telegramCodes.expiresAt })
+    .from(t.telegramCodes)
+    .where(eq(t.telegramCodes.code, code))
+  if (!row || Date.parse(row.expiresAt) <= (await store.dialect.now(db))) return { state: 'expired' }
   // The newest 100 messages: strangers writing to the bot cannot hide the code for long.
   const updates = await callTelegram('getUpdates?offset=-100&limit=100')
   for (const update of Array.isArray(updates) ? updates : []) {
@@ -89,7 +98,15 @@ export async function checkTelegramJoinLink(
       typeof message?.text === 'string' ? message.text : '',
     )
     if (sent?.[1] !== code || typeof chat?.id !== 'number') continue
-    openCodes.delete(code)
+    const consumed = await store.transaction(async (tx) => {
+      const checkNowIso = new Date(await store.dialect.now(tx)).toISOString()
+      const deleted = await tx
+        .delete(t.telegramCodes)
+        .where(and(eq(t.telegramCodes.code, code), gt(t.telegramCodes.expiresAt, checkNowIso)))
+        .returning({ code: t.telegramCodes.code })
+      return deleted.length > 0
+    })
+    if (!consumed) return { state: 'expired' }
     const isGroup = chat.type !== 'private'
     const names = isGroup ? [chat.title] : [chat.first_name, chat.last_name]
     return {

@@ -345,4 +345,86 @@ describe('PostgreSQL specifics and cross-database compatibility', () => {
       }
     },
   )
+
+  it.skipIf(isPglite())(
+    'delivers live updates between two PostgreSQL stores, reconnects when LISTEN is dropped, and stops on close',
+    async () => {
+      const adminUrl = testDatabaseUrl()!
+      const tempDb = await createTempPostgresDatabase(adminUrl)
+      cleanups.push(tempDb.drop)
+
+      const urlWithName = (name: string) => {
+        const u = new URL(tempDb.url)
+        u.searchParams.set('application_name', name)
+        return u.toString()
+      }
+
+      const storeA = await createPostgresStore(urlWithName('live-a'), { runSeed: false })
+      cleanups.push(() => storeA.close())
+      const storeB = await createPostgresStore(urlWithName('live-b'), { runSeed: false })
+      cleanups.push(() => storeB.close())
+
+      expect(storeA.liveUpdates).not.toBeNull()
+      expect(storeB.liveUpdates).not.toBeNull()
+
+      const received: Array<string> = []
+      let connects = 0
+      storeB.liveUpdates!.listen(
+        (payload) => received.push(payload),
+        () => {
+          connects++
+        },
+      )
+
+      const admin = new Client({ connectionString: adminUrl })
+      await admin.connect()
+      cleanups.push(() => admin.end())
+
+      // Wait until storeB's LISTEN client is connected.
+      let listenPid = 0
+      await vi.waitFor(async () => {
+        const { rows } = await admin.query<{ pid: number }>(
+          `SELECT pid FROM pg_stat_activity WHERE datname = $1 AND application_name = 'live-b' AND query ILIKE 'LISTEN%'`,
+          [tempDb.dbName],
+        )
+        expect(rows).toHaveLength(1)
+        listenPid = rows[0]!.pid
+      })
+
+      await storeA.liveUpdates!.send('{"msg":"first"}')
+      await vi.waitFor(() => {
+        expect(received).toContain('{"msg":"first"}')
+      })
+      expect(connects).toBe(1)
+
+      // Drop the LISTEN connection from the server side and verify that it connects again.
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await admin.query('SELECT pg_terminate_backend($1)', [listenPid])
+        await vi.waitFor(
+          () => {
+            expect(connects).toBe(2)
+          },
+          { timeout: 5_000 },
+        )
+      } finally {
+        errSpy.mockRestore()
+      }
+
+      await storeA.liveUpdates!.send('{"msg":"after-reconnect"}')
+      await vi.waitFor(() => {
+        expect(received).toContain('{"msg":"after-reconnect"}')
+      })
+
+      // Closing storeB ends its LISTEN connection too.
+      await storeB.close()
+      await vi.waitFor(async () => {
+        const { rows } = await admin.query(
+          `SELECT pid FROM pg_stat_activity WHERE datname = $1 AND application_name = 'live-b'`,
+          [tempDb.dbName],
+        )
+        expect(rows).toHaveLength(0)
+      })
+    },
+  )
 })

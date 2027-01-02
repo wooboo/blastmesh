@@ -8,6 +8,7 @@ import { createStorePair } from '@/db/test-store'
 import { DEFAULT_RECIPIENT_ID } from '@/domain/alert-routing'
 import type { SessionUser } from '@/domain/schema'
 import { healthzResponse } from '@/routes/healthz'
+import { livezResponse } from '@/routes/livez'
 import { finishRoundTx, ROUND_LEASE_MS, startRoundTx } from '../jobs'
 import { subscribeMeshEvents, type MeshRealtimeEvent } from '../realtime'
 import { BlastMeshRepo, makeRepo } from '../repo'
@@ -653,7 +654,11 @@ describe('claimed job rounds and claimed deliveries', () => {
     let addedDynamic = false
     const dynamicChannel = {
       id: 'ntfy' as const,
-      send: async (address: string, alert: { title: string; body: string; severity: 'critical' | 'warning' | 'info' }) => {
+      send: async (
+        address: string,
+        alert: { title: string; body: string; severity: 'critical' | 'warning' | 'info' },
+        deliveryId: string,
+      ) => {
         if (!addedDynamic) {
           addedDynamic = true
           const carolId = await saveRecipientRow(storeA, {
@@ -671,7 +676,7 @@ describe('claimed job rounds and claimed deliveries', () => {
             channels: ['ntfy'],
           })
         }
-        await ntfyChannel.send(address, alert)
+        await ntfyChannel.send(address, alert, deliveryId)
       },
     }
     clock = T0 + 20_000
@@ -719,7 +724,7 @@ describe('claimed job rounds and claimed deliveries', () => {
           let deleted = false
           return {
             ...svc,
-            getMeshSnapshot: (user, slug) =>
+            getMeshSnapshot: (user, slug, nowMs) =>
               Effect.gen(function* () {
                 if (slug === 'extra' && !deleted) {
                   deleted = true
@@ -739,7 +744,7 @@ describe('claimed job rounds and claimed deliveries', () => {
                     graphSlug: 'default',
                   })
                 }
-                return yield* svc.getMeshSnapshot(user, slug)
+                return yield* svc.getMeshSnapshot(user, slug, nowMs)
               }),
           }
         }),
@@ -988,5 +993,73 @@ describe('claimed job rounds and claimed deliveries', () => {
 
     process.env.ALERTS_ENABLED = 'false'
     expect(await health()).toEqual([200, { status: 'disabled', lastEvaluatedAt: null }])
+
+    // /livez answers 200 without touching the database even when the store is unusable.
+    const liveRes = livezResponse()
+    expect(liveRes.status).toBe(200)
+    expect(await liveRes.json()).toEqual({ status: 'ok' })
+  })
+
+  it('evaluates tag schedules with the round database time rather than the local clock', async () => {
+    saveEnv('NTFY_URL')
+    // T0 is in 2030, far from wall-clock Date.now().
+    let clock = T0
+    const { storeA } = await openPairedStores(() => clock)
+    const runA = makeRunService(storeA)
+    const ntfy = await startFakeNtfy()
+    process.env.NTFY_URL = ntfy.topicUrl('ops-default')
+
+    const config = testConfig({ timing: { ...testConfig().timing, graceMs: 0 } })
+    const comp = await runA(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createNodeForApi(admin, {
+          slug: 'sched-db',
+          name: 'Scheduled DB',
+          team: 'Core',
+          description: '',
+          tier: 1,
+          tags: [],
+          customFields: {},
+          graphSlug: 'default',
+        })
+      }),
+    )
+    const alertTag = await runA(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        return yield* svc.createTag(admin, {
+          scope: 'node',
+          slug: 'scheduled-alert',
+          name: 'Scheduled alert',
+          description: '',
+          color: '#dc2626',
+          lineWidth: null,
+          lineStyle: null,
+          animationType: null,
+          computedRule: null,
+          alertLevel: 'critical',
+        })
+      }),
+    )
+    // Active at T0 (2030), not at wall-clock Date.now().
+    await runA(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        yield* svc.createTagSchedule(admin, {
+          componentId: comp.id,
+          tagId: alertTag.id,
+          title: 'Scheduled critical tag',
+          description: '',
+          startsAt: new Date(T0 - 60_000).toISOString(),
+          endsAt: new Date(T0 + 60_000).toISOString(),
+          externalRef: null,
+        })
+      }),
+    )
+
+    // At T0, the scheduled alert tag is active via getMeshSnapshot(..., round.nowMs) and fires.
+    expect(await evaluateAlertRound(storeA, config, runA)).toBe(true)
+    expect(await listNotifications(storeA)).toHaveLength(1)
   })
 })

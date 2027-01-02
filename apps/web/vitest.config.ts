@@ -4,6 +4,7 @@ const STORE_TESTS = [
   'src/db/client.test.ts',
   'src/server/alerts/rounds.test.ts',
   'src/server/alerts/store.test.ts',
+  'src/server/alerts/telegram-link.test.ts',
   'src/server/checkins.test.ts',
   'src/server/concurrency.test.ts',
   'src/server/history-retention.test.ts',

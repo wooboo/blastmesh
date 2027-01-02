@@ -103,6 +103,8 @@ export function loadAlertConfig(
 
 interface EngineState {
   timer: ReturnType<typeof setInterval> | null
+  pruneTimer: ReturnType<typeof setInterval> | null
+  shuttingDown: boolean
   /** From `performance.now()`. */
   startedAt: number | null
   ticking: boolean
@@ -118,6 +120,8 @@ function engine(): EngineState {
   const g = globalThis as Record<string, unknown>
   g[GLOBAL_KEY] ??= {
     timer: null,
+    pruneTimer: null,
+    shuttingDown: false,
     startedAt: null,
     ticking: false,
     delivering: new Set<string>(),
@@ -194,7 +198,9 @@ export async function evaluateAlertRound(
         const svc = yield* BlastMeshService
         yield* svc.markOverdueCheckins(round.nowMs)
         const all = yield* svc.listGraphs()
-        const snapshots = yield* Effect.all(all.map((g) => svc.getMeshSnapshot(null, g.slug)))
+        const snapshots = yield* Effect.all(
+          all.map((g) => svc.getMeshSnapshot(null, g.slug, round.nowMs)),
+        )
         // A graph deleted since it was listed comes back as another one.
         return snapshots.filter((s, i) => s.graph.id === all[i]!.id)
       }),
@@ -254,7 +260,7 @@ async function sendWithTimeout(
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      channel.send(address, delivery),
+      channel.send(address, delivery, delivery.id),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new DeliveryError(`${channel.id}: timed out`)),
@@ -273,6 +279,7 @@ export async function deliverChannel(store: Store, channel: AlertChannel): Promi
   // After a failure the rest of that recipient's messages wait for the next run; others go on.
   const failing = new Set<string>()
   for (;;) {
+    if (engine().shuttingDown) return
     const delivery = await claimDelivery(store, channel.id, failing)
     if (!delivery) return
     // After the claim: an earlier list would lack a recipient added during this run.
@@ -319,7 +326,7 @@ export async function deliverDue(store: Store): Promise<void> {
 
 export async function tick(config: AlertConfig): Promise<void> {
   const state = engine()
-  if (state.ticking) return
+  if (state.ticking || state.shuttingDown) return
   state.ticking = true
   let store: Store | null = null
   try {
@@ -362,6 +369,7 @@ export function startAlertEngine(): void {
     PRUNE_CHECK_MS,
   )
   prune.unref()
+  state.pruneTimer = prune
   void (async () => {
     try {
       const store = await getStore()
@@ -372,6 +380,20 @@ export function startAlertEngine(): void {
     }
     await tick(config)
   })()
+}
+
+/** Stops scheduling new rounds or deliveries while letting any in-flight delivery finish. */
+export function stopAlertEngine(): void {
+  const state = engine()
+  state.shuttingDown = true
+  if (state.timer) {
+    clearInterval(state.timer)
+    state.timer = null
+  }
+  if (state.pruneTimer) {
+    clearInterval(state.pruneTimer)
+    state.pruneTimer = null
+  }
 }
 
 export interface AlertEngineHealth {

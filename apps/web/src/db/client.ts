@@ -19,6 +19,17 @@ export interface Dialect {
   readonly isUniqueViolation: (err: unknown) => boolean
 }
 
+/** Carries events to the other processes on this database. */
+export interface LiveUpdates {
+  readonly send: (payload: string) => Promise<void>
+  readonly listen: (
+    onMessage: (payload: string) => void,
+    /** Each time the listener connects: messages sent before that were missed. */
+    onConnect: () => void,
+  ) => void
+  readonly stop: () => Promise<void>
+}
+
 export interface Store {
   /** Read-only connection; never sees uncommitted writes from an open transaction. */
   readonly db: ReadDb
@@ -28,6 +39,8 @@ export interface Store {
   /** Reads several queries from one consistent moment without taking the write lock. */
   readonly snapshot: <A>(f: (tx: ReadDb) => Promise<A>) => Promise<A>
   readonly dialect: Dialect
+  /** `null` on SQLite, where one process serves every browser. */
+  readonly liveUpdates: LiveUpdates | null
   readonly close: () => Promise<void>
 }
 
@@ -93,6 +106,17 @@ function storeSlot(): { promise: Promise<Store> | null } {
   const g = globalThis as Record<string, unknown>
   g[GLOBAL_STORE_KEY] ??= { promise: null }
   return g[GLOBAL_STORE_KEY] as { promise: Promise<Store> | null }
+}
+
+/** Returns the store if it was already opened, without triggering a new connection. */
+export async function getOpenedStore(): Promise<Store | null> {
+  const slot = storeSlot()
+  if (!slot.promise) return null
+  try {
+    return await slot.promise
+  } catch {
+    return null
+  }
 }
 
 export function getStore(): Promise<Store> {

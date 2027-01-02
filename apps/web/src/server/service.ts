@@ -149,6 +149,7 @@ export interface BlastMeshServiceShape {
   readonly getMeshSnapshot: (
     user: SessionUser | null,
     graphSlug?: string,
+    nowMs?: number,
   ) => Effect.Effect<MeshSnapshot, DomainError>
   readonly saveComponentPositions: (
     user: SessionUser | null,
@@ -783,7 +784,7 @@ export const BlastMeshServiceLive = Layer.effect(
           })
         }),
 
-      getMeshSnapshot: (user, graphSlug) =>
+      getMeshSnapshot: (user, graphSlug, nowMs = Date.now()) =>
         Effect.gen(function* () {
           const {
             graph,
@@ -797,7 +798,6 @@ export const BlastMeshServiceLive = Layer.effect(
             subscriptions,
           } = yield* repo.getGraphState(graphSlug, user?.sub)
 
-          const nowMs = Date.now()
           const tagScheduleEval = evaluateTagSchedules(tagSchedules, nowMs)
           const monitoredComponentIds = subscriptions.map((s) => s.componentId)
           const propagation = computeImpactPropagation({
