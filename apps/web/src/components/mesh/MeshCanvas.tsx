@@ -1316,6 +1316,9 @@ export function MeshCanvas({
         existingTeams={existingTeams}
         manualNodeTags={manualNodeTags}
         manualDepTags={manualDepTags}
+        customFields={snapshot.customFields}
+        canManageFieldDefs={canEditLayout}
+        onFieldDefsChanged={onMutated}
         onClose={() => setQuickAddRequest(null)}
         onCreated={async ({ componentId, position }) => {
           setDragPositions((prev) => ({ ...prev, [componentId]: position }))
@@ -1326,6 +1329,9 @@ export function MeshCanvas({
         request={quickConnectRequest}
         existingDependencies={snapshot.dependencies}
         manualDepTags={manualDepTags}
+        customFields={snapshot.customFields}
+        canManageFieldDefs={canEditLayout}
+        onFieldDefsChanged={onMutated}
         onClose={() => setQuickConnectRequest(null)}
         onCreated={async () => {
           await onMutated?.()

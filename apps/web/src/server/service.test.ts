@@ -670,4 +670,175 @@ describe('OIDC role mapping & BlastMeshService', () => {
       }).pipe(Effect.provide(layer)),
     )
   })
+
+  it('merges custom field patches for components and dependencies without clobbering concurrent writes', async () => {
+    const layer = await makeTestLayer()
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+
+        const api = yield* svc.createComponent(adminUser, {
+          name: 'API',
+          slug: 'api',
+          team: 'Platform',
+          ownerGroup: null,
+          description: '',
+          tier: 1,
+          tagIds: [],
+          customFields: {
+            region: 'eu-west-1',
+            adhoc_note: 'initial',
+            removable: 'bye',
+          },
+        })
+        const db = yield* svc.createComponent(adminUser, {
+          name: 'DB',
+          slug: 'db',
+          team: 'Platform',
+          ownerGroup: null,
+          description: '',
+          tier: 0,
+          tagIds: [],
+          customFields: {},
+        })
+        const dep = yield* svc.createDependency(adminUser, {
+          sourceId: db.id,
+          targetId: api.id,
+          type: 'hard',
+          impactDescription: 'DB outage stops API',
+          tagIds: [],
+          customFields: {
+            protocol: 'postgres',
+            adhoc_dep: 'v1',
+            stale_flag: true,
+          },
+        })
+
+        // Simulate a probe / API write arriving between UI load and UI save
+        yield* svc.patchNodeMeta(adminUser, {
+          slug: 'api',
+          tags: null,
+          addTags: null,
+          removeTags: null,
+          customFields: {
+            'probe.result.latency_ms': 37,
+            region: 'eu-central-1',
+          },
+        })
+        yield* svc.patchEdgeMeta(adminUser, {
+          id: dep.id,
+          tags: null,
+          addTags: null,
+          removeTags: null,
+          customFields: { 'net.rtt_ms': 4 },
+        })
+
+        // UI saves only the keys the user touched or removed (including an undefined key)
+        const updatedCompFields = yield* svc.setComponentCustomFields(
+          adminUser,
+          {
+            componentId: api.id,
+            customFields: {
+              adhoc_note: 'edited',
+              removable: null,
+              added_key: 42,
+            },
+          },
+        )
+        expect(updatedCompFields).toEqual({
+          region: 'eu-central-1',
+          'probe.result.latency_ms': 37,
+          adhoc_note: 'edited',
+          added_key: 42,
+        })
+
+        const updatedDepFields = yield* svc.setDependencyCustomFields(
+          adminUser,
+          {
+            dependencyId: dep.id,
+            customFields: {
+              protocol: null,
+              adhoc_dep: 'v2',
+              stale_flag: null,
+              'net.port': 5432,
+            },
+          },
+        )
+        expect(updatedDepFields).toEqual({
+          'net.rtt_ms': 4,
+          adhoc_dep: 'v2',
+          'net.port': 5432,
+        })
+      }).pipe(Effect.provide(layer)),
+    )
+  })
+
+  it('creates edges via API with optional customFields and validates field keys', async () => {
+    const layer = await makeTestLayer()
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        for (const slug of ['src', 'dst-a', 'dst-b', 'dst-c']) {
+          yield* svc.createNodeForApi(adminUser, {
+            slug,
+            name: slug,
+            team: 'Platform',
+            description: '',
+            tier: 1,
+            tags: [],
+            customFields: {},
+          })
+        }
+
+        // Without customFields (backwards-compatible)
+        const withoutFields = yield* svc.createEdgeForApi(adminUser, {
+          source: 'src',
+          target: 'dst-a',
+          type: 'hard',
+          impactDescription: 'Required',
+          tags: [],
+        })
+        expect(withoutFields.customFields).toEqual({})
+
+        // With customFields
+        const withFields = yield* svc.createEdgeForApi(adminUser, {
+          source: 'src',
+          target: 'dst-b',
+          type: 'degraded',
+          impactDescription: 'Slower responses',
+          tags: [],
+          customFields: {
+            protocol: 'gRPC',
+            'net.port': 443,
+            tls: true,
+          },
+        })
+        expect(withFields.customFields).toEqual({
+          protocol: 'gRPC',
+          'net.port': 443,
+          tls: true,
+        })
+
+        // Invalid customField key fails with ValidationError
+        const badKeyExit = yield* Effect.exit(
+          svc.createEdgeForApi(adminUser, {
+            source: 'src',
+            target: 'dst-c',
+            type: 'async',
+            impactDescription: '',
+            tags: [],
+            customFields: { 'Bad-Key!': 'nope' },
+          }),
+        )
+        expect(Exit.isFailure(badKeyExit)).toBe(true)
+        if (Exit.isFailure(badKeyExit)) {
+          const err = Cause.findErrorOption(badKeyExit.cause)
+          expect(err._tag).toBe('Some')
+          if (err._tag === 'Some') {
+            expect(err.value._tag).toBe('ValidationError')
+          }
+        }
+      }).pipe(Effect.provide(layer)),
+    )
+  })
 })

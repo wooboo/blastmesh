@@ -24,7 +24,7 @@ import {
   jobTagSlug,
 } from '@/domain/alert-tags'
 import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
-import { isValidCustomFieldKey } from '@/domain/field-groups'
+import { isValidCustomFieldKey, mergeCustomFields } from '@/domain/field-groups'
 import { buildMeshHistory, type MeshHistory } from '@/domain/mesh-history'
 import {
   isJobFailing,
@@ -436,21 +436,6 @@ function normalizeAndValidateStatusSlugs(
     })
   }
   return statusSlugs
-}
-
-function mergeCustomFields(
-  current: CustomFieldsMap,
-  patch: Readonly<Record<string, string | number | boolean | null>>,
-): CustomFieldsMap {
-  const merged: Record<string, string | number | boolean> = { ...current }
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) {
-      delete merged[k]
-    } else {
-      merged[k] = v
-    }
-  }
-  return merged
 }
 
 function assertValidTagIdsForScope(
@@ -1193,7 +1178,10 @@ export const BlastMeshServiceLive = Layer.effect(
                 })
               }
               return {
-                customFields: input.customFields,
+                customFields: mergeCustomFields(
+                  component.customFields,
+                  input.customFields,
+                ),
                 history: { actor: user?.name ?? 'system' },
               }
             },
@@ -1279,14 +1267,19 @@ export const BlastMeshServiceLive = Layer.effect(
         Effect.gen(function* () {
           const { dependency, source, target } = yield* repo.changeDependency(
             input.dependencyId,
-            ({ source, target }) => {
+            ({ dependency, source, target }) => {
               if (!canManageDependencies(user, source, target)) {
                 throw new ForbiddenError({
                   message:
                     'You do not have permission to edit custom fields on this dependency.',
                 })
               }
-              return { customFields: input.customFields }
+              return {
+                customFields: mergeCustomFields(
+                  dependency.customFields,
+                  input.customFields,
+                ),
+              }
             },
           )
           publishMeshEvent({
@@ -2091,6 +2084,14 @@ export const BlastMeshServiceLive = Layer.effect(
       createEdgeForApi: (user, input) =>
         Effect.gen(function* () {
           yield* requireAdmin(user)
+          const customFields = input.customFields ?? {}
+          for (const key of Object.keys(customFields)) {
+            if (!isValidCustomFieldKey(key)) {
+              return yield* new ValidationError({
+                message: `Invalid custom field key "${key}".`,
+              })
+            }
+          }
           const graphId = input.graphSlug?.trim()
             ? (yield* requireGraph(input.graphSlug)).id
             : undefined
@@ -2114,7 +2115,7 @@ export const BlastMeshServiceLive = Layer.effect(
               type: input.type,
               impactDescription: input.impactDescription,
               tagIds: yield* resolveTagIds(input.tags, 'dependency'),
-              customFields: {},
+              customFields,
             },
             `Edge ${source.slug} -> ${target.slug} already exists.`,
           )

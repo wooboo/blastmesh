@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,9 +17,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { mergeCustomFields } from '@/domain/field-groups'
 import {
   DEPENDENCY_TYPE_META,
   type ComponentItem,
+  type CustomFieldDef,
+  type CustomFieldsMap,
   type DependencyItem,
   type DependencyType,
   isOnGraph,
@@ -35,6 +38,7 @@ import {
 } from '@/server/functions'
 import type { Mesh } from '@/server/service'
 import type { LayoutPosition, NeighborSide } from './layout'
+import { PropertyEditor } from './PropertyEditor'
 
 export interface QuickAddNodeRequest {
   readonly anchorComponent: ComponentItem | null
@@ -164,6 +168,9 @@ export function QuickAddNodeDialog({
   existingTeams,
   manualNodeTags,
   manualDepTags,
+  customFields,
+  canManageFieldDefs,
+  onFieldDefsChanged,
   onClose,
   onCreated,
 }: {
@@ -174,6 +181,9 @@ export function QuickAddNodeDialog({
   readonly existingTeams: ReadonlyArray<string>
   readonly manualNodeTags: ReadonlyArray<TagItem>
   readonly manualDepTags: ReadonlyArray<TagItem>
+  readonly customFields: ReadonlyArray<CustomFieldDef>
+  readonly canManageFieldDefs: boolean
+  readonly onFieldDefsChanged?: () => Promise<void>
   readonly onClose: () => void
   readonly onCreated: (created: {
     readonly componentId: string
@@ -190,23 +200,31 @@ export function QuickAddNodeDialog({
   const [depType, setDepType] = useState<DependencyType>('degraded')
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
+  const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
+  const [propsEditing, setPropsEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const defaultsRef = useRef({ existingTeams, manualDepTags })
+  defaultsRef.current = { existingTeams, manualDepTags }
+
   useEffect(() => {
     if (!request) return
+    const { existingTeams: teams, manualDepTags: depTags } = defaultsRef.current
     setFromExisting(false)
     setExisting(null)
     setName('')
-    setTeam(request.anchorComponent?.team ?? existingTeams[0] ?? 'Platform')
+    setTeam(request.anchorComponent?.team ?? teams[0] ?? 'Platform')
     setDescription('')
     setNodeTagIds([])
     setSide(request.side ?? 'downstream')
     setDepType('degraded')
-    setDepTagIds(manualDepTags[0] ? [manualDepTags[0].id] : [])
+    setDepTagIds(depTags[0] ? [depTags[0].id] : [])
     setImpactDescription('')
+    setDepCustomFields({})
+    setPropsEditing(false)
     setError(null)
-  }, [request, existingTeams, manualDepTags])
+  }, [request])
 
   const available = mesh.components.filter((c) => !isOnGraph(c, graphId))
 
@@ -239,7 +257,7 @@ export function QuickAddNodeDialog({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!request) return
+    if (!request || propsEditing) return
     if (fromExisting ? !existing : !name.trim() || !team.trim()) {
       setError(fromExisting ? 'Choose a component.' : 'Name and team are required.')
       return
@@ -273,7 +291,7 @@ export function QuickAddNodeDialog({
               type: depType,
               impactDescription: impactDescription.trim(),
               tagIds: depTagIds,
-              customFields: {},
+              customFields: depCustomFields,
             },
           })
         }
@@ -307,7 +325,7 @@ export function QuickAddNodeDialog({
 
   return (
     <Dialog open={request !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -515,7 +533,31 @@ export function QuickAddNodeDialog({
                     className="h-9"
                   />
                 </div>
+
+                <div className="border-t pt-2.5">
+                  <PropertyEditor
+                    scope="dependency"
+                    values={depCustomFields}
+                    fieldDefs={customFields}
+                    canEdit
+                    canManageDefs={canManageFieldDefs}
+                    nestedInForm
+                    onEditingChange={setPropsEditing}
+                    onSavePatch={async (patch) => {
+                      setDepCustomFields((prev) =>
+                        mergeCustomFields(prev, patch),
+                      )
+                    }}
+                    onDefsChanged={onFieldDefsChanged}
+                  />
+                </div>
               </div>
+            )}
+
+            {propsEditing && (
+              <p className="text-right text-[11px] text-muted-foreground">
+                Finish or cancel the property form before creating.
+              </p>
             )}
 
             <div className="flex justify-end gap-2 pt-1">
@@ -527,7 +569,7 @@ export function QuickAddNodeDialog({
               >
                 Cancel
               </Button>
-              <Button type="submit" size="sm" disabled={busy}>
+              <Button type="submit" size="sm" disabled={busy || propsEditing}>
                 {fromExisting
                   ? anchor && linked.length === 0
                     ? 'Add & Connect'
@@ -548,12 +590,18 @@ export function QuickConnectEdgeDialog({
   request,
   existingDependencies,
   manualDepTags,
+  customFields,
+  canManageFieldDefs,
+  onFieldDefsChanged,
   onClose,
   onCreated,
 }: {
   readonly request: QuickConnectRequest | null
   readonly existingDependencies: ReadonlyArray<DependencyItem>
   readonly manualDepTags: ReadonlyArray<TagItem>
+  readonly customFields: ReadonlyArray<CustomFieldDef>
+  readonly canManageFieldDefs: boolean
+  readonly onFieldDefsChanged?: () => Promise<void>
   readonly onClose: () => void
   readonly onCreated: () => Promise<void>
 }) {
@@ -561,17 +609,25 @@ export function QuickConnectEdgeDialog({
   const [depType, setDepType] = useState<DependencyType>('degraded')
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
+  const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
+  const [propsEditing, setPropsEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const defaultDepTagsRef = useRef(manualDepTags)
+  defaultDepTagsRef.current = manualDepTags
+
   useEffect(() => {
     if (!request) return
+    const depTags = defaultDepTagsRef.current
     setSwapped(false)
     setDepType('degraded')
-    setDepTagIds(manualDepTags[0] ? [manualDepTags[0].id] : [])
+    setDepTagIds(depTags[0] ? [depTags[0].id] : [])
     setImpactDescription('')
+    setDepCustomFields({})
+    setPropsEditing(false)
     setError(null)
-  }, [request, manualDepTags])
+  }, [request])
 
   const source = request ? (swapped ? request.target : request.source) : null
   const target = request ? (swapped ? request.source : request.target) : null
@@ -591,7 +647,7 @@ export function QuickConnectEdgeDialog({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!source || !target) return
+    if (!source || !target || propsEditing) return
     setBusy(true)
     setError(null)
     try {
@@ -602,7 +658,7 @@ export function QuickConnectEdgeDialog({
           type: depType,
           impactDescription: impactDescription.trim(),
           tagIds: depTagIds,
-          customFields: {},
+          customFields: depCustomFields,
         },
       })
       onClose()
@@ -618,7 +674,7 @@ export function QuickConnectEdgeDialog({
 
   return (
     <Dialog open={request !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Connect Dependency</DialogTitle>
         </DialogHeader>
@@ -712,6 +768,28 @@ export function QuickConnectEdgeDialog({
               />
             </div>
 
+            <div className="border-t pt-2.5">
+              <PropertyEditor
+                scope="dependency"
+                values={depCustomFields}
+                fieldDefs={customFields}
+                canEdit
+                canManageDefs={canManageFieldDefs}
+                nestedInForm
+                onEditingChange={setPropsEditing}
+                onSavePatch={async (patch) => {
+                  setDepCustomFields((prev) => mergeCustomFields(prev, patch))
+                }}
+                onDefsChanged={onFieldDefsChanged}
+              />
+            </div>
+
+            {propsEditing && (
+              <p className="text-right text-[11px] text-muted-foreground">
+                Finish or cancel the property form before connecting.
+              </p>
+            )}
+
             <div className="flex justify-end gap-2 pt-1">
               <Button
                 type="button"
@@ -721,7 +799,7 @@ export function QuickConnectEdgeDialog({
               >
                 Cancel
               </Button>
-              <Button type="submit" size="sm" disabled={busy}>
+              <Button type="submit" size="sm" disabled={busy || propsEditing}>
                 Connect
               </Button>
             </div>

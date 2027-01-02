@@ -1,7 +1,37 @@
+import type { CustomFieldsMap, CustomFieldsPatch } from './schema'
+
 export const CUSTOM_FIELD_KEY_RE = /^[a-z0-9_]+(\.[a-z0-9_]+)*$/
 
 export function isValidCustomFieldKey(key: string): boolean {
   return CUSTOM_FIELD_KEY_RE.test(key)
+}
+
+/** Merge a custom-field patch into a current map; `null` deletes a key. */
+export function mergeCustomFields(
+  current: CustomFieldsMap,
+  patch: CustomFieldsPatch,
+): CustomFieldsMap {
+  const merged: Record<string, string | number | boolean> = { ...current }
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) {
+      delete merged[k]
+    } else {
+      merged[k] = v
+    }
+  }
+  return merged
+}
+
+/** Suggest a valid custom field key (preserving dots for prefix grouping) from a human label. */
+export function suggestCustomFieldKey(label: string): string {
+  return label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, '_')
+    .replace(/\.{2,}/g, '.')
+    .replace(/_+/g, '_')
+    .replace(/\._+|_+\./g, '.')
+    .replace(/^[_.]+|[_.]+$/g, '')
 }
 
 export interface ParsedFieldKey {
