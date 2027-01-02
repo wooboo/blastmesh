@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ALERTS_MUTED_TAG, STATUS_TAG_DOWN } from './alert-tags'
+import { ALERTS_MUTED_TAG, DEFAULT_DOWN_TAGS, STATUS_TAG_DOWN } from './alert-tags'
 import { evaluateAlerts, findActiveDownComponentIds } from './alerts'
 import {
   DEPENDENCY_IMPACTS,
@@ -298,7 +298,7 @@ describe('impact propagation graph', () => {
 
     const activeDownIds = findActiveDownComponentIds(
       { components, dependencies, tags: [downTag, mutedTag], events: [], tagSchedules: [] },
-      undefined,
+      DEFAULT_DOWN_TAGS,
       Date.parse(now),
     )
     const active = computeImpactPropagation({
@@ -341,7 +341,7 @@ describe('impact propagation graph', () => {
       events: [],
       downComponentIds: findActiveDownComponentIds(
         { components: mutedComponents, dependencies, tags: [downTag, mutedTag], events: [], tagSchedules: [] },
-        undefined,
+        DEFAULT_DOWN_TAGS,
         Date.parse(now),
       ),
       monitoredComponentIds: ['hard-dst'],
@@ -357,7 +357,7 @@ describe('impact propagation graph', () => {
       events: [],
       downComponentIds: findActiveDownComponentIds(
         { components, dependencies, tags: [makeNodeTag('t-down', STATUS_TAG_DOWN, null)], events: [], tagSchedules: [] },
-        undefined,
+        DEFAULT_DOWN_TAGS,
         Date.parse(now),
       ),
       monitoredComponentIds: ['hard-dst'],
@@ -387,7 +387,7 @@ describe('impact propagation graph', () => {
       events: [evt],
       downComponentIds: findActiveDownComponentIds(
         { components, dependencies, tags: [downTag], events: [evt], tagSchedules: [] },
-        undefined,
+        DEFAULT_DOWN_TAGS,
         Date.parse(now),
       ),
       monitoredComponentIds: ['cf', 'app'],

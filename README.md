@@ -76,7 +76,8 @@ A graph is a view. It shows the components you add to it, each at its own place,
 
 - **Adding**: "Add Node" on the map creates a component or takes an existing one. The details of a component list its graphs, add it to others and remove it from them.
 - **Dependencies**: every graph that shows two components shows all dependencies between them, and a change is visible everywhere. Two components may have several dependencies, also with the same impact, each with its own tags, fields and description.
-- **Outages** spread over all dependencies, whatever graph you look at. If `db` takes down `cache`, and `cache` takes down `app`, a graph with only `app` shows it as affected, and its details name the components that are not on that graph.
+- **Impact** says what happens to the target when the source is down. `hard`: it is down too. `partial`: a part of its features is down. `performance`: it is slower. `soft`: nothing, though fewer users may reach it, as with a search engine or a page that links to it.
+- **Outages** that the probe finds or somebody reports spread over all dependencies except `soft` ones, whatever graph you look at. If `db` takes down `cache`, and `cache` takes down `app`, a graph with only `app` shows it as affected, and its details name the components that are not on that graph.
 - **Removing**: a component taken off a graph keeps its dependencies and still alerts, even on no graph at all. Components lists all of them. "Delete component" deletes it everywhere.
 - **API**: `GET /api/v1/nodes` and `GET /api/v1/edges` return everything, and `?graph=<slug>` only what one graph shows. With `?graph=`, the requests for one node answer 404 unless that graph has it.
 - **Import** makes one graph show what the file has. It updates components, tags and custom fields that exist already, on other graphs too. Components that the file leaves out are deleted, unless another graph has them.

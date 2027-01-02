@@ -282,8 +282,8 @@ function findMaintenance(
 /** Unmuted down components not covered by active maintenance; shared with map propagation. */
 export function findActiveDownComponentIds(
   mesh: DownMesh,
-  downTags: ReadonlyArray<string> = DEFAULT_DOWN_TAGS,
-  nowMs: number = Date.now(),
+  downTags: ReadonlyArray<string>,
+  nowMs: number,
 ): ReadonlyArray<string> {
   const { down, muted } = classifyDown(mesh.components, mesh.tags, new Set(downTags))
   const activeDown = [...down].filter((id) => !muted.has(id))
