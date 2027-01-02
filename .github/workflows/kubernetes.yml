@@ -1,0 +1,51 @@
+# Validates deploy/kubernetes on a throwaway kind cluster with PostgreSQL 18.
+name: Kubernetes
+
+on:
+  pull_request:
+    paths:
+      - deploy/kubernetes/**
+      - scripts/test-kubernetes.sh
+      - .github/workflows/kubernetes.yml
+      - "**/Dockerfile"
+      - .dockerignore
+      - apps/web/src/routes/healthz.ts
+      - apps/web/src/routes/livez.ts
+      - apps/web/src/server/**
+      - apps/web/src/db/**
+      - apps/web/drizzle/**
+      - packages/probe/src/**
+      - packages/sdk/src/**
+      - pnpm-lock.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: Kind cluster test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build web image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          load: true
+          build-args: BLASTMESH_COMMIT=${{ github.sha }}
+          tags: blastmesh-web:test
+      - name: Build probe image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: packages/probe/Dockerfile
+          load: true
+          tags: blastmesh-probe:test
+      - name: Run Kubernetes cluster test
+        run: scripts/test-kubernetes.sh blastmesh-web:test blastmesh-probe:test

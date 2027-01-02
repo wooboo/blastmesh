@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Create the blastmesh Secret from a filled-in copy of secret.example.yaml first.
+resources:
+  - web.yaml
+  - probe.yaml
+
+# Pin both images to one release so replicas never run different versions.
+images:
+  - name: ghcr.io/wooboo/blastmesh-web
+    newTag: "0.2.1" # x-release-please-version
+  - name: ghcr.io/wooboo/blastmesh-probe
+    newTag: "0.2.1" # x-release-please-version
