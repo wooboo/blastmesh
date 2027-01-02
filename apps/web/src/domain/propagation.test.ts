@@ -1,15 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { ALERTS_MUTED_TAG, STATUS_TAG_DOWN } from './alert-tags'
-import { evaluateAlerts } from './alerts'
+import { evaluateAlerts, findActiveDownComponentIds } from './alerts'
 import {
   DEPENDENCY_IMPACTS,
   propagateImpact,
   type DependencyImpact,
 } from './impact'
-import {
-  computeImpactPropagation,
-  propagateAcrossEdge,
-} from './propagation'
+import { computeImpactPropagation } from './propagation'
 import type {
   ComponentItem,
   DependencyItem,
@@ -155,7 +152,6 @@ describe('impact propagation rule table', () => {
     ),
   )('impact=%s with incoming=%s -> %s', (impact, incoming, result) => {
     expect(propagateImpact(incoming, impact)).toBe(result)
-    expect(propagateAcrossEdge(incoming, impact)).toBe(result)
   })
 })
 
@@ -193,6 +189,7 @@ describe('impact propagation graph', () => {
       components,
       dependencies,
       events,
+      downComponentIds: [],
       monitoredComponentIds: ['c'],
     })
 
@@ -238,6 +235,7 @@ describe('impact propagation graph', () => {
       components,
       dependencies,
       events,
+      downComponentIds: [],
       monitoredComponentIds: [],
     })
 
@@ -261,6 +259,7 @@ describe('impact propagation graph', () => {
       events: [
         makeEvent({ id: 'ev-a', componentId: 'a', kind: 'outage', status: 'active' }),
       ],
+      downComponentIds: [],
       monitoredComponentIds: ['b'],
     })
     expect(fromA.components['b']?.effectiveSeverity).toBe('outage')
@@ -274,6 +273,7 @@ describe('impact propagation graph', () => {
       events: [
         makeEvent({ id: 'ev-b', componentId: 'b', kind: 'outage', status: 'active' }),
       ],
+      downComponentIds: [],
       monitoredComponentIds: ['a'],
     })
     expect(fromB.components['a']?.effectiveSeverity).toBe('degraded')
@@ -296,11 +296,16 @@ describe('impact propagation graph', () => {
       makeDep('d-soft', 'cf', 'soft-dst', 'soft'),
     ]
 
+    const activeDownIds = findActiveDownComponentIds(
+      { components, dependencies, tags: [downTag, mutedTag], events: [], tagSchedules: [] },
+      undefined,
+      Date.parse(now),
+    )
     const active = computeImpactPropagation({
       components,
       dependencies,
       events: [],
-      tags: [downTag, mutedTag],
+      downComponentIds: activeDownIds,
       monitoredComponentIds: ['hard-dst', 'soft-dst'],
     })
 
@@ -311,7 +316,7 @@ describe('impact propagation graph', () => {
     expect(active.components['hard-dst']?.hasActiveOutageImpact).toBe(true)
     expect(active.components['hard-dst']?.propagatedImpacts).toEqual([
       {
-        source: { kind: 'component', componentId: 'cf', componentName: 'Cloudflare' },
+        source: { kind: 'component' },
         sourceComponentId: 'cf',
         sourceComponentName: 'Cloudflare',
         severity: 'outage',
@@ -326,14 +331,19 @@ describe('impact propagation graph', () => {
     expect(active.impactedMonitoredIds).toEqual(['hard-dst'])
 
     // Muted with alerts-muted: does not spread
+    const mutedComponents = [
+      makeComponent('cf', 'Cloudflare', ['t-down', 't-muted']),
+      ...components.slice(1),
+    ]
     const mutedByTag = computeImpactPropagation({
-      components: [
-        makeComponent('cf', 'Cloudflare', ['t-down', 't-muted']),
-        ...components.slice(1),
-      ],
+      components: mutedComponents,
       dependencies,
       events: [],
-      tags: [downTag, mutedTag],
+      downComponentIds: findActiveDownComponentIds(
+        { components: mutedComponents, dependencies, tags: [downTag, mutedTag], events: [], tagSchedules: [] },
+        undefined,
+        Date.parse(now),
+      ),
       monitoredComponentIds: ['hard-dst'],
     })
     expect(mutedByTag.components['cf']?.effectiveSeverity).toBe('operational')
@@ -345,7 +355,11 @@ describe('impact propagation graph', () => {
       components,
       dependencies,
       events: [],
-      tags: [makeNodeTag('t-down', STATUS_TAG_DOWN, null)],
+      downComponentIds: findActiveDownComponentIds(
+        { components, dependencies, tags: [makeNodeTag('t-down', STATUS_TAG_DOWN, null)], events: [], tagSchedules: [] },
+        undefined,
+        Date.parse(now),
+      ),
       monitoredComponentIds: ['hard-dst'],
     })
     expect(mutedByLevel.components['cf']?.effectiveSeverity).toBe('operational')
@@ -371,7 +385,11 @@ describe('impact propagation graph', () => {
       components,
       dependencies,
       events: [evt],
-      tags: [downTag],
+      downComponentIds: findActiveDownComponentIds(
+        { components, dependencies, tags: [downTag], events: [evt], tagSchedules: [] },
+        undefined,
+        Date.parse(now),
+      ),
       monitoredComponentIds: ['cf', 'app'],
     })
 
@@ -384,7 +402,7 @@ describe('impact propagation graph', () => {
     })
   })
 
-  it('agrees with alerts on which components are down across custom downTags, alerts-muted, and alertLevel off', () => {
+  it('agrees with alerts on which components are down across custom downTags, alerts-muted, alertLevel off, and maintenance', () => {
     const tags = [
       makeNodeTag('t-custom-down', 'custom.down', 'critical'),
       makeNodeTag('t-off-down', 'off.down', null),
@@ -394,40 +412,64 @@ describe('impact propagation graph', () => {
       makeComponent('down-active', 'Active Down', ['t-custom-down']),
       makeComponent('down-muted-tag', 'Muted By Tag', ['t-custom-down', 't-muted']),
       makeComponent('down-muted-level', 'Muted By Level', ['t-off-down']),
+      makeComponent('in-maint', 'In Maintenance', ['t-custom-down']),
+      makeComponent('maint-hard-target', 'Hard Target Of Maintenance', ['t-custom-down']),
       makeComponent('healthy', 'Healthy', []),
     ]
+    const dependencies = [makeDep('d-maint', 'in-maint', 'maint-hard-target', 'hard')]
+    const events = [
+      makeEvent({
+        id: 'ev-maint',
+        componentId: 'in-maint',
+        kind: 'planned_downtime',
+        status: 'active',
+        startsAt: '2026-12-16T11:00:00.000Z',
+        endsAt: '2026-12-16T14:00:00.000Z',
+      }),
+    ]
     const downTags = ['custom.down', 'off.down']
+    const nowMs = Date.parse(now)
 
+    const downComponentIds = findActiveDownComponentIds(
+      { components, dependencies, tags, events, tagSchedules: [] },
+      downTags,
+      nowMs,
+    )
     const prop = computeImpactPropagation({
       components,
-      dependencies: [],
-      events: [],
-      tags,
-      downTags,
+      dependencies,
+      events,
+      downComponentIds,
       monitoredComponentIds: [],
     })
     const alertEval = evaluateAlerts({
       mesh: {
         components,
-        dependencies: [],
+        dependencies,
         tags,
-        events: [],
+        events,
         tagSchedules: [],
         computedTags: { nodeTagIdsByComponent: {} },
         tagScheduleEval: { activeTagIdsByComponent: {} },
       },
       previous: [],
       incidents: [],
-      nowMs: Date.parse(now),
+      nowMs,
       downTags,
     })
 
     const mapDownIds = components
       .filter((c) => prop.components[c.id]?.isProbeDown)
       .map((c) => c.id)
-    const alertDownIds = alertEval.states.map((s) => s.key)
+    const alertUnsuppressedIds = alertEval.states
+      .filter((s) => s.phase !== 'suppressed')
+      .map((s) => s.key)
 
     expect(mapDownIds).toEqual(['down-active'])
-    expect(alertDownIds).toEqual(mapDownIds)
+    expect(alertUnsuppressedIds).toEqual(mapDownIds)
+    expect(alertEval.states.find((s) => s.key === 'in-maint')?.phase).toBe('suppressed')
+    expect(alertEval.states.find((s) => s.key === 'maint-hard-target')?.phase).toBe('suppressed')
+    expect(prop.components['in-maint']?.effectiveSeverity).toBe('planned')
+    expect(prop.components['maint-hard-target']?.effectiveSeverity).toBe('planned')
   })
 })

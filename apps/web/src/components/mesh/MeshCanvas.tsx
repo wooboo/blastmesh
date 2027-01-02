@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { listProblems } from '@/domain/alert-tags'
+import { describeReason } from '@/domain/alerts'
 import { evaluateComputedFields } from '@/domain/computed-fields'
 import { evaluateComputedTags } from '@/domain/computed-tags'
 import { computeImpactPropagation, maxSeverity } from '@/domain/propagation'
@@ -557,8 +558,7 @@ export function MeshCanvas({
       components: snapshot.mesh.components,
       dependencies: tagFilteredDeps,
       events: snapshot.mesh.events,
-      tags: snapshot.tags,
-      downTags: snapshot.downTags,
+      downComponentIds: snapshot.downComponentIds,
       monitoredComponentIds: snapshot.subscriptions.map((s) => s.componentId),
     })
   }, [
@@ -568,8 +568,7 @@ export function MeshCanvas({
     snapshot.mesh.components,
     tagFilteredDeps,
     snapshot.mesh.events,
-    snapshot.tags,
-    snapshot.downTags,
+    snapshot.downComponentIds,
     snapshot.subscriptions,
   ])
 
@@ -1027,16 +1026,7 @@ export function MeshCanvas({
           externalRef = directDowntime.externalRef
         } else if (impact.isProbeDown && search.events !== 'planned') {
           summaryHeadline = `${comp.name} is down`
-          const err =
-            comp.customFields['probe.result.error'] ??
-            comp.customFields['checkin.message']
-          const http = comp.customFields['probe.result.http_status']
-          summarySubtext =
-            typeof err === 'string' && err.trim()
-              ? err.trim()
-              : typeof http === 'number'
-                ? `HTTP ${http}`
-                : 'Reported down by probe'
+          summarySubtext = describeReason(comp)
         } else {
           const matchingPropagated = impact.propagatedImpacts.filter((imp) =>
             search.events === 'planned'

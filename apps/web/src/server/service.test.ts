@@ -1033,11 +1033,11 @@ describe('OIDC role mapping & BlastMeshService', () => {
       )
       expect(parsed.ok).toBe(true)
       if (parsed.ok) {
-        expect(parsed.graph.dependencies.map((d) => [d.impact, d.type])).toEqual([
-          ['soft', 'deployment'],
-          ['performance', 'async'],
-          ['hard', 'hard'],
-          ['partial', 'degraded'],
+        expect(parsed.graph.dependencies.map((d) => d.impact)).toEqual([
+          'soft',
+          'performance',
+          'hard',
+          'partial',
         ])
       }
 

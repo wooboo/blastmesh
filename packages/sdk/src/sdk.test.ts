@@ -136,7 +136,6 @@ describe('@blastmesh/sdk', () => {
         impact: 'partial',
       })
       expect(patchedImpact.impact).toBe('partial')
-      expect(patchedImpact.type).toBe('degraded')
 
       expect(seen.every((s) => s.auth === 'Bearer sdk-token')).toBe(true)
     } finally {

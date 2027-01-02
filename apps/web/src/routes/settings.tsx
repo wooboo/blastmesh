@@ -228,6 +228,36 @@ interface TagFormState {
   readonly flagAsAlert: boolean
 }
 
+function ImpactFilterToggle({
+  value,
+  onChange,
+  itemClass,
+}: {
+  readonly value: ReadonlyArray<DependencyImpact>
+  readonly onChange: (next: Array<DependencyImpact>) => void
+  readonly itemClass: string
+}) {
+  return (
+    <div className="space-y-1">
+      <Label className="text-xs">Follow dependency impact (empty = all)</Label>
+      <ToggleGroup
+        type="multiple"
+        variant="outline"
+        value={[...value]}
+        onValueChange={(v) => onChange(v as Array<DependencyImpact>)}
+        className="flex-wrap justify-start"
+        aria-label="Follow dependency impact"
+      >
+        {DEPENDENCY_IMPACTS.map((impact) => (
+          <ToggleGroupItem key={impact} value={impact} className={itemClass}>
+            {DEPENDENCY_IMPACT_META[impact].label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
+  )
+}
+
 function emptyForm(scope: TagScope): TagFormState {
   return {
     id: null,
@@ -1215,31 +1245,11 @@ function SettingsPage() {
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <Label className="text-xs">
-                    Follow dependency impact (empty = all)
-                  </Label>
-                  <ToggleGroup
-                    type="multiple"
-                    variant="outline"
-                    value={cfAllowedImpacts}
-                    onValueChange={(v) =>
-                      setCfAllowedImpacts(v as Array<DependencyImpact>)
-                    }
-                    className="flex-wrap justify-start"
-                    aria-label="Follow dependency impact"
-                  >
-                    {DEPENDENCY_IMPACTS.map((impact) => (
-                      <ToggleGroupItem
-                        key={impact}
-                        value={impact}
-                        className={segItemClass}
-                      >
-                        {DEPENDENCY_IMPACT_META[impact].label}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                </div>
+                <ImpactFilterToggle
+                  value={cfAllowedImpacts}
+                  onChange={setCfAllowedImpacts}
+                  itemClass={segItemClass}
+                />
 
                 <div className="space-y-1.5">
                   <Label className="text-xs">Output mode</Label>
@@ -1891,34 +1901,13 @@ function SettingsPage() {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-xs">
-                      Follow dependency impact (empty = all)
-                    </Label>
-                    <ToggleGroup
-                      type="multiple"
-                      variant="outline"
-                      value={[...form.allowedImpacts]}
-                      onValueChange={(v) =>
-                        setForm({
-                          ...form,
-                          allowedImpacts: v as Array<DependencyImpact>,
-                        })
-                      }
-                      className="flex-wrap justify-start"
-                      aria-label="Follow dependency impact"
-                    >
-                      {DEPENDENCY_IMPACTS.map((impact) => (
-                        <ToggleGroupItem
-                          key={impact}
-                          value={impact}
-                          className={segItemClass}
-                        >
-                          {DEPENDENCY_IMPACT_META[impact].label}
-                        </ToggleGroupItem>
-                      ))}
-                    </ToggleGroup>
-                  </div>
+                  <ImpactFilterToggle
+                    value={form.allowedImpacts}
+                    onChange={(allowedImpacts) =>
+                      setForm({ ...form, allowedImpacts })
+                    }
+                    itemClass={segItemClass}
+                  />
 
                   {form.scope === 'node' && (
                     <div className="flex items-center justify-between pt-1">

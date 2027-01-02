@@ -552,7 +552,7 @@ export const GraphExportDependencySchema = Schema.Struct({
   target: Schema.String,
   impact: DependencyImpactSchema,
   // @deprecated since 0.4.0, remove in 0.6.0: use impact
-  type: LegacyDependencyTypeSchema,
+  type: Schema.optional(LegacyDependencyTypeSchema),
   impactDescription: Schema.String,
   tags: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,

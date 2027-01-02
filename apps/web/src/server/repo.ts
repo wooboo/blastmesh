@@ -3,9 +3,12 @@ import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/client'
 import * as schema from '@/db/schema'
-import type { DependencyTypeEnum } from '@/db/schema'
 import { defaultAlertLevel } from '@/domain/alert-tags'
-import type { DependencyImpact } from '@/domain/impact'
+import {
+  IMPACT_TO_STORED_TYPE,
+  STORED_TYPE_TO_IMPACT,
+  type DependencyImpact,
+} from '@/domain/impact'
 import {
   ConflictError,
   DbError,
@@ -503,24 +506,7 @@ function mapComponentRow(
   }
 }
 
-// The dependencies.type column keeps the original four values (hard, degraded, async, deployment)
-// because the mapping is 1:1, rolling updates on PostgreSQL run 0.3.0 and this version side by
-// side, and keeping the column avoids a migration and stays reversible. Everything above the repo
-// layer only knows DependencyImpact.
-const STORED_TYPE_TO_IMPACT: Readonly<Record<DependencyTypeEnum, DependencyImpact>> = {
-  hard: 'hard',
-  degraded: 'partial',
-  async: 'performance',
-  deployment: 'soft',
-}
-
-const IMPACT_TO_STORED_TYPE: Readonly<Record<DependencyImpact, DependencyTypeEnum>> = {
-  hard: 'hard',
-  partial: 'degraded',
-  performance: 'async',
-  soft: 'deployment',
-}
-
+// dependencies.type keeps the 0.3.0 values so rolling updates stay reversible without a migration.
 function mapDependencyRow(
   row: Tables['dependencies']['$inferSelect'],
   tagIds: ReadonlyArray<string>,

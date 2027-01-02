@@ -265,8 +265,6 @@ function normalizeRawGraphPayload(
       target:
         typeof r.target === 'string' ? r.target.trim().toLowerCase() : r.target,
       impact,
-      // @deprecated since 0.4.0, remove in 0.6.0: use impact
-      type: impactToLegacyType(impact),
       impactDescription:
         typeof r.impactDescription === 'string'
           ? r.impactDescription.trim()

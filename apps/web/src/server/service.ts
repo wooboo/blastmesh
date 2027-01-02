@@ -24,7 +24,11 @@ import {
   jobTagSlug,
   parseDownTags,
 } from '@/domain/alert-tags'
-import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
+import {
+  findActiveDownComponentIds,
+  getCheckinMaxAgeMinutes,
+  isCheckinOverdue,
+} from '@/domain/alerts'
 import { isValidCustomFieldKey, mergeCustomFields } from '@/domain/field-groups'
 import { impactToLegacyType } from '@/domain/impact'
 import { buildMeshHistory, type MeshHistory } from '@/domain/mesh-history'
@@ -144,7 +148,7 @@ export interface MeshSnapshot extends Mesh {
   readonly customFields: ReadonlyArray<CustomFieldDef>
   readonly tagScheduleEval: TagScheduleEvaluation
   readonly subscriptions: ReadonlyArray<SubscriptionItem>
-  readonly downTags: ReadonlyArray<string>
+  readonly downComponentIds: ReadonlyArray<string>
   readonly propagation: PropagationSnapshot
   readonly computedFields: ComputedFieldsByComponent
   readonly computedTags: ComputedTagsResult
@@ -884,10 +888,14 @@ export const BlastMeshServiceLive = Layer.effect(
           const components = mesh.components.filter((c) => isOnGraph(c, graph.id))
           const shown = new Set(components.map((c) => c.id))
           const downTags = parseDownTags(process.env['ALERT_DOWN_TAGS'])
+          const downComponentIds = findActiveDownComponentIds(
+            { ...mesh, tags },
+            downTags,
+            nowMs,
+          )
           const propagation = computeImpactPropagation({
             ...mesh,
-            tags,
-            downTags,
+            downComponentIds,
             monitoredComponentIds: subscriptions.map((s) => s.componentId),
           })
           const eventsFromOutside = new Set(
@@ -914,7 +922,7 @@ export const BlastMeshServiceLive = Layer.effect(
             tagSchedules: mesh.tagSchedules.filter((s) => shown.has(s.componentId)),
             tagScheduleEval: evaluateTagSchedules(mesh.tagSchedules, nowMs),
             subscriptions,
-            downTags,
+            downComponentIds,
             propagation: {
               ...propagation,
               impactedMonitoredIds: propagation.impactedMonitoredIds.filter((id) => shown.has(id)),

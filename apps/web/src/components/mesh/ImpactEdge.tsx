@@ -132,7 +132,7 @@ export function ImpactEdge({
   const hasPlannedDowntime =
     plannedSeverity !== null && plannedSeverity !== 'release'
   const showPlanned = hasPlannedDowntime && eventFilter !== 'active'
-  const hasDowntime = !isSoftOnly && (showActive || showPlanned) && !dimmed
+  const hasDowntime = (showActive || showPlanned) && !dimmed
 
   const severityColor = showActive
     ? SEVERITY_STYLES[activeSeverity!].colorVar

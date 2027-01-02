@@ -242,8 +242,8 @@ export function EdgeDetailSheet({
             </button>
           </SheetTitle>
           <SheetDescription>
-            Outages or delays on <strong>{source.name}</strong> propagate
-            downstream to <strong>{target.name}</strong> along these links.
+            What happens to <strong>{target.name}</strong> when{' '}
+            <strong>{source.name}</strong> is down.
             {shownIn.length > 1 &&
               ` Shared by the graphs ${shownIn.map((g) => g.name).join(', ')}.`}
           </SheetDescription>

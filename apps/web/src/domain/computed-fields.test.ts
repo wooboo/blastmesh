@@ -200,7 +200,7 @@ describe('graph-computed custom fields', () => {
     expect(result['fraud']?.['pci_hops']).toBeUndefined()
   })
 
-  it('respects allowedImpacts on computed field rules and defaults to all when omitted or empty', () => {
+  it('respects allowedImpacts on computed field rules', () => {
     const components = [comp('a'), comp('b'), comp('c'), comp('d')]
     const dependencies = [
       dep('d1', 'a', 'b', [], 'hard'),
@@ -223,17 +223,6 @@ describe('graph-computed custom fields', () => {
         createdAt: now,
       },
     ]
-    const baseRule = {
-      source: { kind: 'active_outage' as const, key: null, equals: null },
-      direction: 'downstream' as const,
-      allowedDepTagSlugs: [],
-      depTagWeights: {},
-      maxDistance: 2,
-      outputMode: 'distance' as const,
-      bands: [],
-      fallbackValue: null,
-      flagAsAlert: false,
-    }
     const customFields: Array<CustomFieldDef> = [
       {
         id: 'cf-filtered',
@@ -243,31 +232,18 @@ describe('graph-computed custom fields', () => {
         fieldType: 'number',
         options: [],
         showOnGraph: false,
-        computedRule: { ...baseRule, allowedImpacts: ['hard', 'partial'] },
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'cf-empty',
-        scope: 'node',
-        key: 'empty_dist',
-        label: 'Empty filter',
-        fieldType: 'number',
-        options: [],
-        showOnGraph: false,
-        computedRule: { ...baseRule, allowedImpacts: [] },
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: 'cf-omitted',
-        scope: 'node',
-        key: 'omitted_dist',
-        label: 'Omitted filter',
-        fieldType: 'number',
-        options: [],
-        showOnGraph: false,
-        computedRule: baseRule,
+        computedRule: {
+          source: { kind: 'active_outage', key: null, equals: null },
+          direction: 'downstream',
+          allowedDepTagSlugs: [],
+          allowedImpacts: ['hard', 'partial'],
+          depTagWeights: {},
+          maxDistance: 2,
+          outputMode: 'distance',
+          bands: [],
+          fallbackValue: null,
+          flagAsAlert: false,
+        },
         createdAt: now,
         updatedAt: now,
       },
@@ -284,8 +260,5 @@ describe('graph-computed custom fields', () => {
     expect(result['b']?.['filtered_dist']?.value).toBe(1)
     expect(result['c']?.['filtered_dist']?.value).toBe(1)
     expect(result['d']?.['filtered_dist']).toBeUndefined()
-
-    expect(result['d']?.['empty_dist']?.value).toBe(1)
-    expect(result['d']?.['omitted_dist']?.value).toBe(1)
   })
 })

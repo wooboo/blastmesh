@@ -1,4 +1,3 @@
-import { classifyDownComponents, DEFAULT_DOWN_TAGS } from './alert-tags'
 import { propagateImpact, type DependencyImpact } from './impact'
 import {
   SEVERITY_META,
@@ -6,16 +5,11 @@ import {
   type DependencyItem,
   type DowntimeEventItem,
   type ImpactSeverity,
-  type TagItem,
 } from './schema'
 
 export type PropagationSource =
   | { readonly kind: 'event'; readonly event: DowntimeEventItem }
-  | {
-      readonly kind: 'component'
-      readonly componentId: string
-      readonly componentName: string
-    }
+  | { readonly kind: 'component' }
 
 export interface PropagatedImpact {
   readonly source: PropagationSource
@@ -69,29 +63,17 @@ export function eventToDirectSeverity(
   return 'release'
 }
 
-export function propagateAcrossEdge(
-  incoming: ImpactSeverity,
-  impact: DependencyImpact,
-): ImpactSeverity | null {
-  return propagateImpact(incoming, impact)
-}
-
 export function computeImpactPropagation(params: {
   readonly components: ReadonlyArray<ComponentItem>
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly events: ReadonlyArray<DowntimeEventItem>
-  readonly tags?: ReadonlyArray<TagItem>
-  readonly downTags?: ReadonlyArray<string>
+  readonly downComponentIds: ReadonlyArray<string>
   readonly monitoredComponentIds: ReadonlyArray<string>
 }): PropagationSnapshot {
   const { components, dependencies, events, monitoredComponentIds } = params
   const monitoredSet = new Set(monitoredComponentIds)
   const componentById = new Map(components.map((c) => [c.id, c]))
-  const { activeDown } = classifyDownComponents(
-    components,
-    params.tags ?? [],
-    new Set(params.downTags ?? DEFAULT_DOWN_TAGS),
-  )
+  const activeDown = new Set(params.downComponentIds)
 
   // Outgoing adjacency: upstream (sourceId) -> downstream edges
   const outgoing = new Map<string, Array<DependencyItem>>()
@@ -234,11 +216,7 @@ export function computeImpactPropagation(params: {
       (evt) => evt.kind === 'outage',
     )
     if (hasRecordedOutage) continue
-    propagateFromSource(comp, 'outage', false, {
-      kind: 'component',
-      componentId: comp.id,
-      componentName: comp.name,
-    })
+    propagateFromSource(comp, 'outage', false, { kind: 'component' })
   }
 
   const componentStates: Record<string, ComponentImpactState> = {}
