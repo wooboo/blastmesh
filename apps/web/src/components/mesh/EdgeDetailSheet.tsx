@@ -27,6 +27,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { mergeCustomFields } from '@/domain/field-groups'
 import {
   DEPENDENCY_TYPE_META,
   isOnGraph,
@@ -47,7 +48,7 @@ import {
 } from '@/server/functions'
 import { canManageDependencies, canManageTags } from '@/server/rbac'
 import type { MeshSnapshot } from '@/server/service'
-import { PropertyEditor, applyCustomFieldsPatch } from './PropertyEditor'
+import { PropertyEditor } from './PropertyEditor'
 
 interface EdgeDetailSheetProps {
   readonly source: ComponentItem | null
@@ -82,6 +83,7 @@ export function EdgeDetailSheet({
   const [newImpact, setNewImpact] = useState('')
   const [newTagIds, setNewTagIds] = useState<Array<string>>([])
   const [newCustomFields, setNewCustomFields] = useState<CustomFieldsMap>({})
+  const [newPropsEditing, setNewPropsEditing] = useState(false)
 
   if (!source || !target) {
     return <Sheet open={false} onOpenChange={() => {}} />
@@ -100,9 +102,6 @@ export function EdgeDetailSheet({
   const tagById = new Map(snapshot.tags.map((t) => [t.id, t]))
   const manualDepTags = snapshot.tags.filter(
     (t) => t.scope === 'dependency' && t.computedRule === null,
-  )
-  const depFieldDefs = snapshot.customFields.filter(
-    (f) => f.scope === 'dependency' && f.computedRule === null,
   )
 
   async function handleToggleDepTag(dep: DependencyItem, tagId: string) {
@@ -177,7 +176,7 @@ export function EdgeDetailSheet({
 
   async function handleCreateExtra(e: React.FormEvent) {
     e.preventDefault()
-    if (!source || !target) return
+    if (!source || !target || newPropsEditing) return
     setBusy(true)
     setError(null)
     try {
@@ -194,6 +193,7 @@ export function EdgeDetailSheet({
       setNewImpact('')
       setNewTagIds([])
       setNewCustomFields({})
+      setNewPropsEditing(false)
       setAddingNew(false)
       await onMutated()
     } catch (err) {
@@ -497,7 +497,7 @@ export function EdgeDetailSheet({
                       key={dep.id}
                       scope="dependency"
                       values={dep.customFields}
-                      fieldDefs={depFieldDefs}
+                      fieldDefs={snapshot.customFields}
                       canEdit={canEdit}
                       canManageDefs={canManageFieldDefs}
                       onSavePatch={async (patch) => {
@@ -506,10 +506,7 @@ export function EdgeDetailSheet({
                         })
                         await onMutated()
                       }}
-                      onDefCreated={async () => {
-                        await onMutated()
-                      }}
-                      onVisibilityChanged={onMutated}
+                      onDefsChanged={onMutated}
                     />
                   </div>
                 </div>
@@ -607,23 +604,24 @@ export function EdgeDetailSheet({
                     <PropertyEditor
                       scope="dependency"
                       values={newCustomFields}
-                      fieldDefs={depFieldDefs}
+                      fieldDefs={snapshot.customFields}
                       canEdit
                       canManageDefs={canManageFieldDefs}
                       nestedInForm
-                      showVisibilityToggle={false}
-                      showSettingsLink={false}
-                      compact
+                      onEditingChange={setNewPropsEditing}
                       onSavePatch={async (patch) => {
                         setNewCustomFields((prev) =>
-                          applyCustomFieldsPatch(prev, patch),
+                          mergeCustomFields(prev, patch),
                         )
                       }}
-                      onDefCreated={async () => {
-                        await onMutated()
-                      }}
+                      onDefsChanged={onMutated}
                     />
                   </div>
+                  {newPropsEditing && (
+                    <p className="text-right text-[11px] text-muted-foreground">
+                      Finish or cancel the property form before adding.
+                    </p>
+                  )}
                   <div className="flex justify-end gap-2">
                     <Button
                       type="button"
@@ -633,6 +631,7 @@ export function EdgeDetailSheet({
                       onClick={() => {
                         setAddingNew(false)
                         setNewCustomFields({})
+                        setNewPropsEditing(false)
                       }}
                     >
                       Cancel
@@ -641,7 +640,7 @@ export function EdgeDetailSheet({
                       type="submit"
                       size="sm"
                       className="h-7 text-xs"
-                      disabled={busy}
+                      disabled={busy || newPropsEditing}
                     >
                       Add Dependency
                     </Button>

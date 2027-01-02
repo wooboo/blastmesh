@@ -146,11 +146,17 @@ export function ComponentDetailSheet({
     [snapshot.customFields],
   )
 
+  const nodeDefKeys = useMemo(
+    () => new Set(nodeFieldDefs.map((f) => f.key)),
+    [nodeFieldDefs],
+  )
+
   const visiblePropertyCount = useMemo(() => {
     if (!component) return 0
-    return Object.keys(component.customFields).filter((k) => !isJobField(k))
-      .length
-  }, [component])
+    return Object.keys(component.customFields).filter(
+      (k) => nodeDefKeys.has(k) || !isJobField(k),
+    ).length
+  }, [component, nodeDefKeys])
 
   if (!component) {
     return <Sheet open={false} onOpenChange={() => {}} />
@@ -607,20 +613,16 @@ export function ComponentDetailSheet({
               key={dep.id}
               scope="dependency"
               values={dep.customFields}
-              fieldDefs={depFieldDefs}
+              fieldDefs={snapshot.customFields}
               canEdit={canEditDep}
               canManageDefs={canToggleFieldVisibility}
-              compact
               onSavePatch={async (patch) => {
                 await setDependencyCustomFieldsFn({
                   data: { dependencyId: dep.id, customFields: patch },
                 })
                 await onMutated()
               }}
-              onDefCreated={async () => {
-                await onMutated()
-              }}
-              onVisibilityChanged={onMutated}
+              onDefsChanged={onMutated}
             />
           </div>
         )}
@@ -1007,8 +1009,8 @@ export function ComponentDetailSheet({
                     key={component.id}
                     scope="node"
                     values={component.customFields}
-                    fieldDefs={nodeFieldDefs}
-                    excludeKey={isJobField}
+                    fieldDefs={snapshot.customFields}
+                    excludeUndefinedKey={isJobField}
                     canEdit={canEdit}
                     canManageDefs={canToggleFieldVisibility}
                     onSavePatch={async (patch) => {
@@ -1018,10 +1020,7 @@ export function ComponentDetailSheet({
                       setHistoryRefreshToken((n) => n + 1)
                       await onMutated()
                     }}
-                    onDefCreated={async () => {
-                      await onMutated()
-                    }}
-                    onVisibilityChanged={onMutated}
+                    onDefsChanged={onMutated}
                   />
                 </div>
               )}

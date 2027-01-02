@@ -7,10 +7,7 @@ import {
 } from '@tanstack/react-router'
 import { ArrowRight, Link2, Plus, RotateCcw, Search, Star, Waypoints } from 'lucide-react'
 import { MultiSelectFilter } from '@/components/MultiSelectFilter'
-import {
-  PropertyEditor,
-  applyCustomFieldsPatch,
-} from '@/components/mesh/PropertyEditor'
+import { PropertyEditor } from '@/components/mesh/PropertyEditor'
 import { SEVERITY_STYLES } from '@/components/mesh/status-styles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,6 +30,7 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { mergeCustomFields } from '@/domain/field-groups'
 import {
   COMPONENTS_SEARCH_DEFAULTS,
   DEPENDENCY_TYPE_META,
@@ -184,13 +182,6 @@ function ComponentsPage() {
       ),
     [snapshot.tags],
   )
-  const depFieldDefs = useMemo(
-    () =>
-      snapshot.customFields.filter(
-        (f) => f.scope === 'dependency' && f.computedRule === null,
-      ),
-    [snapshot.customFields],
-  )
   const tagById = useMemo(
     () => new Map(snapshot.tags.map((t) => [t.id, t])),
     [snapshot.tags],
@@ -322,6 +313,13 @@ function ComponentsPage() {
   )
   const [impactDescription, setImpactDescription] = useState('')
   const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
+  const [depPropsEditing, setDepPropsEditing] = useState(false)
+
+  function closeDepDialog() {
+    setDepDialogOpen(false)
+    setDepCustomFields({})
+    setDepPropsEditing(false)
+  }
 
   function toggleInList(list: Array<string>, id: string): Array<string> {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
@@ -371,6 +369,7 @@ function ComponentsPage() {
 
   async function handleAddDependency(e: React.FormEvent) {
     e.preventDefault()
+    if (depPropsEditing) return
     setBusy(true)
     setError(null)
     try {
@@ -385,8 +384,7 @@ function ComponentsPage() {
         },
       })
       setImpactDescription('')
-      setDepCustomFields({})
-      setDepDialogOpen(false)
+      closeDepDialog()
       await router.invalidate()
     } catch (err) {
       setError(
@@ -417,8 +415,8 @@ function ComponentsPage() {
             <Dialog
               open={depDialogOpen}
               onOpenChange={(open) => {
-                setDepDialogOpen(open)
-                if (!open) setDepCustomFields({})
+                if (open) setDepDialogOpen(true)
+                else closeDepDialog()
               }}
             >
               <DialogTrigger asChild>
@@ -513,32 +511,35 @@ function ComponentsPage() {
                     <PropertyEditor
                       scope="dependency"
                       values={depCustomFields}
-                      fieldDefs={depFieldDefs}
+                      fieldDefs={snapshot.customFields}
                       canEdit
                       canManageDefs={canManageFieldDefs}
                       nestedInForm
-                      showVisibilityToggle={false}
-                      showSettingsLink={false}
-                      compact
+                      onEditingChange={setDepPropsEditing}
                       onSavePatch={async (patch) => {
                         setDepCustomFields((prev) =>
-                          applyCustomFieldsPatch(prev, patch),
+                          mergeCustomFields(prev, patch),
                         )
                       }}
-                      onDefCreated={async () => {
+                      onDefsChanged={async () => {
                         await router.invalidate()
                       }}
                     />
                   </div>
+                  {depPropsEditing && (
+                    <p className="text-right text-[11px] text-muted-foreground">
+                      Finish or cancel the property form before linking.
+                    </p>
+                  )}
                   <div className="flex justify-end gap-2">
                     <Button
                       type="button"
                       variant="ghost"
-                      onClick={() => setDepDialogOpen(false)}
+                      onClick={closeDepDialog}
                     >
                       Cancel
                     </Button>
-                    <Button type="submit" disabled={busy}>
+                    <Button type="submit" disabled={busy || depPropsEditing}>
                       Link Dependency
                     </Button>
                   </div>

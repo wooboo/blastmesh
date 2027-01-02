@@ -491,6 +491,11 @@ function MeshPage() {
       />
 
       <EdgeDetailSheet
+        key={
+          selectedEdgePair
+            ? `${selectedEdgePair.source.id}:${selectedEdgePair.target.id}`
+            : 'closed'
+        }
         source={selectedEdgePair?.source ?? null}
         target={selectedEdgePair?.target ?? null}
         snapshot={snapshot}

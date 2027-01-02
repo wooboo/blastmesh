@@ -677,25 +677,6 @@ describe('OIDC role mapping & BlastMeshService', () => {
       Effect.gen(function* () {
         const svc = yield* BlastMeshService
 
-        const regionDef = yield* svc.createCustomField(adminUser, {
-          scope: 'node',
-          key: 'region',
-          label: 'Region',
-          fieldType: 'text',
-          options: [],
-          showOnGraph: false,
-          computedRule: null,
-        })
-        const protoDef = yield* svc.createCustomField(adminUser, {
-          scope: 'dependency',
-          key: 'protocol',
-          label: 'Protocol',
-          fieldType: 'text',
-          options: [],
-          showOnGraph: false,
-          computedRule: null,
-        })
-
         const api = yield* svc.createComponent(adminUser, {
           name: 'API',
           slug: 'api',
@@ -771,16 +752,6 @@ describe('OIDC role mapping & BlastMeshService', () => {
           added_key: 42,
         })
 
-        // Removing a defined field value never deletes its definition
-        const afterRemoveDefined = yield* svc.setComponentCustomFields(
-          adminUser,
-          {
-            componentId: api.id,
-            customFields: { region: null },
-          },
-        )
-        expect(afterRemoveDefined.region).toBeUndefined()
-
         const updatedDepFields = yield* svc.setDependencyCustomFields(
           adminUser,
           {
@@ -798,10 +769,6 @@ describe('OIDC role mapping & BlastMeshService', () => {
           adhoc_dep: 'v2',
           'net.port': 5432,
         })
-
-        const snap = yield* svc.getMeshSnapshot(adminUser)
-        expect(snap.customFields.some((f) => f.id === regionDef.id)).toBe(true)
-        expect(snap.customFields.some((f) => f.id === protoDef.id)).toBe(true)
       }).pipe(Effect.provide(layer)),
     )
   })

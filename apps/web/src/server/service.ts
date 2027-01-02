@@ -24,7 +24,7 @@ import {
   jobTagSlug,
 } from '@/domain/alert-tags'
 import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
-import { isValidCustomFieldKey } from '@/domain/field-groups'
+import { isValidCustomFieldKey, mergeCustomFields } from '@/domain/field-groups'
 import { buildMeshHistory, type MeshHistory } from '@/domain/mesh-history'
 import {
   isJobFailing,
@@ -436,21 +436,6 @@ function normalizeAndValidateStatusSlugs(
     })
   }
   return statusSlugs
-}
-
-function mergeCustomFields(
-  current: CustomFieldsMap,
-  patch: Readonly<Record<string, string | number | boolean | null>>,
-): CustomFieldsMap {
-  const merged: Record<string, string | number | boolean> = { ...current }
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) {
-      delete merged[k]
-    } else {
-      merged[k] = v
-    }
-  }
-  return merged
 }
 
 function assertValidTagIdsForScope(
