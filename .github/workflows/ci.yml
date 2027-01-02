@@ -53,3 +53,6 @@ jobs:
       - run: pnpm test
         env:
           TEST_DATABASE_URL: postgresql://blastmesh:blastmesh@127.0.0.1:5432/postgres
+      - run: pnpm --filter @blastmesh/web test:replicas
+        env:
+          TEST_DATABASE_URL: postgresql://blastmesh:blastmesh@127.0.0.1:5432/postgres
