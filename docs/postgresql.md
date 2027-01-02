@@ -80,7 +80,7 @@ Verified with five processes against PostgreSQL 18: 20 rounds yielded 19 committ
 | --- | --- | --- |
 | Live browser updates | In-process event bus | Each change sends `pg_notify` after commit; every replica holds a `LISTEN` connection and refreshes connected browsers on reconnect. |
 | Buffered check writes | Flushed every 60 s | Flushed every 5 s per replica; history rollups lag 2 minutes so late flushes are included. |
-| History rollups and pruning | In-process timer | Coordinated rounds in `background_jobs`. |
+| History rollups and pruning | Rounds in `background_jobs` | The same, so one replica does each round. |
 | Graceful shutdown | `SIGTERM` closes SSE streams and stops timers; in-flight requests and deliveries finish, then `beforeExit` flushes buffered checks and folds the WAL. | The same, and `LISTEN` ends first and the pool closes last. |
 | Telegram one-time join codes | Stored in `telegram_codes` | Stored in `telegram_codes` with database time (`dialect.now`) so any replica can verify them. |
 | Session signing | Optional `SESSION_SECRET` (random per process) | `SESSION_SECRET` is required at startup so every replica validates the same cookies. |
