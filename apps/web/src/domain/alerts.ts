@@ -154,7 +154,7 @@ function hasProbeTarget(component: ComponentItem): boolean {
     'probe.http.url',
     'probe.tcp.address',
     'probe.icmp.host',
-    // @deprecated since 0.1.0, remove in 0.3.0: use the three fields above
+    // @deprecated since 0.1.0, remove in 0.4.0: use the three fields above
     'endpoint',
     'ping_host',
   ].some((k) => typeof f[k] === 'string' && String(f[k]).trim() !== '')
@@ -476,7 +476,7 @@ function observeProbe(
   for (const c of probed) {
     const raw =
       c.customFields['probe.result.checked_at'] ??
-      // @deprecated since 0.1.0, remove in 0.3.0: use probe.result.checked_at
+      // @deprecated since 0.1.0, remove in 0.4.0: use probe.result.checked_at
       c.customFields['probe_checked_at']
     const at = Date.parse(typeof raw === 'string' ? raw : c.createdAt)
     if (!Number.isNaN(at)) newest = Math.max(newest, at)

@@ -7,7 +7,7 @@ export const STATUS_TAG_DEGRADED = 'probe.status.degraded'
 export const STATUS_TAG_DOWN = 'probe.status.down'
 export const DEFAULT_DOWN_TAGS: ReadonlyArray<string> = [
   STATUS_TAG_DOWN,
-  // @deprecated since 0.1.0, remove in 0.3.0: use probe.status.down
+  // @deprecated since 0.1.0, remove in 0.4.0: use probe.status.down
   'probe-down',
 ]
 
