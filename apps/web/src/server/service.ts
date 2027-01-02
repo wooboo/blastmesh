@@ -22,9 +22,15 @@ import {
   STATUS_TAG_DOWN,
   STATUS_TAG_UP,
   jobTagSlug,
+  parseDownTags,
 } from '@/domain/alert-tags'
-import { getCheckinMaxAgeMinutes, isCheckinOverdue } from '@/domain/alerts'
+import {
+  findActiveDownComponentIds,
+  getCheckinMaxAgeMinutes,
+  isCheckinOverdue,
+} from '@/domain/alerts'
 import { isValidCustomFieldKey, mergeCustomFields } from '@/domain/field-groups'
+import { impactToLegacyType } from '@/domain/impact'
 import { buildMeshHistory, type MeshHistory } from '@/domain/mesh-history'
 import {
   isJobFailing,
@@ -142,6 +148,7 @@ export interface MeshSnapshot extends Mesh {
   readonly customFields: ReadonlyArray<CustomFieldDef>
   readonly tagScheduleEval: TagScheduleEvaluation
   readonly subscriptions: ReadonlyArray<SubscriptionItem>
+  readonly downComponentIds: ReadonlyArray<string>
   readonly propagation: PropagationSnapshot
   readonly computedFields: ComputedFieldsByComponent
   readonly computedTags: ComputedTagsResult
@@ -880,13 +887,22 @@ export const BlastMeshServiceLive = Layer.effect(
 
           const components = mesh.components.filter((c) => isOnGraph(c, graph.id))
           const shown = new Set(components.map((c) => c.id))
+          const downTags = parseDownTags(process.env['ALERT_DOWN_TAGS'])
+          const downComponentIds = findActiveDownComponentIds(
+            { ...mesh, tags },
+            downTags,
+            nowMs,
+          )
           const propagation = computeImpactPropagation({
             ...mesh,
+            downComponentIds,
             monitoredComponentIds: subscriptions.map((s) => s.componentId),
           })
           const eventsFromOutside = new Set(
             components.flatMap((c) =>
-              (propagation.components[c.id]?.propagatedImpacts ?? []).map((i) => i.event.id),
+              (propagation.components[c.id]?.propagatedImpacts ?? []).flatMap((i) =>
+                i.source.kind === 'event' ? [i.source.event.id] : [],
+              ),
             ),
           )
 
@@ -906,6 +922,7 @@ export const BlastMeshServiceLive = Layer.effect(
             tagSchedules: mesh.tagSchedules.filter((s) => shown.has(s.componentId)),
             tagScheduleEval: evaluateTagSchedules(mesh.tagSchedules, nowMs),
             subscriptions,
+            downComponentIds,
             propagation: {
               ...propagation,
               impactedMonitoredIds: propagation.impactedMonitoredIds.filter((id) => shown.has(id)),
@@ -1209,7 +1226,7 @@ export const BlastMeshServiceLive = Layer.effect(
           }
           const updated = yield* repo.updateDependency({
             id: input.id,
-            type: input.type,
+            impact: input.impact,
             impactDescription: input.impactDescription.trim(),
           })
           publishMeshEvent({
@@ -1670,7 +1687,9 @@ export const BlastMeshServiceLive = Layer.effect(
               id: d.id,
               source: compSlugById.get(d.sourceId) ?? d.sourceId,
               target: compSlugById.get(d.targetId) ?? d.targetId,
-              type: d.type,
+              impact: d.impact,
+              // @deprecated since 0.4.0, remove in 0.6.0: use impact
+              type: impactToLegacyType(d.impact),
               impactDescription: d.impactDescription,
               tags: d.tagIds
                 .map((id) => tagSlugById.get(id))
@@ -1756,6 +1775,7 @@ export const BlastMeshServiceLive = Layer.effect(
                     : undefined
 
                 return {
+                  ...(input.impact !== undefined ? { impact: input.impact } : {}),
                   ...(tagsTouched ? { tagIds: nextTagIds } : {}),
                   ...(nextFields !== undefined ? { customFields: nextFields } : {}),
                 }
@@ -1776,7 +1796,9 @@ export const BlastMeshServiceLive = Layer.effect(
             id: dependency.id,
             source: source.slug,
             target: target.slug,
-            type: dependency.type,
+            impact: dependency.impact,
+            // @deprecated since 0.4.0, remove in 0.6.0: use impact
+            type: impactToLegacyType(dependency.impact),
             impactDescription: dependency.impactDescription,
             tags: dependency.tagIds
               .map((id) => tagSlugById.get(id))
@@ -2112,7 +2134,7 @@ export const BlastMeshServiceLive = Layer.effect(
             {
               sourceId: source.id,
               targetId: target.id,
-              type: input.type,
+              impact: input.impact,
               impactDescription: input.impactDescription,
               tagIds: yield* resolveTagIds(input.tags, 'dependency'),
               customFields,

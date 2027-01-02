@@ -6,7 +6,13 @@ import type {
   TagItem,
   TagScheduleItem,
 } from './schema'
-import { ALERTS_MUTED_TAG, DEFAULT_DOWN_TAGS, defaultAlertLevel, jobTagSlug } from './alert-tags'
+import {
+  ALERTS_MUTED_TAG,
+  DEFAULT_DOWN_TAGS,
+  defaultAlertLevel,
+  jobTagSlug,
+} from './alert-tags'
+import { impactLinksIncident, impactSuppressesOutage } from './impact'
 import {
   describeJobFailure,
   isJobFailing,
@@ -142,7 +148,7 @@ interface Observation extends AlertComponent {
   readonly suppressor: { readonly key: string; readonly name: string } | null
   /** Everything downstream over hard edges. */
   readonly hardDownstream: ReadonlySet<string>
-  /** Direct targets of degraded and async edges. */
+  /** Direct targets of partial and performance edges. */
   readonly softTargets: ReadonlyArray<string>
   readonly downWithIt: ReadonlyArray<AlertComponent>
   readonly affected: ReadonlyArray<AlertComponent>
@@ -176,7 +182,7 @@ export function isCheckinOverdue(
   return nowMs - lastMs > maxAge * 60_000
 }
 
-function describeReason(component: ComponentItem): string {
+export function describeReason(component: ComponentItem): string {
   const f = component.customFields
   if (getCheckinMaxAgeMinutes(component) !== null) {
     const msg = f['checkin.message']
@@ -196,27 +202,98 @@ function isMaintenanceSlug(slug: string): boolean {
   return /downtime|maintenance/.test(slug)
 }
 
-/** Components in an active planned downtime or maintenance/downtime tag window. */
+type DownMesh = Pick<
+  AlertMesh,
+  'components' | 'dependencies' | 'tags' | 'events' | 'tagSchedules'
+>
+
+function classifyDown(
+  components: ReadonlyArray<ComponentItem>,
+  tags: ReadonlyArray<TagItem>,
+  downTags: ReadonlySet<string>,
+) {
+  const nodeTagById = new Map(tags.filter((t) => t.scope === 'node').map((t) => [t.id, t]))
+  const down = new Set<string>()
+  const muted = new Set<string>()
+  const critical = new Set<string>()
+  const outageLevels = new Map<string, AlertSeverity>()
+  for (const c of components) {
+    for (const tagId of c.tagIds) {
+      const tag = nodeTagById.get(tagId)
+      if (!tag) continue
+      const { slug, alertLevel } = tag
+      if (downTags.has(slug)) {
+        down.add(c.id)
+        if (alertLevel === null) muted.add(c.id)
+        else outageLevels.set(c.id, maxSeverity([alertLevel, outageLevels.get(c.id) ?? 'info']))
+      }
+      if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
+      if (slug === CRITICAL_TAG) critical.add(c.id)
+    }
+  }
+  return { down, muted, critical, outageLevels }
+}
+
+function hardDownstream(
+  components: ReadonlyArray<ComponentItem>,
+  dependencies: ReadonlyArray<DependencyItem>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const children = new Map<string, Array<string>>()
+  for (const dep of dependencies) {
+    if (impactSuppressesOutage(dep.impact)) {
+      children.set(dep.sourceId, [...(children.get(dep.sourceId) ?? []), dep.targetId])
+    }
+  }
+  return new Map(components.map((c) => [c.id, reachable(c.id, children)]))
+}
+
+/** Reason a component is under maintenance (own window or hard upstream's), or null. */
 function findMaintenance(
-  mesh: AlertMesh,
-  tagSlugById: ReadonlyMap<string, string>,
+  mesh: Pick<AlertMesh, 'components' | 'events' | 'tags' | 'tagSchedules'>,
+  downstream: ReadonlyMap<string, ReadonlySet<string>>,
   nowMs: number,
-): ReadonlyMap<string, string> {
-  const out = new Map<string, string>()
+): (id: string) => string | null {
+  const tagSlugById = new Map(mesh.tags.map((t) => [t.id, t.slug]))
+  const byId = new Map(mesh.components.map((c) => [c.id, c]))
+  const own = new Map<string, string>()
   for (const evt of mesh.events) {
     if (evt.kind !== 'planned_downtime' || evt.status === 'resolved') continue
     const start = Date.parse(evt.startsAt)
     const end = evt.endsAt ? Date.parse(evt.endsAt) : Infinity
-    if (nowMs >= start && nowMs < end) out.set(evt.componentId, evt.title)
+    if (nowMs >= start && nowMs < end) own.set(evt.componentId, evt.title)
   }
   for (const schedule of mesh.tagSchedules) {
     if (getTagSchedulePhase(schedule, nowMs) !== 'active') continue
     const slug = tagSlugById.get(schedule.tagId)
-    if (slug && isMaintenanceSlug(slug)) {
-      out.set(schedule.componentId, schedule.title)
-    }
+    if (slug && isMaintenanceSlug(slug)) own.set(schedule.componentId, schedule.title)
   }
-  return out
+  return (id) => {
+    const title = own.get(id)
+    if (title !== undefined) return `maintenance: ${title}`
+    for (const [mId, mTitle] of own) {
+      if (downstream.get(mId)?.has(id)) {
+        return `maintenance: ${mTitle} (${byId.get(mId)?.name ?? mId})`
+      }
+    }
+    return null
+  }
+}
+
+/** Unmuted down components not covered by active maintenance; shared with map propagation. */
+export function findActiveDownComponentIds(
+  mesh: DownMesh,
+  downTags: ReadonlyArray<string>,
+  nowMs: number,
+): ReadonlyArray<string> {
+  const { down, muted } = classifyDown(mesh.components, mesh.tags, new Set(downTags))
+  const activeDown = [...down].filter((id) => !muted.has(id))
+  if (activeDown.length === 0) return []
+  const findMaintenanceFor = findMaintenance(
+    mesh,
+    hardDownstream(mesh.components, mesh.dependencies),
+    nowMs,
+  )
+  return activeDown.filter((id) => findMaintenanceFor(id) === null)
 }
 
 function reachable(
@@ -240,54 +317,24 @@ function observeMesh(
   downTags: ReadonlySet<string>,
   nowMs: number,
 ): ReadonlyArray<Observation> {
-  const tagSlugById = new Map(mesh.tags.map((t) => [t.id, t.slug]))
   const nodeTags = mesh.tags.filter((t) => t.scope === 'node')
-  const nodeTagById = new Map(nodeTags.map((t) => [t.id, t]))
   const byId = new Map(mesh.components.map((c) => [c.id, c]))
-  const down = new Set<string>()
-  const muted = new Set<string>()
-  const critical = new Set<string>()
-  const outageLevels = new Map<string, AlertSeverity>()
-  for (const c of mesh.components) {
-    for (const tagId of c.tagIds) {
-      const tag = nodeTagById.get(tagId)
-      if (!tag) continue
-      const { slug, alertLevel } = tag
-      if (downTags.has(slug)) {
-        down.add(c.id)
-        if (alertLevel === null) muted.add(c.id)
-        else outageLevels.set(c.id, maxSeverity([alertLevel, outageLevels.get(c.id) ?? 'info']))
-      }
-      if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
-      if (slug === CRITICAL_TAG) critical.add(c.id)
-    }
-  }
-  const maintenance = findMaintenance(mesh, tagSlugById, nowMs)
-
-  const children = new Map<string, Array<string>>()
+  const { down, muted, critical, outageLevels } = classifyDown(
+    mesh.components,
+    mesh.tags,
+    downTags,
+  )
+  const downstream = hardDownstream(mesh.components, mesh.dependencies)
   const softTargets = new Map<string, Array<string>>()
   for (const dep of mesh.dependencies) {
-    if (dep.type === 'deployment') continue
-    const map = dep.type === 'hard' ? children : softTargets
-    map.set(dep.sourceId, [...(map.get(dep.sourceId) ?? []), dep.targetId])
+    if (impactLinksIncident(dep.impact) && !impactSuppressesOutage(dep.impact)) {
+      softTargets.set(dep.sourceId, [...(softTargets.get(dep.sourceId) ?? []), dep.targetId])
+    }
   }
-  const downstream = new Map(
-    mesh.components.map((c) => [c.id, reachable(c.id, children)]),
-  )
   const reaches = (from: string, to: string) =>
     downstream.get(from)?.has(to) ?? false
   const order = (id: string) => byId.get(id)?.slug ?? id
-
-  const findMaintenanceFor = (id: string): string | null => {
-    const own = maintenance.get(id)
-    if (own !== undefined) return `maintenance: ${own}`
-    for (const [mId, title] of maintenance) {
-      if (reaches(mId, id)) {
-        return `maintenance: ${title} (${byId.get(mId)?.name ?? mId})`
-      }
-    }
-    return null
-  }
+  const findMaintenanceFor = findMaintenance(mesh, downstream, nowMs)
 
   const findSuppressor = (id: string) => {
     // Inside a dependency cycle only the first component by slug stays the cause,
@@ -581,7 +628,7 @@ function mergeTold(
  * incidents. Pure: who gets told what is decided in `alert-routing.ts`, and the
  * caller must save the result together with the messages.
  *
- * Two down components are linked by a direct hard, degraded or async edge, or by a
+ * Two down components are linked by a direct hard, partial or performance edge, or by a
  * path of hard edges through healthy components. Membership is sticky: an incident
  * stays whole when the component that linked it recovers.
  */

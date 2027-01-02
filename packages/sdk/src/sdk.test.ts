@@ -64,6 +64,7 @@ describe('@blastmesh/sdk', () => {
                   id: 'dep-1',
                   source: 'app-host-1',
                   target: 'edge-proxy',
+                  impact: 'hard',
                   type: 'hard',
                   impactDescription: 'Host down',
                   tags: ['network'],
@@ -77,13 +78,16 @@ describe('@blastmesh/sdk', () => {
         }
 
         if (req.url === '/api/v1/edges/dep-1' && req.method === 'PATCH') {
+          const patchBody = body as { impact?: string } | undefined
+          const impact = patchBody?.impact ?? 'hard'
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(
             JSON.stringify({
               id: 'dep-1',
               source: 'app-host-1',
               target: 'edge-proxy',
-              type: 'hard',
+              impact,
+              type: impact === 'partial' ? 'degraded' : 'hard',
               impactDescription: 'Host down',
               tags: ['network'],
               computedTags: [],
@@ -121,11 +125,17 @@ describe('@blastmesh/sdk', () => {
 
       const edges = await client.listEdges()
       expect(edges).toHaveLength(1)
+      expect(edges[0]?.impact).toBe('hard')
 
       const updatedEdge = await client.setEdgeFields('dep-1', {
         bandwidth_gbps: 10,
       })
       expect(updatedEdge.customFields.bandwidth_gbps).toBe(10)
+
+      const patchedImpact = await client.updateEdge('dep-1', {
+        impact: 'partial',
+      })
+      expect(patchedImpact.impact).toBe('partial')
 
       expect(seen.every((s) => s.auth === 'Bearer sdk-token')).toBe(true)
     } finally {
@@ -148,9 +158,11 @@ describe('@blastmesh/sdk', () => {
       },
     })
     const node = { slug: 'nightly', name: 'Nightly', team: 'Jobs' }
-    const edge = { source: 'nas', target: 'nightly', type: 'hard' } as const
+    const edge = { source: 'nas', target: 'nightly', impact: 'hard' } as const
+    const legacyEdge = { source: 'nas', target: 'nightly', type: 'degraded' } as const
     await client.createNode(node)
     await client.createEdge(edge)
+    await client.createEdge(legacyEdge)
     const res = await client.checkIn('nightly', { status: 'ok', durationSeconds: 12 })
     await client.deleteNode('nightly')
 
@@ -159,6 +171,7 @@ describe('@blastmesh/sdk', () => {
     expect(seen).toEqual([
       { url: `${base}/nodes`, method: 'POST', body: node },
       { url: `${base}/edges`, method: 'POST', body: edge },
+      { url: `${base}/edges`, method: 'POST', body: legacyEdge },
       {
         url: `${base}/nodes/nightly/checkin`,
         method: 'POST',

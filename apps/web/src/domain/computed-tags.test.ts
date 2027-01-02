@@ -30,12 +30,13 @@ function makeDep(
   sourceId: string,
   targetId: string,
   tagIds: ReadonlyArray<string> = [],
+  impact: DependencyItem['impact'] = 'hard',
 ): DependencyItem {
   return {
     id,
     sourceId,
     targetId,
-    type: 'hard',
+    impact,
     impactDescription: '',
     tagIds,
     customFields: {},
@@ -164,5 +165,81 @@ describe('computed node and dependency tags', () => {
     expect(res.depTagIdsByDependency['d1']).toEqual(['tag-d-impact-flow'])
     expect(res.depTagIdsByDependency['d2']).toEqual(['tag-d-impact-flow'])
     expect(res.depTagIdsByDependency['d3']).toEqual([])
+  })
+
+  it('filters traversal by allowedImpacts when configured, and follows all impacts when omitted or empty', () => {
+    const baseRule = {
+      source: { kind: 'active_outage' as const, key: null, equals: null },
+      direction: 'downstream' as const,
+      allowedDepTagSlugs: [],
+      depTagWeights: {},
+      minDistance: 1,
+      maxDistance: 2,
+      flagAsAlert: true,
+    }
+    const tags: Array<TagItem> = [
+      {
+        id: 'tag-hard-only',
+        scope: 'node',
+        slug: 'hard-only',
+        name: 'Hard only',
+        description: '',
+        color: '#ef4444',
+        lineWidth: null,
+        lineStyle: null,
+        animationType: null,
+        alertLevel: null,
+        computedRule: { ...baseRule, allowedImpacts: ['hard'] },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'tag-all-impacts',
+        scope: 'node',
+        slug: 'all-impacts',
+        name: 'All impacts',
+        description: '',
+        color: '#f59e0b',
+        lineWidth: null,
+        lineStyle: null,
+        animationType: null,
+        alertLevel: null,
+        computedRule: baseRule,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]
+    const components = [
+      makeComp('src'),
+      makeComp('hard-tgt'),
+      makeComp('partial-tgt'),
+      makeComp('soft-tgt'),
+    ]
+    const dependencies = [
+      makeDep('d-hard', 'src', 'hard-tgt', [], 'hard'),
+      makeDep('d-partial', 'src', 'partial-tgt', [], 'partial'),
+      makeDep('d-soft', 'src', 'soft-tgt', [], 'soft'),
+    ]
+    const events: Array<DowntimeEventItem> = [
+      {
+        id: 'e1',
+        componentId: 'src',
+        kind: 'outage',
+        status: 'active',
+        title: 'Outage',
+        description: '',
+        startsAt: now,
+        endsAt: null,
+        externalSource: null,
+        externalRef: null,
+        createdBy: 'oncall',
+        createdAt: now,
+      },
+    ]
+
+    const res = evaluateComputedTags({ components, dependencies, events, tags })
+    expect(res.nodeTagIdsByComponent['hard-tgt']).toEqual(['tag-hard-only', 'tag-all-impacts'])
+    expect(res.nodeTagIdsByComponent['partial-tgt']).toEqual(['tag-all-impacts'])
+    expect(res.nodeTagIdsByComponent['soft-tgt']).toEqual(['tag-all-impacts'])
   })
 })

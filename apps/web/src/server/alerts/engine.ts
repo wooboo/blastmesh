@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 import { getStore, type Store } from '@/db/client'
-import { DEFAULT_DOWN_TAGS } from '@/domain/alert-tags'
+import { parseDownTags } from '@/domain/alert-tags'
 import {
   DEFAULT_ALERT_TIMING,
   evaluateAlerts,
@@ -80,7 +80,6 @@ export function loadAlertConfig(
   }
   const list = (key: string) =>
     env[key]?.split(',').map((s) => s.trim()).filter(Boolean) ?? []
-  const tags = list('ALERT_DOWN_TAGS')
   return {
     enabled: env['ALERTS_ENABLED'] !== 'false',
     intervalMs: seconds('ALERT_INTERVAL_SECONDS', 15_000, 1),
@@ -91,7 +90,7 @@ export function loadAlertConfig(
       probeStaleMs: seconds('ALERT_PROBE_STALE_SECONDS', DEFAULT_ALERT_TIMING.probeStaleMs, 1),
       updateMs: seconds('ALERT_UPDATE_SECONDS', DEFAULT_ALERT_TIMING.updateMs, 0),
     },
-    downTags: tags.length > 0 ? tags : DEFAULT_DOWN_TAGS,
+    downTags: parseDownTags(env['ALERT_DOWN_TAGS']),
     timeZone: env['TZ']?.trim() || undefined,
     defaultRecipient: {
       id: DEFAULT_RECIPIENT_ID,

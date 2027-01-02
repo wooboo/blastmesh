@@ -19,12 +19,16 @@ import {
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { mergeCustomFields } from '@/domain/field-groups'
 import {
-  DEPENDENCY_TYPE_META,
+  DEFAULT_DEPENDENCY_IMPACT,
+  DEPENDENCY_IMPACTS,
+  DEPENDENCY_IMPACT_META,
+  type DependencyImpact,
+} from '@/domain/impact'
+import {
   type ComponentItem,
   type CustomFieldDef,
   type CustomFieldsMap,
   type DependencyItem,
-  type DependencyType,
   isOnGraph,
   type GraphItem,
   type TagItem,
@@ -197,7 +201,9 @@ export function QuickAddNodeDialog({
   const [description, setDescription] = useState('')
   const [nodeTagIds, setNodeTagIds] = useState<Array<string>>([])
   const [side, setSide] = useState<NeighborSide>('downstream')
-  const [depType, setDepType] = useState<DependencyType>('degraded')
+  const [depImpact, setDepImpact] = useState<DependencyImpact>(
+    DEFAULT_DEPENDENCY_IMPACT,
+  )
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
   const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
@@ -218,7 +224,7 @@ export function QuickAddNodeDialog({
     setDescription('')
     setNodeTagIds([])
     setSide(request.side ?? 'downstream')
-    setDepType('degraded')
+    setDepImpact(DEFAULT_DEPENDENCY_IMPACT)
     setDepTagIds(depTags[0] ? [depTags[0].id] : [])
     setImpactDescription('')
     setDepCustomFields({})
@@ -288,7 +294,7 @@ export function QuickAddNodeDialog({
             data: {
               sourceId,
               targetId,
-              type: depType,
+              impact: depImpact,
               impactDescription: impactDescription.trim(),
               tagIds: depTagIds,
               customFields: depCustomFields,
@@ -469,7 +475,7 @@ export function QuickAddNodeDialog({
 
             {linked.length > 0 && (
               <p className="border-t pt-3 text-xs text-muted-foreground">
-                Already connected ({linked.map((d) => DEPENDENCY_TYPE_META[d.type].label).join(', ')}
+                Already connected ({linked.map((d) => DEPENDENCY_IMPACT_META[d.impact].label).join(', ')}
                 ). This graph will show it too.
               </p>
             )}
@@ -481,29 +487,25 @@ export function QuickAddNodeDialog({
                 </div>
 
                 <div className="space-y-1">
-                  <Label htmlFor="quick-add-dep-type" className="text-xs">
-                    Outage propagation
+                  <Label htmlFor="quick-add-dep-impact" className="text-xs">
+                    Impact
                   </Label>
                   <Select
-                    value={depType}
-                    onValueChange={(v) => setDepType(v as DependencyType)}
+                    value={depImpact}
+                    onValueChange={(v) => setDepImpact(v as DependencyImpact)}
                   >
-                    <SelectTrigger id="quick-add-dep-type" className="h-9">
+                    <SelectTrigger id="quick-add-dep-impact" className="h-9">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {(
-                        Object.entries(DEPENDENCY_TYPE_META) as Array<
-                          [
-                            DependencyType,
-                            { label: string; shortImpact: string },
-                          ]
-                        >
-                      ).map(([key, meta]) => (
-                        <SelectItem key={key} value={key}>
-                          {meta.label} — {meta.shortImpact}
-                        </SelectItem>
-                      ))}
+                      {DEPENDENCY_IMPACTS.map((key) => {
+                        const meta = DEPENDENCY_IMPACT_META[key]
+                        return (
+                          <SelectItem key={key} value={key}>
+                            {meta.label} — {meta.description}
+                          </SelectItem>
+                        )
+                      })}
                     </SelectContent>
                   </Select>
                 </div>
@@ -606,7 +608,9 @@ export function QuickConnectEdgeDialog({
   readonly onCreated: () => Promise<void>
 }) {
   const [swapped, setSwapped] = useState(false)
-  const [depType, setDepType] = useState<DependencyType>('degraded')
+  const [depImpact, setDepImpact] = useState<DependencyImpact>(
+    DEFAULT_DEPENDENCY_IMPACT,
+  )
   const [depTagIds, setDepTagIds] = useState<Array<string>>([])
   const [impactDescription, setImpactDescription] = useState('')
   const [depCustomFields, setDepCustomFields] = useState<CustomFieldsMap>({})
@@ -621,7 +625,7 @@ export function QuickConnectEdgeDialog({
     if (!request) return
     const depTags = defaultDepTagsRef.current
     setSwapped(false)
-    setDepType('degraded')
+    setDepImpact(DEFAULT_DEPENDENCY_IMPACT)
     setDepTagIds(depTags[0] ? [depTags[0].id] : [])
     setImpactDescription('')
     setDepCustomFields({})
@@ -655,7 +659,7 @@ export function QuickConnectEdgeDialog({
         data: {
           sourceId: source.id,
           targetId: target.id,
-          type: depType,
+          impact: depImpact,
           impactDescription: impactDescription.trim(),
           tagIds: depTagIds,
           customFields: depCustomFields,
@@ -719,26 +723,25 @@ export function QuickConnectEdgeDialog({
             )}
 
             <div className="space-y-1">
-              <Label htmlFor="quick-edge-type" className="text-xs">
-                Outage propagation
+              <Label htmlFor="quick-edge-impact-level" className="text-xs">
+                Impact
               </Label>
               <Select
-                value={depType}
-                onValueChange={(v) => setDepType(v as DependencyType)}
+                value={depImpact}
+                onValueChange={(v) => setDepImpact(v as DependencyImpact)}
               >
-                <SelectTrigger id="quick-edge-type" className="h-9">
+                <SelectTrigger id="quick-edge-impact-level" className="h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {(
-                    Object.entries(DEPENDENCY_TYPE_META) as Array<
-                      [DependencyType, { label: string; shortImpact: string }]
-                    >
-                  ).map(([key, meta]) => (
-                    <SelectItem key={key} value={key}>
-                      {meta.label} — {meta.shortImpact}
-                    </SelectItem>
-                  ))}
+                  {DEPENDENCY_IMPACTS.map((key) => {
+                    const meta = DEPENDENCY_IMPACT_META[key]
+                    return (
+                      <SelectItem key={key} value={key}>
+                        {meta.label} — {meta.description}
+                      </SelectItem>
+                    )
+                  })}
                 </SelectContent>
               </Select>
             </div>
@@ -761,7 +764,7 @@ export function QuickConnectEdgeDialog({
               <Input
                 id="quick-edge-impact"
                 autoFocus
-                placeholder="e.g. If upstream is down, downstream degrades"
+                placeholder="e.g. Card freeze fails; transfers keep working"
                 value={impactDescription}
                 onChange={(e) => setImpactDescription(e.target.value)}
                 className="h-9"

@@ -211,7 +211,7 @@ describe('managing nodes and edges through the API', () => {
     const edge = {
       source: 'nas',
       target: 'nightly',
-      type: 'hard',
+      impact: 'hard',
       impactDescription: '',
       tags: [],
     } as const
@@ -222,6 +222,7 @@ describe('managing nodes and edges through the API', () => {
     expect(await run((s) => s.createEdgeForApi(admin, edge))).toMatchObject({
       source: 'nas',
       target: 'nightly',
+      impact: 'hard',
       type: 'hard',
     })
     expect(await fails((s) => s.createEdgeForApi(admin, edge))).toBe(true)

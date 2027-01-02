@@ -6,9 +6,10 @@ import {
   type Edge,
   type EdgeProps,
 } from '@xyflow/react'
+import { DEPENDENCY_IMPACT_META } from '@/domain/impact'
 import type { DependencyItem, ImpactSeverity, TagItem } from '@/domain/schema'
 import type { MixedTagStyle } from '@/domain/tag-style'
-import { DEPENDENCY_BADGE_LABELS, SEVERITY_STYLES } from './status-styles'
+import { SEVERITY_STYLES } from './status-styles'
 
 export interface ImpactEdgeData extends Record<string, unknown> {
   readonly edgeSlugKey: string
@@ -117,6 +118,16 @@ export function ImpactEdge({
 
   const emphasized = isHovered || isSelected
 
+  const isSoftOnly =
+    dependencies.length > 0 && dependencies.every((d) => d.impact === 'soft')
+  const hasTagStyle = Boolean(
+    mixedStyle &&
+      (mixedStyle.color !== null ||
+        mixedStyle.lineWidth !== null ||
+        mixedStyle.lineStyle !== null ||
+        mixedStyle.animationType !== null),
+  )
+
   const showActive = activeSeverity !== null && eventFilter !== 'planned'
   const hasPlannedDowntime =
     plannedSeverity !== null && plannedSeverity !== 'release'
@@ -144,8 +155,8 @@ export function ImpactEdge({
 
   const strokeRef = hasMultiTagGradient ? `url(#${gradId})` : solidStrokeColor
 
-  // Mix tag width with downtime & hover/selection emphasis
-  const baseWidth = mixedStyle?.lineWidth ?? 1.75
+  // Mix tag width with downtime & hover/selection emphasis; soft edges stay visually lighter unless styled by a tag
+  const baseWidth = mixedStyle?.lineWidth ?? (isSoftOnly ? 1.25 : 1.75)
   const rawWidth = hasDowntime
     ? Math.max(reachesMonitored ? 3.25 : 2.5, baseWidth)
     : baseWidth
@@ -156,9 +167,12 @@ export function ImpactEdge({
   const tagAnim = !dimmed ? mixedStyle?.animationType ?? null : null
 
   const needsDashForAnim = tagAnim === 'flow' || tagAnim === 'marching'
+  const softDefaultDash =
+    isSoftOnly && !mixedStyle?.lineStyle ? '3 5' : undefined
   const strokeDasharray = hasDowntime
     ? mixedStyle?.strokeDasharray ?? (showActive ? '7 5' : '6 6')
-    : mixedStyle?.strokeDasharray ?? (needsDashForAnim ? '7 5' : undefined)
+    : mixedStyle?.strokeDasharray ??
+      (needsDashForAnim ? '7 5' : softDefaultDash)
 
   const animClass = hasDowntime
     ? showActive
@@ -185,10 +199,12 @@ export function ImpactEdge({
           ? 1
           : tagMixedColor || isDouble || tagAnim
             ? 0.72
-            : 0.45
+            : isSoftOnly && !hasTagStyle
+              ? 0.28
+              : 0.45
 
   const dirArrow = isReverse ? '←' : '→'
-  const uniqueImpactTypes = Array.from(new Set(dependencies.map((d) => d.type)))
+  const uniqueImpacts = Array.from(new Set(dependencies.map((d) => d.impact)))
 
   return (
     <>
@@ -224,7 +240,9 @@ export function ImpactEdge({
           <path
             d="M 1 1.5 L 11 6 L 1 10.5 L 3.2 6 Z"
             fill={solidStrokeColor}
-            fillOpacity={dimmed ? 0.16 : hasDowntime ? 1 : 0.8}
+            fillOpacity={
+              dimmed ? 0.16 : hasDowntime ? 1 : isSoftOnly && !hasTagStyle ? 0.45 : 0.8
+            }
           />
         </marker>
       </defs>
@@ -409,8 +427,8 @@ export function ImpactEdge({
                   ))
                 ) : (
                   <span className="text-muted-foreground">
-                    {uniqueImpactTypes
-                      .map((t) => DEPENDENCY_BADGE_LABELS[t])
+                    {uniqueImpacts
+                      .map((imp) => DEPENDENCY_IMPACT_META[imp].label)
                       .join(' · ')}
                   </span>
                 )}

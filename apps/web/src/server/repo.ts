@@ -5,6 +5,11 @@ import { getStore, type ReadDb, type Store, type Tables, type TxDb } from '@/db/
 import * as schema from '@/db/schema'
 import { defaultAlertLevel } from '@/domain/alert-tags'
 import {
+  IMPACT_TO_STORED_TYPE,
+  STORED_TYPE_TO_IMPACT,
+  type DependencyImpact,
+} from '@/domain/impact'
+import {
   ConflictError,
   DbError,
   isDomainError,
@@ -121,6 +126,7 @@ export interface ComponentChangeWithMeshResult<E extends ComponentEdit = Compone
 }
 
 export interface DependencyEdit {
+  readonly impact?: DependencyImpact
   readonly tagIds?: ReadonlyArray<string>
   readonly customFields?: CustomFieldsMap
 }
@@ -500,6 +506,7 @@ function mapComponentRow(
   }
 }
 
+// dependencies.type keeps the 0.3.0 values so rolling updates stay reversible without a migration.
 function mapDependencyRow(
   row: Tables['dependencies']['$inferSelect'],
   tagIds: ReadonlyArray<string>,
@@ -508,7 +515,7 @@ function mapDependencyRow(
     id: row.id,
     sourceId: row.sourceId,
     targetId: row.targetId,
-    type: row.type,
+    impact: STORED_TYPE_TO_IMPACT[row.type],
     impactDescription: row.impactDescription,
     tagIds,
     customFields: parseCustomFieldsJson(row.customFieldsJson),
@@ -1060,19 +1067,32 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
           }
 
           let nextCustomFields = dependency.customFields
+          let nextImpact = dependency.impact
+          const rowPatch: Partial<Tables['dependencies']['$inferInsert']> = {}
           if (edit.customFields !== undefined) {
             const nextJson = JSON.stringify(edit.customFields)
             if (nextJson !== depRow.customFieldsJson) {
-              await tx
-                .update(t.dependencies)
-                .set({ customFieldsJson: nextJson })
-                .where(eq(t.dependencies.id, dependency.id))
+              rowPatch.customFieldsJson = nextJson
             }
             nextCustomFields = edit.customFields
+          }
+          if (edit.impact !== undefined) {
+            const nextStoredType = IMPACT_TO_STORED_TYPE[edit.impact]
+            if (nextStoredType !== depRow.type) {
+              rowPatch.type = nextStoredType
+            }
+            nextImpact = edit.impact
+          }
+          if (Object.keys(rowPatch).length > 0) {
+            await tx
+              .update(t.dependencies)
+              .set(rowPatch)
+              .where(eq(t.dependencies.id, dependency.id))
           }
 
           const updatedDependency: DependencyItem = {
             ...dependency,
+            impact: nextImpact,
             tagIds: nextTagIds,
             customFields: nextCustomFields,
           }
@@ -1607,7 +1627,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               id,
               sourceId: input.sourceId,
               targetId: input.targetId,
-              type: input.type,
+              type: IMPACT_TO_STORED_TYPE[input.impact],
               impactDescription: input.impactDescription,
               customFieldsJson: JSON.stringify(input.customFields),
               createdAt: now,
@@ -1638,7 +1658,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             const [updated] = await tx
               .update(t.dependencies)
               .set({
-                type: input.type,
+                type: IMPACT_TO_STORED_TYPE[input.impact],
                 impactDescription: input.impactDescription,
               })
               .where(eq(t.dependencies.id, input.id))
@@ -1916,10 +1936,11 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
             }
 
             // 4. Dependencies. The file replaces the ones the graph showed between its components.
-            // Two components may have several, even of one type, so each of the file takes over one
-            // that is there: the one with the same description, or else another of its type.
-            const keyOf = (d: Pick<DependencyItem, 'sourceId' | 'targetId' | 'type'>) =>
-              `${d.sourceId}>${d.targetId}:${d.type}`
+            // Two components may have several, even with the same impact, so each of the file takes
+            // over one that is there: the one with the same description, or else another with the
+            // same impact.
+            const keyOf = (d: Pick<DependencyItem, 'sourceId' | 'targetId' | 'impact'>) =>
+              `${d.sourceId}>${d.targetId}:${d.impact}`
             const unclaimed = new Map<string, Array<DependencyItem>>()
             for (const d of before.dependencies) {
               unclaimed.set(keyOf(d), [...(unclaimed.get(keyOf(d)) ?? []), d])
@@ -1949,7 +1970,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
                 id,
                 sourceId: dep.sourceId,
                 targetId: dep.targetId,
-                type: dep.type,
+                type: IMPACT_TO_STORED_TYPE[dep.impact],
                 impactDescription: dep.impactDescription,
                 customFieldsJson: JSON.stringify(dep.customFields),
                 createdAt: existing?.createdAt ?? now,

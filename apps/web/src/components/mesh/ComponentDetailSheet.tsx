@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { ALERTS_MUTED_TAG, STATUS_TAG_DOWN } from '@/domain/alert-tags'
+import { describeReason } from '@/domain/alerts'
 import { CRITICAL_TAG, SEVERITY_LABELS } from '@/domain/severity'
 import { TagScheduleDialog } from '@/components/TagScheduleDialog'
 import { Badge } from '@/components/ui/badge'
@@ -59,8 +60,9 @@ import type {
   TagScheduleItem,
 } from '@/domain/schema'
 import { parseFieldKey } from '@/domain/field-groups'
+import { DEPENDENCY_IMPACT_META } from '@/domain/impact'
 import { isJobField, listJobs } from '@/domain/jobs'
-import { DEPENDENCY_TYPE_META, isOnGraph } from '@/domain/schema'
+import { isOnGraph } from '@/domain/schema'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
 import { useRealtime } from '@/lib/realtime'
 import { cn } from '@/lib/utils'
@@ -483,7 +485,7 @@ export function ComponentDetailSheet({
           </button>
           <div className="flex items-center gap-1">
             <Badge variant="outline" className="text-[11px]">
-              {DEPENDENCY_TYPE_META[dep.type].label}
+              {DEPENDENCY_IMPACT_META[dep.impact].label}
             </Badge>
             {canEditDep && (
               <>
@@ -1297,8 +1299,32 @@ export function ComponentDetailSheet({
                   )}
                 </div>
 
-                {impact && impact.directEvents.length > 0 ? (
+                {impact &&
+                (impact.isProbeDown || impact.directEvents.length > 0) ? (
                   <div className="space-y-2">
+                    {impact.isProbeDown && (
+                      <div
+                        className="space-y-1 rounded-lg border p-3"
+                        style={{ borderColor: SEVERITY_STYLES.outage.colorVar }}
+                      >
+                        <span
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{
+                            color: SEVERITY_STYLES.outage.colorVar,
+                            backgroundColor: SEVERITY_STYLES.outage.bgVar,
+                          }}
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          Outage
+                        </span>
+                        <div className="text-sm font-medium">
+                          {component.name} is down
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {describeReason(component)}
+                        </p>
+                      </div>
+                    )}
                     {impact.directEvents.map((evt) => {
                       const evtSev =
                         evt.kind === 'outage'
@@ -1542,7 +1568,7 @@ export function ComponentDetailSheet({
                 })
                 return (
                   <div
-                    key={`${imp.event.id}-${imp.pathIds.join('>')}`}
+                    key={`${imp.source.kind === 'event' ? imp.source.event.id : `comp:${imp.sourceComponentId}`}-${imp.pathIds.join('>')}`}
                     className="rounded-lg border bg-muted/40 p-3 text-sm"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -1566,7 +1592,9 @@ export function ComponentDetailSheet({
                       </span>
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
-                      {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
+                      {imp.source.kind === 'event'
+                        ? `${imp.source.event.title} (via ${imp.viaImpacts.join(' → ')})`
+                        : `${imp.sourceComponentName} is down (via ${imp.viaImpacts.join(' → ')})`}
                       {hidden.length > 0 && <div>Not on this graph: {hidden.join(', ')}</div>}
                     </div>
                   </div>

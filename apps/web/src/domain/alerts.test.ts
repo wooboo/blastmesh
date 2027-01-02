@@ -10,7 +10,8 @@ import {
   type AlertState,
   type IncidentState,
 } from './alerts'
-import type { ComponentItem, DependencyType } from './schema'
+import type { DependencyImpact } from './impact'
+import type { ComponentItem } from './schema'
 import type { AlertSeverity } from './severity'
 
 const T0 = Date.parse('2030-01-01T00:00:00.000Z')
@@ -19,7 +20,7 @@ const HOUR = 60 * MIN
 
 const ALL: AlertRecipient = { id: 'default', name: 'Default', groups: [] }
 
-type Edge = readonly [string, string, DependencyType?]
+type Edge = readonly [string, string, DependencyImpact?]
 
 /** Drives the engine like the server loop does, one evaluation at a time. */
 class Mesh {
@@ -94,12 +95,12 @@ class Mesh {
           updatedAt: iso,
         }),
       ),
-      dependencies: this.edges.map(([sourceId, targetId, type], i) => ({
+      dependencies: this.edges.map(([sourceId, targetId, impact], i) => ({
         id: `e${i}`,
         graphId: 'g',
         sourceId,
         targetId,
-        type: type ?? 'hard',
+        impact: impact ?? 'hard',
         impactDescription: '',
         tagIds: [],
         computedTagIds: [],
@@ -232,10 +233,10 @@ describe('incidents', () => {
     expect(new Set(m.states.map((s) => s.incidentId)).size).toBe(1)
   })
 
-  it.each(['degraded', 'async'] as const)(
+  it.each(['partial', 'performance'] as const)(
     'groups two causes linked by a %s edge, root cause first',
-    (type) => {
-      const m = new Mesh(['z-root', 'app'], [['z-root', 'app', type]])
+    (impact) => {
+      const m = new Mesh(['z-root', 'app'], [['z-root', 'app', impact]])
       m.down = new Set(['z-root', 'app'])
       const sent = m.run(4 * MIN)
       expect(titles(sent)).toEqual(['🟠 Warning: z-root, app'])
@@ -244,10 +245,10 @@ describe('incidents', () => {
     },
   )
 
-  it('does not link over deployment edges or soft edges through healthy nodes', () => {
+  it('does not link over soft edges or partial/performance edges through healthy nodes', () => {
     const m = new Mesh(
       ['a', 'b', 'c', 'mid', 'd'],
-      [['a', 'b', 'deployment'], ['c', 'mid', 'degraded'], ['mid', 'd']],
+      [['a', 'b', 'soft'], ['c', 'mid', 'partial'], ['mid', 'd']],
     )
     m.down = new Set(['a', 'b', 'c', 'd'])
     m.run(4 * MIN)
@@ -266,7 +267,7 @@ describe('incidents', () => {
   })
 
   it('does not link through a muted component that is down', () => {
-    const m = new Mesh(['a', 'x', 'b'], [['a', 'x', 'degraded'], ['x', 'b', 'degraded']])
+    const m = new Mesh(['a', 'x', 'b'], [['a', 'x', 'partial'], ['x', 'b', 'partial']])
     m.muted.add('x')
     m.down = new Set(['a', 'x', 'b'])
     m.run(4 * MIN)
@@ -276,7 +277,7 @@ describe('incidents', () => {
   it('coalesces late joiners into one update and ignores suppressed ones', () => {
     const m = new Mesh(
       ['a', 'b', 'c', 'd'],
-      [['a', 'b', 'degraded'], ['a', 'c', 'async'], ['a', 'd']],
+      [['a', 'b', 'partial'], ['a', 'c', 'performance'], ['a', 'd']],
     )
     m.down.add('a')
     m.run(4 * MIN)
@@ -292,7 +293,7 @@ describe('incidents', () => {
   })
 
   it('merges incidents linked by a later upstream failure, keeping the oldest start', () => {
-    const m = new Mesh(['up', 'a', 'b'], [['up', 'a', 'degraded'], ['up', 'b', 'degraded']])
+    const m = new Mesh(['up', 'a', 'b'], [['up', 'a', 'partial'], ['up', 'b', 'partial']])
     m.down.add('a')
     m.run(HOUR)
     m.down.add('b')
@@ -336,7 +337,7 @@ describe('incidents', () => {
   })
 
   it('reminds once a day per incident, not per component', () => {
-    const m = new Mesh(['a', 'b'], [['a', 'b', 'degraded']])
+    const m = new Mesh(['a', 'b'], [['a', 'b', 'partial']])
     m.down = new Set(['a', 'b'])
     m.run(4 * MIN)
     expect(titles(m.run(49 * HOUR))).toEqual([
@@ -374,7 +375,7 @@ describe('recipients', () => {
     Object.fromEntries(sent.map((s) => [s.to, s]))
 
   it('gives each owner their own cause and one line about the others', () => {
-    const m = setup(['a', 'b'], [['a', 'b', 'degraded']], { a: 'team-a', b: 'team-b' })
+    const m = setup(['a', 'b'], [['a', 'b', 'partial']], { a: 'team-a', b: 'team-b' })
     m.down = new Set(['a', 'b'])
     const sent = m.run(4 * MIN)
     expect(sent).toHaveLength(2)
@@ -428,7 +429,7 @@ describe('recipients', () => {
   })
 
   it('sends a first message to a recipient who joins through a merge', () => {
-    const m = setup(['up', 'a', 'a2'], [['up', 'a', 'degraded'], ['up', 'a2', 'degraded']], {
+    const m = setup(['up', 'a', 'a2'], [['up', 'a', 'partial'], ['up', 'a2', 'partial']], {
       up: 'team-b',
       a: 'team-a',
       a2: 'team-a',

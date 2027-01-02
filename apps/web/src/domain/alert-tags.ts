@@ -107,3 +107,8 @@ export function listProblems(
     })
     .sort((a, b) => compareSeverity(a.level, b.level) || a.tag.name.localeCompare(b.tag.name))
 }
+
+export function parseDownTags(raw: string | undefined): ReadonlyArray<string> {
+  const tags = raw?.split(',').map((s) => s.trim()).filter(Boolean) ?? []
+  return tags.length > 0 ? tags : DEFAULT_DOWN_TAGS
+}

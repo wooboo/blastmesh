@@ -127,7 +127,7 @@ export function buildMeshIndex(source: MeshIndexSource): MeshIndex {
     const impact = source.propagation.components[id]
     if (
       has(STATUS_TAG_DOWN) ||
-      impact?.directEvents.some((e) => e.kind === 'outage' && e.status === 'active')
+      impact?.directActiveSeverity === 'outage'
     ) {
       return 'down'
     }

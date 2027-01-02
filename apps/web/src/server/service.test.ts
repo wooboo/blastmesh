@@ -1,7 +1,12 @@
 import { sql } from 'drizzle-orm'
 import { Cause, Effect, Exit, Layer } from 'effect'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createTestStore, testDialect, type TestStore } from '@/db/test-store'
+import { parseAndValidateGraphJson } from '@/domain/graph-json'
+import {
+  resetLegacyDependencyTypeWarning,
+  resolveDependencyImpactInput,
+} from '@/domain/impact'
 import type { SessionUser } from '@/domain/schema'
 import { buildCanonicalOidcCallbackUrl } from './auth'
 import { resolveRoleFromGroups } from './rbac'
@@ -149,7 +154,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         const dep1 = yield* svc.createDependency(adminUser, {
           sourceId: ledger.id,
           targetId: payments.id,
-          type: 'degraded',
+          impact: 'partial',
           impactDescription: 'Degrades payments',
           tagIds: [bizDepTag.id],
           customFields: { protocol: 'gRPC' },
@@ -169,7 +174,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         yield* svc.createDependency(adminUser, {
           sourceId: ledger.id,
           targetId: payments.id,
-          type: 'hard',
+          impact: 'hard',
           impactDescription: 'Halts settlement cutoff',
           tagIds: [bizDepTag.id],
           customFields: {},
@@ -177,7 +182,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         yield* svc.createDependency(adminUser, {
           sourceId: payments.id,
           targetId: ledger.id,
-          type: 'async',
+          impact: 'performance',
           impactDescription: 'Reconciliation feed lags',
           tagIds: [],
           customFields: {},
@@ -300,7 +305,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         yield* svc.createDependency(adminUser, {
           sourceId: a.id,
           targetId: b.id,
-          type: 'hard',
+          impact: 'hard',
           impactDescription: 'Login unavailable',
           tagIds: [depTag.id],
           customFields: { protocol: 'HTTPS' },
@@ -610,7 +615,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
           yield* svc.createEdgeForApi(adminUser, {
             source,
             target,
-            type: 'hard',
+            impact: 'hard',
             impactDescription: '',
             tags: [],
           })
@@ -635,7 +640,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         })
         yield* svc.updateDependency(adminUser, {
           id: dependencies[0]!.id,
-          type: 'hard',
+          impact: 'hard',
           impactDescription: 'changed',
         })
         expect(yield* order).toEqual(expected)
@@ -704,7 +709,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
         const dep = yield* svc.createDependency(adminUser, {
           sourceId: db.id,
           targetId: api.id,
-          type: 'hard',
+          impact: 'hard',
           impactDescription: 'DB outage stops API',
           tagIds: [],
           customFields: {
@@ -794,17 +799,19 @@ describe('OIDC role mapping & BlastMeshService', () => {
         const withoutFields = yield* svc.createEdgeForApi(adminUser, {
           source: 'src',
           target: 'dst-a',
-          type: 'hard',
+          impact: 'hard',
           impactDescription: 'Required',
           tags: [],
         })
         expect(withoutFields.customFields).toEqual({})
+        expect(withoutFields.impact).toBe('hard')
+        expect(withoutFields.type).toBe('hard')
 
         // With customFields
         const withFields = yield* svc.createEdgeForApi(adminUser, {
           source: 'src',
           target: 'dst-b',
-          type: 'degraded',
+          impact: 'partial',
           impactDescription: 'Slower responses',
           tags: [],
           customFields: {
@@ -813,6 +820,8 @@ describe('OIDC role mapping & BlastMeshService', () => {
             tls: true,
           },
         })
+        expect(withFields.impact).toBe('partial')
+        expect(withFields.type).toBe('degraded')
         expect(withFields.customFields).toEqual({
           protocol: 'gRPC',
           'net.port': 443,
@@ -824,7 +833,7 @@ describe('OIDC role mapping & BlastMeshService', () => {
           svc.createEdgeForApi(adminUser, {
             source: 'src',
             target: 'dst-c',
-            type: 'async',
+            impact: 'performance',
             impactDescription: '',
             tags: [],
             customFields: { 'Bad-Key!': 'nope' },
@@ -840,5 +849,211 @@ describe('OIDC role mapping & BlastMeshService', () => {
         }
       }).pipe(Effect.provide(layer)),
     )
+  })
+
+  it('round-trips dependency impacts with 0.3.0 database rows on SQLite and PostgreSQL', async () => {
+    const testStore = await createTestStore({ runSeed: false })
+    opened.push(testStore)
+    const { store } = testStore
+    const layer = BlastMeshServiceLive.pipe(
+      Layer.provide(Layer.succeed(BlastMeshRepo, makeRepo(store))),
+    )
+    const now = new Date().toISOString()
+
+    // Insert components and 0.3.0-format dependency rows directly in the database
+    await store.transaction(async (tx) => {
+      for (const slug of ['src', 't-hard', 't-partial', 't-perf', 't-soft']) {
+        await tx.insert(store.t.components).values({
+          id: `cmp-${slug}`,
+          slug,
+          name: slug,
+          team: 'Core',
+          ownerGroup: null,
+          description: '',
+          tier: 1,
+          customFieldsJson: '{}',
+          createdAt: now,
+          updatedAt: now,
+        })
+        await tx.insert(store.t.componentGraphs).values({
+          componentId: `cmp-${slug}`,
+          graphId: 'graph-default',
+          createdAt: now,
+        })
+      }
+      await tx.insert(store.t.dependencies).values([
+        { id: 'dep-030-hard', sourceId: 'cmp-src', targetId: 'cmp-t-hard', type: 'hard', impactDescription: '', customFieldsJson: '{}', createdAt: now },
+        { id: 'dep-030-deg', sourceId: 'cmp-src', targetId: 'cmp-t-partial', type: 'degraded', impactDescription: '', customFieldsJson: '{}', createdAt: now },
+        { id: 'dep-030-async', sourceId: 'cmp-src', targetId: 'cmp-t-perf', type: 'async', impactDescription: '', customFieldsJson: '{}', createdAt: now },
+        { id: 'dep-030-dep', sourceId: 'cmp-src', targetId: 'cmp-t-soft', type: 'deployment', impactDescription: '', customFieldsJson: '{}', createdAt: now },
+      ])
+    })
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* BlastMeshService
+        const snap = yield* svc.getMeshSnapshot(adminUser)
+        expect(
+          snap.dependencies.map((d) => [d.id, d.impact]),
+        ).toEqual([
+          ['dep-030-hard', 'hard'],
+          ['dep-030-deg', 'partial'],
+          ['dep-030-async', 'performance'],
+          ['dep-030-dep', 'soft'],
+        ])
+
+        // API and export emit both impact and deprecated type
+        const apiEdges = yield* svc.listEdgesForApi()
+        expect(apiEdges.map((e) => [e.target, e.impact, e.type])).toEqual([
+          ['t-hard', 'hard', 'hard'],
+          ['t-partial', 'partial', 'degraded'],
+          ['t-perf', 'performance', 'async'],
+          ['t-soft', 'soft', 'deployment'],
+        ])
+
+        // Create a new soft dependency and verify the DB stores the 0.3.0 column value
+        const created = yield* svc.createDependency(adminUser, {
+          sourceId: 'cmp-t-hard',
+          targetId: 'cmp-t-soft',
+          impact: 'soft',
+          impactDescription: 'Link only',
+          tagIds: [],
+          customFields: {},
+        })
+        expect(created.impact).toBe('soft')
+
+        // Patch impact via patchEdgeMeta (with RBAC check)
+        const deniedPatch = yield* Effect.exit(
+          svc.patchEdgeMeta(viewerUser, {
+            id: created.id,
+            impact: 'performance',
+            tags: null,
+            addTags: null,
+            removeTags: null,
+            customFields: null,
+          }),
+        )
+        expect(Exit.isFailure(deniedPatch)).toBe(true)
+
+        const patched = yield* svc.patchEdgeMeta(adminUser, {
+          id: created.id,
+          impact: 'performance',
+          tags: null,
+          addTags: null,
+          removeTags: null,
+          customFields: null,
+        })
+        expect(patched.impact).toBe('performance')
+        expect(patched.type).toBe('async')
+      }).pipe(Effect.provide(layer)),
+    )
+
+    // Verify raw stored column value stays compatible with 0.3.0
+    const rawRows = await store.db.select().from(store.t.dependencies)
+    const patchedRow = rawRows.find(
+      (r) => r.sourceId === 'cmp-t-hard' && r.targetId === 'cmp-t-soft',
+    )
+    expect(patchedRow?.type).toBe('async')
+  })
+
+  it('handles impact and deprecated type inputs for REST and graph JSON import', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    resetLegacyDependencyTypeWarning()
+    try {
+      // REST input resolution: new impact, old type (warns once), both (impact wins), neither (error), unknown (error)
+      expect(
+        resolveDependencyImpactInput({ impact: 'soft' }, { context: 'POST /api/v1/edges' }),
+      ).toEqual({ ok: true, impact: 'soft' })
+      expect(warnSpy).not.toHaveBeenCalled()
+
+      expect(
+        resolveDependencyImpactInput({ type: 'deployment' }, { context: 'POST /api/v1/edges' }),
+      ).toEqual({ ok: true, impact: 'soft' })
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      // Second legacy usage does not log again in the same process
+      expect(
+        resolveDependencyImpactInput({ type: 'async' }, { context: 'POST /api/v1/edges' }),
+      ).toEqual({ ok: true, impact: 'performance' })
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      // Both given: impact wins
+      expect(
+        resolveDependencyImpactInput(
+          { impact: 'hard', type: 'deployment' },
+          { context: 'POST /api/v1/edges' },
+        ),
+      ).toEqual({ ok: true, impact: 'hard' })
+
+      // Neither given in REST: error naming allowed values
+      const missing = resolveDependencyImpactInput({}, { context: 'POST /api/v1/edges' })
+      expect(missing.ok).toBe(false)
+      if (!missing.ok) {
+        expect(missing.error).toContain('hard, partial, performance, soft')
+      }
+
+      // Unknown value in REST: error naming allowed values
+      const unknownImpact = resolveDependencyImpactInput(
+        { impact: 'bogus' },
+        { context: 'POST /api/v1/edges' },
+      )
+      expect(unknownImpact.ok).toBe(false)
+      if (!unknownImpact.ok) {
+        expect(unknownImpact.error).toContain('hard, partial, performance, soft')
+      }
+      const unknownType = resolveDependencyImpactInput(
+        { type: 'bogus' },
+        { context: 'POST /api/v1/edges' },
+      )
+      expect(unknownType.ok).toBe(false)
+      if (!unknownType.ok) {
+        expect(unknownType.error).toContain('hard, partial, performance, soft')
+      }
+
+      // Graph JSON import: old type, new impact, both (impact wins), neither (defaults to partial), unknown (rejected)
+      const base = {
+        version: 1,
+        tags: [],
+        customFields: [],
+        components: [
+          { slug: 'a', name: 'A', team: 'T' },
+          { slug: 'b', name: 'B', team: 'T' },
+        ],
+      }
+      const parsed = parseAndValidateGraphJson(
+        JSON.stringify({
+          ...base,
+          dependencies: [
+            { source: 'a', target: 'b', type: 'deployment' },
+            { source: 'a', target: 'b', impact: 'performance' },
+            { source: 'a', target: 'b', impact: 'hard', type: 'async' },
+            { source: 'a', target: 'b' },
+          ],
+        }),
+      )
+      expect(parsed.ok).toBe(true)
+      if (parsed.ok) {
+        expect(parsed.graph.dependencies.map((d) => d.impact)).toEqual([
+          'soft',
+          'performance',
+          'hard',
+          'partial',
+        ])
+      }
+
+      const invalidImport = parseAndValidateGraphJson(
+        JSON.stringify({
+          ...base,
+          dependencies: [{ source: 'a', target: 'b', impact: 'mystery' }],
+        }),
+      )
+      expect(invalidImport.ok).toBe(false)
+      if (!invalidImport.ok) {
+        expect(invalidImport.errors[0]).toContain('hard, partial, performance, soft')
+      }
+    } finally {
+      warnSpy.mockRestore()
+      resetLegacyDependencyTypeWarning()
+    }
   })
 })

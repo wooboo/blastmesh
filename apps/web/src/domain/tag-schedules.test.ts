@@ -121,7 +121,7 @@ const dependencies: Array<DependencyItem> = [
     id: 'dep-1',
     sourceId: 'cmp-db',
     targetId: 'cmp-api',
-    type: 'hard',
+    impact: 'hard',
     impactDescription: 'API fails without primary DB',
     tagIds: [],
     customFields: {},

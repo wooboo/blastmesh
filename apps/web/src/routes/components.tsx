@@ -32,15 +32,19 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { mergeCustomFields } from '@/domain/field-groups'
 import {
+  DEFAULT_DEPENDENCY_IMPACT,
+  DEPENDENCY_IMPACTS,
+  DEPENDENCY_IMPACT_META,
+  type DependencyImpact,
+} from '@/domain/impact'
+import {
   COMPONENTS_SEARCH_DEFAULTS,
-  DEPENDENCY_TYPE_META,
   componentsSearchValidator,
   parseMultiFilter,
   isOnGraph,
   type ComponentsSearch,
   type ComponentsStatusFilter,
   type CustomFieldsMap,
-  type DependencyType,
   type TagItem,
 } from '@/domain/schema'
 import { cn } from '@/lib/utils'
@@ -307,7 +311,9 @@ function ComponentsPage() {
   // New dependency state
   const [sourceId, setSourceId] = useState(snapshot.mesh.components[0]?.id ?? '')
   const [targetId, setTargetId] = useState(snapshot.mesh.components[1]?.id ?? '')
-  const [depType, setDepType] = useState<DependencyType>('degraded')
+  const [depImpact, setDepImpact] = useState<DependencyImpact>(
+    DEFAULT_DEPENDENCY_IMPACT,
+  )
   const [depTagIds, setDepTagIds] = useState<Array<string>>(
     depTags[0] ? [depTags[0].id] : [],
   )
@@ -377,7 +383,7 @@ function ComponentsPage() {
         data: {
           sourceId,
           targetId,
-          type: depType,
+          impact: depImpact,
           impactDescription,
           tagIds: depTagIds,
           customFields: depCustomFields,
@@ -471,27 +477,23 @@ function ComponentsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="dep-type">Outage propagation</Label>
+                    <Label htmlFor="dep-impact-level">Impact</Label>
                     <Select
-                      value={depType}
-                      onValueChange={(v) => setDepType(v as DependencyType)}
+                      value={depImpact}
+                      onValueChange={(v) => setDepImpact(v as DependencyImpact)}
                     >
-                      <SelectTrigger id="dep-type">
+                      <SelectTrigger id="dep-impact-level">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {(
-                          Object.entries(DEPENDENCY_TYPE_META) as Array<
-                            [
-                              DependencyType,
-                              { label: string; shortImpact: string },
-                            ]
-                          >
-                        ).map(([key, meta]) => (
-                          <SelectItem key={key} value={key}>
-                            {meta.label} — {meta.shortImpact}
-                          </SelectItem>
-                        ))}
+                        {DEPENDENCY_IMPACTS.map((key) => {
+                          const meta = DEPENDENCY_IMPACT_META[key]
+                          return (
+                            <SelectItem key={key} value={key}>
+                              {meta.label} — {meta.description}
+                            </SelectItem>
+                          )
+                        })}
                       </SelectContent>
                     </Select>
                   </div>

@@ -24,6 +24,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { groupFieldsByPrefix } from '@/domain/field-groups'
+import {
+  DEPENDENCY_IMPACTS,
+  DEPENDENCY_IMPACT_META,
+  type DependencyImpact,
+} from '@/domain/impact'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
 import {
   GRAPH_SEARCH_DEFAULTS,
@@ -216,10 +221,41 @@ interface TagFormState {
   readonly leadTimeMinutes: number
   readonly direction: 'downstream' | 'upstream'
   readonly allowedDepTags: string
+  readonly allowedImpacts: ReadonlyArray<DependencyImpact>
   readonly tagWeightsText: string
   readonly minDistance: number
   readonly maxDistance: number
   readonly flagAsAlert: boolean
+}
+
+function ImpactFilterToggle({
+  value,
+  onChange,
+  itemClass,
+}: {
+  readonly value: ReadonlyArray<DependencyImpact>
+  readonly onChange: (next: Array<DependencyImpact>) => void
+  readonly itemClass: string
+}) {
+  return (
+    <div className="space-y-1">
+      <Label className="text-xs">Follow dependency impact (empty = all)</Label>
+      <ToggleGroup
+        type="multiple"
+        variant="outline"
+        value={[...value]}
+        onValueChange={(v) => onChange(v as Array<DependencyImpact>)}
+        className="flex-wrap justify-start"
+        aria-label="Follow dependency impact"
+      >
+        {DEPENDENCY_IMPACTS.map((impact) => (
+          <ToggleGroupItem key={impact} value={impact} className={itemClass}>
+            {DEPENDENCY_IMPACT_META[impact].label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
+  )
 }
 
 function emptyForm(scope: TagScope): TagFormState {
@@ -245,6 +281,7 @@ function emptyForm(scope: TagScope): TagFormState {
     leadTimeMinutes: 60,
     direction: 'downstream',
     allowedDepTags: '',
+    allowedImpacts: [],
     tagWeightsText: 'async-queue=2',
     minDistance: 1,
     maxDistance: 1,
@@ -281,6 +318,7 @@ function formFromTag(tag: TagItem): TagFormState {
     leadTimeMinutes: rule?.source.leadTimeMinutes ?? 60,
     direction: rule?.direction ?? 'downstream',
     allowedDepTags: rule?.allowedDepTagSlugs.join(', ') ?? '',
+    allowedImpacts: rule?.allowedImpacts ?? [],
     tagWeightsText: weightsStr,
     minDistance: rule?.minDistance ?? 1,
     maxDistance: rule?.maxDistance ?? 1,
@@ -317,13 +355,14 @@ function SettingsPage() {
     'downstream',
   )
   const [cfAllowedDepTags, setCfAllowedDepTags] = useState('')
+  const [cfAllowedImpacts, setCfAllowedImpacts] = useState<Array<DependencyImpact>>([])
   const [cfTagWeightsText, setCfTagWeightsText] = useState('async-queue=2')
   const [cfMaxDistance, setCfMaxDistance] = useState(3)
   const [cfOutputMode, setCfOutputMode] = useState<'distance' | 'bands'>(
     'bands',
   )
   const [cfBandsText, setCfBandsText] = useState(
-    '0=Source Outage, 1=Direct Impact, 2=Degraded, 3=Indirect',
+    '0=Source Outage, 1=Direct Impact, 2=Partly down, 3=Indirect',
   )
   const [cfFlagAsAlert, setCfFlagAsAlert] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -342,10 +381,11 @@ function SettingsPage() {
     setCfSourceEquals('')
     setCfDirection('downstream')
     setCfAllowedDepTags('')
+    setCfAllowedImpacts([])
     setCfTagWeightsText('async-queue=2')
     setCfMaxDistance(3)
     setCfOutputMode('bands')
-    setCfBandsText('0=Source Outage, 1=Direct Impact, 2=Degraded, 3=Indirect')
+    setCfBandsText('0=Source Outage, 1=Direct Impact, 2=Partly down, 3=Indirect')
     setCfFlagAsAlert(true)
     setError(null)
     setCfDialogOpen(true)
@@ -410,6 +450,9 @@ function SettingsPage() {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
+          ...(cfAllowedImpacts.length > 0
+            ? { allowedImpacts: cfAllowedImpacts }
+            : {}),
           depTagWeights,
           maxDistance: cfMaxDistance,
           outputMode: cfOutputMode,
@@ -539,6 +582,9 @@ function SettingsPage() {
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
+          ...(form.allowedImpacts.length > 0
+            ? { allowedImpacts: [...form.allowedImpacts] }
+            : {}),
           depTagWeights,
           minDistance: form.minDistance,
           maxDistance: Math.max(form.minDistance, form.maxDistance),
@@ -713,6 +759,10 @@ function SettingsPage() {
                       · {tag.computedRule.direction} · dist{' '}
                       {tag.computedRule.minDistance}..
                       {tag.computedRule.maxDistance}
+                      {tag.computedRule.allowedImpacts &&
+                      tag.computedRule.allowedImpacts.length > 0
+                        ? ` · impact: ${tag.computedRule.allowedImpacts.map((i) => DEPENDENCY_IMPACT_META[i].label).join(', ')}`
+                        : ''}
                     </p>
                   )}
                   {tag.description && (
@@ -912,6 +962,10 @@ function SettingsPage() {
                                   {field.computedRule.outputMode === 'bands'
                                     ? ` · ${field.computedRule.bands.length} bands`
                                     : ' · numeric distance'}
+                                  {field.computedRule.allowedImpacts &&
+                                  field.computedRule.allowedImpacts.length > 0
+                                    ? ` · impact: ${field.computedRule.allowedImpacts.map((i) => DEPENDENCY_IMPACT_META[i].label).join(', ')}`
+                                    : ''}
                                 </p>
                               )}
                               {field.fieldType === 'select' &&
@@ -1190,6 +1244,12 @@ function SettingsPage() {
                     />
                   </div>
                 </div>
+
+                <ImpactFilterToggle
+                  value={cfAllowedImpacts}
+                  onChange={setCfAllowedImpacts}
+                  itemClass={segItemClass}
+                />
 
                 <div className="space-y-1.5">
                   <Label className="text-xs">Output mode</Label>
@@ -1840,6 +1900,14 @@ function SettingsPage() {
                       />
                     </div>
                   </div>
+
+                  <ImpactFilterToggle
+                    value={form.allowedImpacts}
+                    onChange={(allowedImpacts) =>
+                      setForm({ ...form, allowedImpacts })
+                    }
+                    itemClass={segItemClass}
+                  />
 
                   {form.scope === 'node' && (
                     <div className="flex items-center justify-between pt-1">

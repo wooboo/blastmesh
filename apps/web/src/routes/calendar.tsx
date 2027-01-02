@@ -198,13 +198,15 @@ function CalendarPage() {
             if (comp.id === event.componentId) return true
             const state = snapshot.propagation.components[comp.id]
             return Boolean(
-              state?.propagatedImpacts.some((imp) => imp.event.id === event.id),
+              state?.propagatedImpacts.some(
+                (imp) => imp.source.kind === 'event' && imp.source.event.id === event.id,
+              ),
             )
           })
           .map((comp) => {
             const state = snapshot.propagation.components[comp.id]
             const via = state?.propagatedImpacts.find(
-              (imp) => imp.event.id === event.id,
+              (imp) => imp.source.kind === 'event' && imp.source.event.id === event.id,
             )
             return {
               component: comp,

@@ -1,4 +1,4 @@
-import type { DependencyType, EventKind, ImpactSeverity } from '@/domain/schema'
+import type { EventKind, ImpactSeverity } from '@/domain/schema'
 
 export interface SeverityStyle {
   readonly label: string
@@ -23,12 +23,12 @@ export const SEVERITY_STYLES: Record<ImpactSeverity, SeverityStyle> = {
     bgVar: 'var(--status-planned-bg)',
   },
   delayed: {
-    label: 'Delayed',
+    label: 'Slower',
     colorVar: 'var(--status-delayed)',
     bgVar: 'var(--status-delayed-bg)',
   },
   degraded: {
-    label: 'Degraded',
+    label: 'Partly down',
     colorVar: 'var(--status-degraded)',
     bgVar: 'var(--status-degraded-bg)',
   },
@@ -43,11 +43,4 @@ export const EVENT_KIND_LABELS: Record<EventKind, string> = {
   outage: 'Unplanned Outage',
   planned_downtime: 'Planned Downtime',
   release: 'Release',
-}
-
-export const DEPENDENCY_BADGE_LABELS: Record<DependencyType, string> = {
-  hard: 'Hard',
-  degraded: 'Degraded',
-  async: 'Async',
-  deployment: 'Deploy',
 }

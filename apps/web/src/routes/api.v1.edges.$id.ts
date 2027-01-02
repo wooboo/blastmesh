@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Effect, Schema } from 'effect'
+import { resolveDependencyImpactInput, type DependencyImpact } from '@/domain/impact'
 import { PatchEntityMetaBodySchema } from '@/domain/schema'
 import { resolveSessionFromHeaders } from '@/server/auth'
 import { jsonResponse, runApiEffect } from '@/server/http'
@@ -28,9 +29,21 @@ export const Route = createFileRoute('/api/v1/edges/$id')({
         }
 
         const obj =
-          typeof rawBody === 'object' && rawBody !== null
+          typeof rawBody === 'object' && rawBody !== null && !Array.isArray(rawBody)
             ? (rawBody as Record<string, unknown>)
             : {}
+
+        let impact: DependencyImpact | undefined
+        if (obj.impact !== undefined || obj.type !== undefined) {
+          const resolved = resolveDependencyImpactInput(
+            { impact: obj.impact, type: obj.type },
+            { context: 'PATCH /api/v1/edges/:id' },
+          )
+          if (!resolved.ok) {
+            return jsonResponse({ error: resolved.error }, 400)
+          }
+          impact = resolved.impact
+        }
 
         let body: typeof PatchEntityMetaBodySchema.Type
         try {
@@ -54,6 +67,7 @@ export const Route = createFileRoute('/api/v1/edges/$id')({
             const svc = yield* BlastMeshService
             return yield* svc.patchEdgeMeta(user, {
               ...body,
+              ...(impact !== undefined ? { impact } : {}),
               id: params.id,
             })
           }),

@@ -15,11 +15,17 @@ export interface BlastMeshNode {
   readonly computedFields?: Record<string, string | number>
 }
 
+export type DependencyImpact = 'hard' | 'partial' | 'performance' | 'soft'
+// @deprecated since 0.4.0, remove in 0.6.0: use impact
+export type LegacyDependencyType = 'hard' | 'degraded' | 'async' | 'deployment'
+
 export interface BlastMeshEdge {
   readonly id: string
   readonly source: string
   readonly target: string
-  readonly type: 'hard' | 'degraded' | 'async' | 'deployment'
+  readonly impact: DependencyImpact
+  // @deprecated since 0.4.0, remove in 0.6.0: use impact
+  readonly type: LegacyDependencyType
   readonly impactDescription: string
   readonly tags: ReadonlyArray<string>
   readonly computedTags: ReadonlyArray<string>
@@ -35,6 +41,10 @@ export interface PatchMetaInput {
   readonly removeTags?: ReadonlyArray<string>
   /** Merge properties into customFields. Pass null to remove a key. */
   readonly customFields?: CustomFieldsPatch
+}
+
+export interface PatchEdgeInput extends PatchMetaInput {
+  readonly impact?: DependencyImpact
 }
 
 export interface CheckInPayload {
@@ -58,16 +68,27 @@ export interface CreateNodeInput {
   readonly customFields?: CustomFieldsMap
 }
 
-export interface CreateEdgeInput {
+export interface CreateEdgeInputBase {
   /** Slug of the upstream node. */
   readonly source: string
   /** Slug of the node that depends on it. */
   readonly target: string
-  readonly type: BlastMeshEdge['type']
   readonly impactDescription?: string
   readonly tags?: ReadonlyArray<string>
   readonly customFields?: CustomFieldsMap
 }
+
+export type CreateEdgeInput =
+  | (CreateEdgeInputBase & {
+      readonly impact: DependencyImpact
+      // @deprecated since 0.4.0, remove in 0.6.0: use impact
+      readonly type?: LegacyDependencyType
+    })
+  | (CreateEdgeInputBase & {
+      readonly impact?: undefined
+      // @deprecated since 0.4.0, remove in 0.6.0: use impact
+      readonly type: LegacyDependencyType
+    })
 
 export interface ReportProbeStatusPayload {
   readonly statusTag: string
@@ -319,7 +340,7 @@ export class BlastMeshClient {
     return this.request<BlastMeshEdge>('POST', '/api/v1/edges', input)
   }
 
-  async updateEdge(id: string, patch: PatchMetaInput): Promise<BlastMeshEdge> {
+  async updateEdge(id: string, patch: PatchEdgeInput): Promise<BlastMeshEdge> {
     return this.request<BlastMeshEdge>(
       'PATCH',
       `/api/v1/edges/${encodeURIComponent(id)}`,
