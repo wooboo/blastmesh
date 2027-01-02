@@ -13,8 +13,6 @@ async function main() {
     status: 'starting',
     version: PROBE_VERSION,
     blastmeshUrl: config.blastmeshUrl,
-    endpointField: config.endpointField,
-    pingField: config.pingField,
     intervalMs: config.intervalMs,
     lastRunAt: null,
     lastRunDurationMs: null,
@@ -26,7 +24,7 @@ async function main() {
   }
 
   console.log(
-    `[probe] starting @blastmesh/probe ${PROBE_VERSION} -> ${config.blastmeshUrl} (endpoint="${config.endpointField}", ping="${config.pingField}", interval=${config.intervalMs}ms, timeout=${config.timeoutMs}ms, concurrency=${config.concurrency}, once=${config.once})`,
+    `[probe] starting @blastmesh/probe ${PROBE_VERSION} -> ${config.blastmeshUrl} (interval=${config.intervalMs}ms, timeout=${config.timeoutMs}ms, concurrency=${config.concurrency}, once=${config.once})`,
   )
   if (!config.apiToken) {
     console.warn(

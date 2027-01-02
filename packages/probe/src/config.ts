@@ -6,8 +6,6 @@ export interface ProbeConfig {
   readonly httpUrlField: string
   readonly icmpHostField: string
   readonly tcpAddressField: string
-  readonly endpointField: string
-  readonly pingField: string
   readonly resultPrefix: string
   readonly intervalMs: number
   readonly timeoutMs: number
@@ -63,8 +61,6 @@ export function loadProbeConfig(
     icmpHostField: env['PROBE_ICMP_HOST_FIELD']?.trim() || 'probe.icmp.host',
     tcpAddressField:
       env['PROBE_TCP_ADDRESS_FIELD']?.trim() || 'probe.tcp.address',
-    endpointField: env['PROBE_ENDPOINT_FIELD']?.trim() || 'endpoint',
-    pingField: env['PROBE_PING_FIELD']?.trim() || 'ping_host',
     resultPrefix: env['PROBE_RESULT_PREFIX']?.trim() || 'probe.result',
     intervalMs: parseIntEnv(env['PROBE_INTERVAL_MS'], 30_000, 1_000, 3_600_000),
     timeoutMs: parseIntEnv(env['PROBE_TIMEOUT_MS'], 5_000, 250, 120_000),

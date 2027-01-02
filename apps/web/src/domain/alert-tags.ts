@@ -5,11 +5,7 @@ import { compareSeverity, CRITICAL_TAG, type AlertSeverity } from './severity'
 export const STATUS_TAG_UP = 'probe.status.up'
 export const STATUS_TAG_DEGRADED = 'probe.status.degraded'
 export const STATUS_TAG_DOWN = 'probe.status.down'
-export const DEFAULT_DOWN_TAGS: ReadonlyArray<string> = [
-  STATUS_TAG_DOWN,
-  // @deprecated since 0.1.0, remove in 0.4.0: use probe.status.down
-  'probe-down',
-]
+export const DEFAULT_DOWN_TAGS: ReadonlyArray<string> = [STATUS_TAG_DOWN]
 
 /** Silences the outage of a component, for machines that are off at times. Its other alerts stay. */
 export const ALERTS_MUTED_TAG = 'alerts-muted'

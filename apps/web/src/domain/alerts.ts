@@ -151,14 +151,9 @@ interface Observation extends AlertComponent {
 function hasProbeTarget(component: ComponentItem): boolean {
   if (getCheckinMaxAgeMinutes(component) !== null) return false
   const f = component.customFields
-  return [
-    'probe.http.url',
-    'probe.tcp.address',
-    'probe.icmp.host',
-    // @deprecated since 0.1.0, remove in 0.4.0: use the three fields above
-    'endpoint',
-    'ping_host',
-  ].some((k) => typeof f[k] === 'string' && String(f[k]).trim() !== '')
+  return ['probe.http.url', 'probe.tcp.address', 'probe.icmp.host'].some(
+    (k) => typeof f[k] === 'string' && String(f[k]).trim() !== '',
+  )
 }
 
 /** Deadline in minutes, or null when the component does not expect check-ins. */
@@ -190,9 +185,9 @@ function describeReason(component: ComponentItem): string {
       ? 'expected check-in did not arrive'
       : 'job reported a failure'
   }
-  const err = f['probe.result.error'] ?? f['probe_error']
+  const err = f['probe.result.error']
   if (typeof err === 'string' && err.trim()) return err.trim()
-  const http = f['probe.result.http_status'] ?? f['probe_http_status']
+  const http = f['probe.result.http_status']
   if (typeof http === 'number') return `HTTP ${http}`
   return 'probe reports it down'
 }
@@ -475,10 +470,7 @@ function observeProbe(
   if (probed.length === 0) return null
   let newest = -Infinity
   for (const c of probed) {
-    const raw =
-      c.customFields['probe.result.checked_at'] ??
-      // @deprecated since 0.1.0, remove in 0.4.0: use probe.result.checked_at
-      c.customFields['probe_checked_at']
+    const raw = c.customFields['probe.result.checked_at']
     const at = Date.parse(typeof raw === 'string' ? raw : c.createdAt)
     if (!Number.isNaN(at)) newest = Math.max(newest, at)
   }
