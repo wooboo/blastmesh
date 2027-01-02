@@ -10,7 +10,7 @@ pnpm check:deprecations && pnpm build && pnpm typecheck && pnpm test
 
 With `TEST_DATABASE_URL` set to a PostgreSQL 18 server whose account may create databases, `pnpm test` uses that server in place of PGlite, and `pnpm --filter @blastmesh/web test:replicas` tests two built servers on it. CI runs both.
 
-`scripts/test-kubernetes.sh <web image> <probe image>` tests `deploy/kubernetes` on a throwaway `kind` cluster with PostgreSQL 18 (strict validation, HTTP and ping checks, pod deletion under traffic without lost alerts, rolling restart, and database outage recovery). CI runs it on pull requests that touch the manifests, Dockerfiles, startup/shutdown, health, database, alerts, or probe code.
+`scripts/test-kubernetes.sh <web image> <probe image>` tests `deploy/kubernetes` on a throwaway `kind` cluster with PostgreSQL 18 (strict validation, HTTP and ping checks, pod deletion under traffic without lost alerts, rolling restart, and database outage recovery). CI runs it on pull requests that touch the manifests, Dockerfiles, dependencies, or the server, database, SDK, or probe code.
 
 ## Commit messages
 

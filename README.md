@@ -261,7 +261,11 @@ kubectl -n blastmesh apply -f secret.yaml
 kubectl -n blastmesh apply -k deploy/kubernetes
 ```
 
-`secret.example.yaml` is intentionally excluded from `kustomization.yaml`, so placeholders are never applied by accident. `blastmesh-web` loads all settings from the `blastmesh` Secret (`envFrom`). `blastmesh-probe` reads only `BLASTMESH_API_TOKEN` and never sees `DATABASE_URL`.
+`secret.example.yaml` is intentionally excluded from `kustomization.yaml`, so placeholders are never applied by accident. `blastmesh-web` loads all settings from the `blastmesh` Secret (`envFrom`). `blastmesh-probe` reads only `BLASTMESH_API_TOKEN` and never sees `DATABASE_URL`. Running pods keep the old values after you change the Secret, so restart both:
+
+```bash
+kubectl -n blastmesh rollout restart deployment/blastmesh-web deployment/blastmesh-probe
+```
 
 **First sign-in (OIDC):**
 
@@ -274,7 +278,7 @@ Production browser sign-in delegates to an OpenID Connect provider (there is no 
 **Replicas and database:**
 
 - **PostgreSQL 18** supports multiple replicas of `blastmesh-web`. The manifest runs 2 replicas spread across nodes when possible, with `maxUnavailable: 0`, `maxSurge: 1`, and a `PodDisruptionBudget` with `maxUnavailable: 1`. Scale up by changing `replicas` (for example `kubectl -n blastmesh scale deployment/blastmesh-web --replicas=3`). Keep `blastmesh-probe` at 1 replica with strategy `Recreate` so two probes never run side by side.
-- **SQLite** supports **1 replica** of `blastmesh-web` only, with a `ReadWriteOnce` volume at `/data` and `strategy.type: Recreate` (no rolling update, because two pods cannot share one SQLite file).
+- **SQLite** supports **1 replica** of `blastmesh-web` only, with a `ReadWriteOnce` volume at `/data`, `strategy.type: Recreate` (no rolling update, because two pods cannot share one SQLite file), and no `DATABASE_URL` in the Secret. Set `fsGroup: 1000` in the pod `securityContext` when the volume is not writable for UID 1000.
 
 **Health probes:**
 
