@@ -14,6 +14,20 @@ jobs:
     name: Typecheck, test, build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: blastmesh
+          POSTGRES_PASSWORD: blastmesh
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U blastmesh -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,7 +39,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:deprecations
+      - name: Check migrations are up to date
+        run: |
+          pnpm db:generate
+          if [[ -n $(git status --porcelain apps/web/drizzle) ]]; then
+            echo "Schema changes require generated migrations for both SQLite and PostgreSQL. Run 'pnpm db:generate' and commit the result." >&2
+            git status --short apps/web/drizzle >&2
+            exit 1
+          fi
       # The probe is typechecked against the built SDK.
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+        env:
+          TEST_DATABASE_URL: postgresql://blastmesh:blastmesh@127.0.0.1:5432/postgres
