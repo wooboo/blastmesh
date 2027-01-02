@@ -1,6 +1,6 @@
 import { describeJobFailure, isJobFailing, listJobs, type ComponentJob } from './jobs'
 import type { ComponentItem, ProbeAutoCreateTag, TagItem } from './schema'
-import { compareSeverity, CRITICAL_TAG, type AlertSeverity } from './severity'
+import { compareSeverity, CRITICAL_TAG, maxSeverity, type AlertSeverity } from './severity'
 
 export const STATUS_TAG_UP = 'probe.status.up'
 export const STATUS_TAG_DEGRADED = 'probe.status.degraded'
@@ -106,4 +106,60 @@ export function listProblems(
       }
     })
     .sort((a, b) => compareSeverity(a.level, b.level) || a.tag.name.localeCompare(b.tag.name))
+}
+
+export function parseDownTags(raw: string | undefined): ReadonlyArray<string> {
+  const tags = raw?.split(',').map((s) => s.trim()).filter(Boolean) ?? []
+  return tags.length > 0 ? tags : DEFAULT_DOWN_TAGS
+}
+
+export interface DownComponentClassification {
+  readonly down: ReadonlySet<string>
+  readonly muted: ReadonlySet<string>
+  /** Components that are down and not muted (spread on the map and trigger alerts). */
+  readonly activeDown: ReadonlySet<string>
+  readonly critical: ReadonlySet<string>
+  readonly outageLevels: ReadonlyMap<string, AlertSeverity>
+}
+
+/**
+ * Single decision for which components are down and whether their outage is muted.
+ * Shared by alerts and map propagation so both always agree.
+ */
+export function classifyDownComponents(
+  components: ReadonlyArray<Pick<ComponentItem, 'id' | 'tagIds'>>,
+  tags: ReadonlyArray<Pick<TagItem, 'id' | 'scope' | 'slug' | 'alertLevel'>>,
+  downTags: ReadonlySet<string> = new Set(DEFAULT_DOWN_TAGS),
+): DownComponentClassification {
+  const nodeTagById = new Map(
+    tags.filter((t) => t.scope === 'node').map((t) => [t.id, t]),
+  )
+  const down = new Set<string>()
+  const muted = new Set<string>()
+  const critical = new Set<string>()
+  const outageLevels = new Map<string, AlertSeverity>()
+  for (const c of components) {
+    for (const tagId of c.tagIds) {
+      const tag = nodeTagById.get(tagId)
+      if (!tag) continue
+      const { slug, alertLevel } = tag
+      if (downTags.has(slug)) {
+        down.add(c.id)
+        if (alertLevel === null) muted.add(c.id)
+        else {
+          outageLevels.set(
+            c.id,
+            maxSeverity([alertLevel, outageLevels.get(c.id) ?? 'info']),
+          )
+        }
+      }
+      if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
+      if (slug === CRITICAL_TAG) critical.add(c.id)
+    }
+  }
+  const activeDown = new Set<string>()
+  for (const id of down) {
+    if (!muted.has(id)) activeDown.add(id)
+  }
+  return { down, muted, activeDown, critical, outageLevels }
 }

@@ -4,7 +4,7 @@ Self-hosted open-source dependency and downtime impact map for multi-team engine
 
 > **Alpha.** Versions 0.x.y may change without backward compatibility. Breaking changes and deprecations are listed in the [release notes](https://github.com/wooboo/blastmesh/releases), so read them before you upgrade.
 
-Teams register the components they own, connect them with **typed dependencies** (`hard`, `degraded`, `async`, `deployment`), report unplanned outages, and publish planned maintenance or releases. Users watch the components they care about and immediately see animated upstream impact paths flowing into their applications.
+Teams register the components they own, connect them with dependencies by **impact** (`hard`, `partial`, `performance`, `soft`), report unplanned outages, and publish planned maintenance or releases. Users watch the components they care about and immediately see animated upstream impact paths flowing into their applications.
 
 ## Features in this skeleton
 
@@ -13,7 +13,7 @@ Teams register the components they own, connect them with **typed dependencies**
 - **History (`/history`)**: tags and properties of many components over time, on one time axis. Choose the components, the tags and properties, and the period; components that never had a chosen tag in that period can be hidden, and so can everything that stayed the same. The search on the map and a component's neighbourhood link to it. How long it is kept is set in Settings; see [History storage](#history-storage).
 - **Planned & active calendar (`/calendar`)**: chronological list of active outages, planned downtimes, and releases showing which of your watched components are affected.
 - **Alerts (`/alerts`)**: open incidents, recipients, and delivery history for ntfy, email, and Telegram. See [Alerts](#alerts).
-- **Component registry (`/components`)**: view and register system components and typed dependencies.
+- **Component registry (`/components`)**: view and register system components and dependencies.
 - **OIDC-only auth + dev token + RBAC**: delegates production authentication to any OpenID Connect provider (no local user database) and maps groups into `admin`, `component_owner`, and `user` roles. Local development uses `DEV_AUTH_TOKEN`.
 - **Kubernetes / AKS ready**: multi-stage `Dockerfile`, `GET /livez` (liveness) and `GET /healthz` (readiness) probes.
 
@@ -43,7 +43,7 @@ Agreed during project bootstrap (see also [`docs/origin.md`](docs/origin.md)):
   - `PUT` / `DELETE /api/v1/nodes/:slug/graphs/:graph` (admin only; puts a node on a graph or takes it off, see [Several graphs](#several-graphs))
   - `POST /api/v1/nodes/:slug/checkin` (result of a job, see [Check-ins](#check-ins))
   - `POST /api/v1/nodes/:slug/probe-status` (idempotent status tag + metrics update for probes)
-  - `GET /api/v1/edges`, `PATCH /api/v1/edges/:id` (read/write edge `customFields` and `tags`)
+  - `GET /api/v1/edges`, `PATCH /api/v1/edges/:id` (read/write edge `impact`, `customFields` and `tags`)
   - `GET /api/v1/alerts` (open incidents and recent notifications, without recipients), `POST /api/v1/alerts/send-test?recipient=default` (admin only)
   - `GET /api/graph/export`, `POST /api/v1/graph/import` (full portable graph JSON sync)
 - **`packages/sdk` (`@blastmesh/sdk`)**: Zero-dependency TypeScript SDK (`createBlastMeshClient`) for reading/writing node & edge properties, tags, probe statuses, and full graph JSON.
@@ -75,7 +75,7 @@ BLASTMESH_URL=http://127.0.0.1:3000 DEV_AUTH_TOKEN=dev-local-token pnpm probe:on
 A graph is a view. It shows the components you add to it, each at its own place, and the dependencies between them. Everything else exists once for the whole installation: components with their slug, status, history and alerts, dependencies, tags, and custom fields.
 
 - **Adding**: "Add Node" on the map creates a component or takes an existing one. The details of a component list its graphs, add it to others and remove it from them.
-- **Dependencies**: every graph that shows two components shows all dependencies between them, and a change is visible everywhere. Two components may have several dependencies, also of the same type, each with its own tags, fields and description.
+- **Dependencies**: every graph that shows two components shows all dependencies between them, and a change is visible everywhere. Two components may have several dependencies, also with the same impact, each with its own tags, fields and description.
 - **Outages** spread over all dependencies, whatever graph you look at. If `db` takes down `cache`, and `cache` takes down `app`, a graph with only `app` shows it as affected, and its details name the components that are not on that graph.
 - **Removing**: a component taken off a graph keeps its dependencies and still alerts, even on no graph at all. Components lists all of them. "Delete component" deletes it everywhere.
 - **API**: `GET /api/v1/nodes` and `GET /api/v1/edges` return everything, and `?graph=<slug>` only what one graph shows. With `?graph=`, the requests for one node answer 404 unless that graph has it.
@@ -184,7 +184,7 @@ The server evaluates all components every 15 seconds, with or without a browser 
   A problem that becomes more serious is reported again.
 
   How each ntfy priority sounds is set on the phone: `/alerts` has the steps under "Set up ntfy sounds". "Send test" sends a test of any level (`POST /api/v1/alerts/send-test?severity=critical`).
-- **Incidents**: down components connected through `hard`, `degraded`, or `async` dependencies form one incident with one message, root causes first. A path may run through healthy components only over `hard` edges. A component below a down `hard` upstream is listed under that cause instead of alerting on its own. Components that join later are reported in one short update.
+- **Incidents**: down components connected through `hard`, `partial`, or `performance` dependencies form one incident with one message, root causes first. A path may run through healthy components only over `hard` edges. A component below a down `hard` upstream is listed under that cause instead of alerting on its own. Components that join later are reported in one short update.
 - **Recipients**: a component belongs to every recipient whose groups include its owner group. The default recipient, set in the environment, gets everything nobody else covers. Admins add recipients on `/alerts`. People hear about the causes they own. If they only own affected components, they get one short low-priority message.
 - **Silence**: turn off "Alert when down" on a component, or give it the tag `alerts-muted`, for example for a machine that is not always on. Its failing jobs and its dependents still alert, except for jobs that are overdue while it is down. Planned downtime and active schedules of a tag with `maintenance` or `downtime` in its slug silence the component and everything downstream.
 - **Probe watchdog**: if no probe result arrives for 10 minutes, one alert says so.

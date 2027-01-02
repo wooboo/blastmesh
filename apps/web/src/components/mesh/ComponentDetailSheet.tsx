@@ -59,8 +59,9 @@ import type {
   TagScheduleItem,
 } from '@/domain/schema'
 import { parseFieldKey } from '@/domain/field-groups'
+import { DEPENDENCY_IMPACT_META } from '@/domain/impact'
 import { isJobField, listJobs } from '@/domain/jobs'
-import { DEPENDENCY_TYPE_META, isOnGraph } from '@/domain/schema'
+import { isOnGraph } from '@/domain/schema'
 import { formatMinutesCompact } from '@/domain/tag-schedules'
 import { useRealtime } from '@/lib/realtime'
 import { cn } from '@/lib/utils'
@@ -483,7 +484,7 @@ export function ComponentDetailSheet({
           </button>
           <div className="flex items-center gap-1">
             <Badge variant="outline" className="text-[11px]">
-              {DEPENDENCY_TYPE_META[dep.type].label}
+              {DEPENDENCY_IMPACT_META[dep.impact].label}
             </Badge>
             {canEditDep && (
               <>
@@ -1542,7 +1543,7 @@ export function ComponentDetailSheet({
                 })
                 return (
                   <div
-                    key={`${imp.event.id}-${imp.pathIds.join('>')}`}
+                    key={`${imp.source.kind === 'event' ? imp.source.event.id : `comp:${imp.source.componentId}`}-${imp.pathIds.join('>')}`}
                     className="rounded-lg border bg-muted/40 p-3 text-sm"
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -1566,7 +1567,9 @@ export function ComponentDetailSheet({
                       </span>
                     </div>
                     <div className="mt-1 text-xs text-muted-foreground">
-                      {imp.event.title} (via {imp.viaEdgeTypes.join(' → ')})
+                      {imp.source.kind === 'event'
+                        ? `${imp.source.event.title} (via ${imp.viaImpacts.join(' → ')})`
+                        : `${imp.sourceComponentName} is down (via ${imp.viaImpacts.join(' → ')})`}
                       {hidden.length > 0 && <div>Not on this graph: {hidden.join(', ')}</div>}
                     </div>
                   </div>

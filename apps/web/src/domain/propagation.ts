@@ -1,25 +1,36 @@
+import { classifyDownComponents, DEFAULT_DOWN_TAGS } from './alert-tags'
+import { propagateImpact, type DependencyImpact } from './impact'
 import {
   SEVERITY_META,
   type ComponentItem,
   type DependencyItem,
-  type DependencyType,
   type DowntimeEventItem,
   type ImpactSeverity,
+  type TagItem,
 } from './schema'
 
+export type PropagationSource =
+  | { readonly kind: 'event'; readonly event: DowntimeEventItem }
+  | {
+      readonly kind: 'component'
+      readonly componentId: string
+      readonly componentName: string
+    }
+
 export interface PropagatedImpact {
-  readonly event: DowntimeEventItem
+  readonly source: PropagationSource
   readonly sourceComponentId: string
   readonly sourceComponentName: string
   readonly severity: ImpactSeverity
   readonly isPlanned: boolean
   readonly pathIds: ReadonlyArray<string>
-  readonly viaEdgeTypes: ReadonlyArray<DependencyType>
+  readonly viaImpacts: ReadonlyArray<DependencyImpact>
 }
 
 export interface ComponentImpactState {
   readonly componentId: string
   readonly directEvents: ReadonlyArray<DowntimeEventItem>
+  readonly isProbeDown: boolean
   readonly directActiveSeverity: ImpactSeverity
   readonly directPlannedSeverity: ImpactSeverity
   readonly propagatedImpacts: ReadonlyArray<PropagatedImpact>
@@ -60,36 +71,27 @@ export function eventToDirectSeverity(
 
 export function propagateAcrossEdge(
   incoming: ImpactSeverity,
-  edgeType: DependencyType,
+  impact: DependencyImpact,
 ): ImpactSeverity | null {
-  if (incoming === 'operational') return null
-
-  switch (edgeType) {
-    case 'hard':
-      return incoming
-    case 'degraded':
-      if (incoming === 'outage') return 'degraded'
-      return incoming
-    case 'async':
-      if (incoming === 'outage' || incoming === 'degraded') return 'delayed'
-      if (incoming === 'planned') return 'delayed'
-      return incoming
-    case 'deployment':
-      // Runtime outages do not affect deployment-only edges; planned releases do.
-      if (incoming === 'release') return 'release'
-      return null
-  }
+  return propagateImpact(incoming, impact)
 }
 
 export function computeImpactPropagation(params: {
   readonly components: ReadonlyArray<ComponentItem>
   readonly dependencies: ReadonlyArray<DependencyItem>
   readonly events: ReadonlyArray<DowntimeEventItem>
+  readonly tags?: ReadonlyArray<TagItem>
+  readonly downTags?: ReadonlyArray<string>
   readonly monitoredComponentIds: ReadonlyArray<string>
 }): PropagationSnapshot {
   const { components, dependencies, events, monitoredComponentIds } = params
   const monitoredSet = new Set(monitoredComponentIds)
   const componentById = new Map(components.map((c) => [c.id, c]))
+  const { activeDown } = classifyDownComponents(
+    components,
+    params.tags ?? [],
+    new Set(params.downTags ?? DEFAULT_DOWN_TAGS),
+  )
 
   // Outgoing adjacency: upstream (sourceId) -> downstream edges
   const outgoing = new Map<string, Array<DependencyItem>>()
@@ -130,21 +132,17 @@ export function computeImpactPropagation(params: {
   const edgeActiveSeverity = new Map<string, ImpactSeverity>()
   const edgePlannedSeverity = new Map<string, ImpactSeverity>()
 
-  // Propagate each open event downstream via BFS with cycle protection
-  for (const evt of events) {
-    if (evt.status === 'resolved') continue
-    const origin = componentById.get(evt.componentId)
-    if (!origin) continue
-
-    const baseSeverity = eventToDirectSeverity(evt)
-    if (baseSeverity === 'operational') continue
-    const isPlanned = evt.kind !== 'outage'
-
+  function propagateFromSource(
+    origin: ComponentItem,
+    baseSeverity: ImpactSeverity,
+    isPlanned: boolean,
+    source: PropagationSource,
+  ) {
     interface QueueNode {
       readonly componentId: string
       readonly severity: ImpactSeverity
       readonly pathIds: ReadonlyArray<string>
-      readonly viaEdgeTypes: ReadonlyArray<DependencyType>
+      readonly viaImpacts: ReadonlyArray<DependencyImpact>
     }
 
     const bestSeen = new Map<string, number>([
@@ -155,7 +153,7 @@ export function computeImpactPropagation(params: {
         componentId: origin.id,
         severity: baseSeverity,
         pathIds: [origin.id],
-        viaEdgeTypes: [],
+        viaImpacts: [],
       },
     ]
 
@@ -164,7 +162,7 @@ export function computeImpactPropagation(params: {
       const edges = outgoing.get(current.componentId) ?? []
       for (const dep of edges) {
         if (current.pathIds.includes(dep.targetId)) continue
-        const nextSeverity = propagateAcrossEdge(current.severity, dep.type)
+        const nextSeverity = propagateImpact(current.severity, dep.impact)
         if (!nextSeverity || nextSeverity === 'operational') continue
 
         // Record impact flowing across this edge
@@ -188,17 +186,17 @@ export function computeImpactPropagation(params: {
         bestSeen.set(dep.targetId, nextRank)
 
         const nextPath = [...current.pathIds, dep.targetId]
-        const nextEdgeTypes = [...current.viaEdgeTypes, dep.type]
+        const nextImpacts = [...current.viaImpacts, dep.impact]
 
         const list = propagatedByComponent.get(dep.targetId) ?? []
         list.push({
-          event: evt,
+          source,
           sourceComponentId: origin.id,
           sourceComponentName: origin.name,
           severity: nextSeverity,
           isPlanned,
           pathIds: nextPath,
-          viaEdgeTypes: nextEdgeTypes,
+          viaImpacts: nextImpacts,
         })
         propagatedByComponent.set(dep.targetId, list)
 
@@ -206,10 +204,41 @@ export function computeImpactPropagation(params: {
           componentId: dep.targetId,
           severity: nextSeverity,
           pathIds: nextPath,
-          viaEdgeTypes: nextEdgeTypes,
+          viaImpacts: nextImpacts,
         })
       }
     }
+  }
+
+  // Propagate each open recorded event downstream via BFS with cycle protection
+  for (const evt of events) {
+    if (evt.status === 'resolved') continue
+    const origin = componentById.get(evt.componentId)
+    if (!origin) continue
+
+    const baseSeverity = eventToDirectSeverity(evt)
+    if (baseSeverity === 'operational') continue
+    const isPlanned = evt.kind !== 'outage'
+
+    propagateFromSource(origin, baseSeverity, isPlanned, {
+      kind: 'event',
+      event: evt,
+    })
+  }
+
+  // Propagate each unmuted down component (probe / check-in) downstream, skipping components
+  // that already have an active recorded outage event so they are not counted or drawn twice.
+  for (const comp of components) {
+    if (!activeDown.has(comp.id)) continue
+    const hasRecordedOutage = (directEventsByComponent.get(comp.id) ?? []).some(
+      (evt) => evt.kind === 'outage',
+    )
+    if (hasRecordedOutage) continue
+    propagateFromSource(comp, 'outage', false, {
+      kind: 'component',
+      componentId: comp.id,
+      componentName: comp.name,
+    })
   }
 
   const componentStates: Record<string, ComponentImpactState> = {}
@@ -217,7 +246,10 @@ export function computeImpactPropagation(params: {
 
   for (const comp of components) {
     const directEvents = directEventsByComponent.get(comp.id) ?? []
-    let directActiveSeverity: ImpactSeverity = 'operational'
+    const isProbeDown = activeDown.has(comp.id)
+    let directActiveSeverity: ImpactSeverity = isProbeDown
+      ? 'outage'
+      : 'operational'
     let directPlannedSeverity: ImpactSeverity = 'operational'
 
     for (const evt of directEvents) {
@@ -240,7 +272,10 @@ export function computeImpactPropagation(params: {
     for (const imp of propagatedImpacts) {
       effectiveSeverity = maxSeverity(effectiveSeverity, imp.severity)
       if (imp.isPlanned) {
-        if (imp.event.kind === 'planned_downtime') {
+        if (
+          imp.source.kind === 'event' &&
+          imp.source.event.kind === 'planned_downtime'
+        ) {
           hasPlannedDowntimeImpact = true
         }
       } else {
@@ -256,6 +291,7 @@ export function computeImpactPropagation(params: {
     componentStates[comp.id] = {
       componentId: comp.id,
       directEvents,
+      isProbeDown,
       directActiveSeverity,
       directPlannedSeverity,
       propagatedImpacts,

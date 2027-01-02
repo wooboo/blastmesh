@@ -466,7 +466,7 @@ export function ComponentNode({ data }: NodeProps<BlastMeshNode>) {
           {style.label}
         </span>
 
-        {impact.directEvents.some((e) => e.kind === 'outage') && (
+        {impact.directActiveSeverity === 'outage' && (
           <span
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
             style={{

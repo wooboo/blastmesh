@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { DEPENDENCY_IMPACT_META } from '@/domain/impact'
 import type { NeighbourCard, Neighbourhood, NeighbourLink } from '@/domain/mesh-navigation'
-import { DEPENDENCY_TYPE_META } from '@/domain/schema'
 import { mixTagStyles } from '@/domain/tag-style'
 
 const ARROW = 7
@@ -14,8 +14,10 @@ export function linkTags(link: NeighbourLink) {
 }
 
 export function linkTypes(link: NeighbourLink): string {
-  const types = new Set(link.relations.map((r) => DEPENDENCY_TYPE_META[r.dependency.type].label))
-  return [...types].join(', ')
+  const impacts = new Set(
+    link.relations.map((r) => DEPENDENCY_IMPACT_META[r.dependency.impact].label),
+  )
+  return [...impacts].join(', ')
 }
 
 interface Box {
@@ -125,8 +127,19 @@ export function NeighbourhoodLinks({
         if (!from || !to) return null
         const tags = linkTags(link)
         const style = mixTagStyles(link.matchingTags ?? tags)
+        const isSoftOnly =
+          link.relations.length > 0 &&
+          link.relations.every((r) => r.dependency.impact === 'soft')
+        const hasTagStyle = Boolean(
+          style && (style.color || style.lineWidth !== null || style.lineStyle !== null),
+        )
         const color = (!link.isContext && style?.color) || 'var(--muted-foreground)'
-        const width = link.isContext ? 1.5 : (style?.lineWidth ?? 1.5)
+        const width = link.isContext
+          ? 1.5
+          : (style?.lineWidth ?? (isSoftOnly ? 1.2 : 1.5))
+        const dasharray =
+          style?.strokeDasharray ??
+          (isSoftOnly && !style?.lineStyle ? '3 5' : undefined)
         const { path, x, y, down } = route(from, to)
         const base = y + (down ? -ARROW : ARROW)
         const isFaded = activeCard !== null && activeCard !== fromKey && activeCard !== toKey
@@ -134,14 +147,24 @@ export function NeighbourhoodLinks({
           <g
             key={`${fromKey}>${toKey}`}
             className="transition-opacity"
-            opacity={isFaded ? 0.12 : link.isContext ? 0.45 : activeCard === null ? 0.7 : 1}
+            opacity={
+              isFaded
+                ? 0.12
+                : link.isContext
+                  ? 0.45
+                  : activeCard === null
+                    ? isSoftOnly && !hasTagStyle
+                      ? 0.42
+                      : 0.7
+                    : 1
+            }
           >
             <path
               d={path}
               fill="none"
               stroke={color}
               strokeWidth={width}
-              strokeDasharray={style?.strokeDasharray}
+              strokeDasharray={dasharray}
             />
             {style?.isDouble && !link.isContext && (
               <path d={path} fill="none" stroke="var(--background)" strokeWidth={width / 3} />

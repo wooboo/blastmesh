@@ -110,6 +110,12 @@ function edgeWeight(
   rule: TagComputedRule,
   tagSlugById: ReadonlyMap<string, string>,
 ): number | null {
+  if (rule.allowedImpacts && rule.allowedImpacts.length > 0) {
+    if (!rule.allowedImpacts.includes(dep.impact)) {
+      return null
+    }
+  }
+
   const depTagSlugs = dep.tagIds
     .map((id) => tagSlugById.get(id))
     .filter((s): s is string => Boolean(s))

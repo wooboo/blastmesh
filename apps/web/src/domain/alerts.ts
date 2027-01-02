@@ -6,7 +6,13 @@ import type {
   TagItem,
   TagScheduleItem,
 } from './schema'
-import { ALERTS_MUTED_TAG, DEFAULT_DOWN_TAGS, defaultAlertLevel, jobTagSlug } from './alert-tags'
+import {
+  classifyDownComponents,
+  DEFAULT_DOWN_TAGS,
+  defaultAlertLevel,
+  jobTagSlug,
+} from './alert-tags'
+import { impactLinksIncident, impactSuppressesOutage } from './impact'
 import {
   describeJobFailure,
   isJobFailing,
@@ -14,7 +20,7 @@ import {
   parsePositiveNumber,
   type ComponentJob,
 } from './jobs'
-import { CRITICAL_TAG, maxSeverity, type AlertSeverity } from './severity'
+import type { AlertSeverity } from './severity'
 import { getTagSchedulePhase, type TagScheduleEvaluation } from './tag-schedules'
 
 /** Alert key of the synthetic "the probe stopped reporting" alert. */
@@ -142,7 +148,7 @@ interface Observation extends AlertComponent {
   readonly suppressor: { readonly key: string; readonly name: string } | null
   /** Everything downstream over hard edges. */
   readonly hardDownstream: ReadonlySet<string>
-  /** Direct targets of degraded and async edges. */
+  /** Direct targets of partial and performance edges. */
   readonly softTargets: ReadonlyArray<string>
   readonly downWithIt: ReadonlyArray<AlertComponent>
   readonly affected: ReadonlyArray<AlertComponent>
@@ -242,33 +248,19 @@ function observeMesh(
 ): ReadonlyArray<Observation> {
   const tagSlugById = new Map(mesh.tags.map((t) => [t.id, t.slug]))
   const nodeTags = mesh.tags.filter((t) => t.scope === 'node')
-  const nodeTagById = new Map(nodeTags.map((t) => [t.id, t]))
   const byId = new Map(mesh.components.map((c) => [c.id, c]))
-  const down = new Set<string>()
-  const muted = new Set<string>()
-  const critical = new Set<string>()
-  const outageLevels = new Map<string, AlertSeverity>()
-  for (const c of mesh.components) {
-    for (const tagId of c.tagIds) {
-      const tag = nodeTagById.get(tagId)
-      if (!tag) continue
-      const { slug, alertLevel } = tag
-      if (downTags.has(slug)) {
-        down.add(c.id)
-        if (alertLevel === null) muted.add(c.id)
-        else outageLevels.set(c.id, maxSeverity([alertLevel, outageLevels.get(c.id) ?? 'info']))
-      }
-      if (slug === ALERTS_MUTED_TAG) muted.add(c.id)
-      if (slug === CRITICAL_TAG) critical.add(c.id)
-    }
-  }
+  const { down, muted, critical, outageLevels } = classifyDownComponents(
+    mesh.components,
+    mesh.tags,
+    downTags,
+  )
   const maintenance = findMaintenance(mesh, tagSlugById, nowMs)
 
   const children = new Map<string, Array<string>>()
   const softTargets = new Map<string, Array<string>>()
   for (const dep of mesh.dependencies) {
-    if (dep.type === 'deployment') continue
-    const map = dep.type === 'hard' ? children : softTargets
+    if (!impactLinksIncident(dep.impact)) continue
+    const map = impactSuppressesOutage(dep.impact) ? children : softTargets
     map.set(dep.sourceId, [...(map.get(dep.sourceId) ?? []), dep.targetId])
   }
   const downstream = new Map(
@@ -581,7 +573,7 @@ function mergeTold(
  * incidents. Pure: who gets told what is decided in `alert-routing.ts`, and the
  * caller must save the result together with the messages.
  *
- * Two down components are linked by a direct hard, degraded or async edge, or by a
+ * Two down components are linked by a direct hard, partial or performance edge, or by a
  * path of hard edges through healthy components. Membership is sticky: an incident
  * stays whole when the component that linked it recovers.
  */

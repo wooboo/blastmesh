@@ -33,6 +33,7 @@ import { computeImpactPropagation, maxSeverity } from '@/domain/propagation'
 import { computeHoverPathHighlight } from '@/domain/path-highlight'
 import {
   parseMultiFilter,
+  SEVERITY_META,
   type DependencyItem,
   type GraphLayoutMode,
   type ImpactSeverity,
@@ -556,6 +557,8 @@ export function MeshCanvas({
       components: snapshot.mesh.components,
       dependencies: tagFilteredDeps,
       events: snapshot.mesh.events,
+      tags: snapshot.tags,
+      downTags: snapshot.downTags,
       monitoredComponentIds: snapshot.subscriptions.map((s) => s.componentId),
     })
   }, [
@@ -565,6 +568,8 @@ export function MeshCanvas({
     snapshot.mesh.components,
     tagFilteredDeps,
     snapshot.mesh.events,
+    snapshot.tags,
+    snapshot.downTags,
     snapshot.subscriptions,
   ])
 
@@ -1020,14 +1025,39 @@ export function MeshCanvas({
           summaryHeadline = directDowntime.title
           summarySubtext = directDowntime.description || null
           externalRef = directDowntime.externalRef
+        } else if (impact.isProbeDown && search.events !== 'planned') {
+          summaryHeadline = `${comp.name} is down`
+          const err =
+            comp.customFields['probe.result.error'] ??
+            comp.customFields['checkin.message']
+          const http = comp.customFields['probe.result.http_status']
+          summarySubtext =
+            typeof err === 'string' && err.trim()
+              ? err.trim()
+              : typeof http === 'number'
+                ? `HTTP ${http}`
+                : 'Reported down by probe'
         } else {
-          const relevantPropagated = impact.propagatedImpacts.find((imp) =>
+          const matchingPropagated = impact.propagatedImpacts.filter((imp) =>
             search.events === 'planned'
-              ? imp.event.kind === 'planned_downtime'
+              ? imp.source.kind === 'event' &&
+                imp.source.event.kind === 'planned_downtime'
               : search.events === 'active'
-                ? imp.event.kind === 'outage'
-                : imp.event.kind === 'outage' ||
-                  imp.event.kind === 'planned_downtime',
+                ? !imp.isPlanned
+                : !imp.isPlanned ||
+                  (imp.source.kind === 'event' &&
+                    imp.source.event.kind === 'planned_downtime'),
+          )
+          const relevantPropagated = matchingPropagated.reduce<
+            (typeof matchingPropagated)[number] | undefined
+          >(
+            (best, cur) =>
+              !best ||
+              SEVERITY_META[cur.severity].rank >
+                SEVERITY_META[best.severity].rank
+                ? cur
+                : best,
+            undefined,
           )
           if (relevantPropagated) {
             summaryHeadline = `← ${relevantPropagated.sourceComponentName}`
@@ -1039,8 +1069,14 @@ export function MeshCanvas({
                 ],
             )
             summarySubtext =
-              directEdge?.impactDescription || relevantPropagated.event.title
-            externalRef = relevantPropagated.event.externalRef
+              directEdge?.impactDescription ||
+              (relevantPropagated.source.kind === 'event'
+                ? relevantPropagated.source.event.title
+                : `${relevantPropagated.sourceComponentName} is down`)
+            externalRef =
+              relevantPropagated.source.kind === 'event'
+                ? relevantPropagated.source.event.externalRef
+                : null
           } else {
             const activeSched =
               snapshot.tagScheduleEval.activeSchedulesByComponent[comp.id]?.[0]

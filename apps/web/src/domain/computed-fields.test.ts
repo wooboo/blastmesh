@@ -79,12 +79,13 @@ function dep(
   sourceId: string,
   targetId: string,
   tagIds: ReadonlyArray<string>,
+  impact: DependencyItem['impact'] = 'hard',
 ): DependencyItem {
   return {
     id,
     sourceId,
     targetId,
-    type: 'hard',
+    impact,
     impactDescription: '',
     tagIds,
     customFields: {},
@@ -197,5 +198,94 @@ describe('graph-computed custom fields', () => {
     expect(result['cards']?.['pci_hops']?.value).toBe(0)
     expect(result['mobile']?.['pci_hops']?.value).toBe(1)
     expect(result['fraud']?.['pci_hops']).toBeUndefined()
+  })
+
+  it('respects allowedImpacts on computed field rules and defaults to all when omitted or empty', () => {
+    const components = [comp('a'), comp('b'), comp('c'), comp('d')]
+    const dependencies = [
+      dep('d1', 'a', 'b', [], 'hard'),
+      dep('d2', 'a', 'c', [], 'partial'),
+      dep('d3', 'a', 'd', [], 'soft'),
+    ]
+    const events: Array<DowntimeEventItem> = [
+      {
+        id: 'e1',
+        componentId: 'a',
+        kind: 'outage',
+        status: 'active',
+        title: 'Down',
+        description: '',
+        startsAt: now,
+        endsAt: null,
+        externalSource: null,
+        externalRef: null,
+        createdBy: 'oncall',
+        createdAt: now,
+      },
+    ]
+    const baseRule = {
+      source: { kind: 'active_outage' as const, key: null, equals: null },
+      direction: 'downstream' as const,
+      allowedDepTagSlugs: [],
+      depTagWeights: {},
+      maxDistance: 2,
+      outputMode: 'distance' as const,
+      bands: [],
+      fallbackValue: null,
+      flagAsAlert: false,
+    }
+    const customFields: Array<CustomFieldDef> = [
+      {
+        id: 'cf-filtered',
+        scope: 'node',
+        key: 'filtered_dist',
+        label: 'Filtered',
+        fieldType: 'number',
+        options: [],
+        showOnGraph: false,
+        computedRule: { ...baseRule, allowedImpacts: ['hard', 'partial'] },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'cf-empty',
+        scope: 'node',
+        key: 'empty_dist',
+        label: 'Empty filter',
+        fieldType: 'number',
+        options: [],
+        showOnGraph: false,
+        computedRule: { ...baseRule, allowedImpacts: [] },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'cf-omitted',
+        scope: 'node',
+        key: 'omitted_dist',
+        label: 'Omitted filter',
+        fieldType: 'number',
+        options: [],
+        showOnGraph: false,
+        computedRule: baseRule,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]
+
+    const result = evaluateComputedFields({
+      components,
+      dependencies,
+      events,
+      tags,
+      customFields,
+    })
+
+    expect(result['b']?.['filtered_dist']?.value).toBe(1)
+    expect(result['c']?.['filtered_dist']?.value).toBe(1)
+    expect(result['d']?.['filtered_dist']).toBeUndefined()
+
+    expect(result['d']?.['empty_dist']?.value).toBe(1)
+    expect(result['d']?.['omitted_dist']?.value).toBe(1)
   })
 })

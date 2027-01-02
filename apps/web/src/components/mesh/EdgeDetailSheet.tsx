@@ -29,12 +29,16 @@ import {
 } from '@/components/ui/sheet'
 import { mergeCustomFields } from '@/domain/field-groups'
 import {
-  DEPENDENCY_TYPE_META,
+  DEFAULT_DEPENDENCY_IMPACT,
+  DEPENDENCY_IMPACTS,
+  DEPENDENCY_IMPACT_META,
+  type DependencyImpact,
+} from '@/domain/impact'
+import {
   isOnGraph,
   type ComponentItem,
   type CustomFieldsMap,
   type DependencyItem,
-  type DependencyType,
   type SessionUser,
   type TagItem,
 } from '@/domain/schema'
@@ -75,12 +79,16 @@ export function EdgeDetailSheet({
   const [error, setError] = useState<string | null>(null)
 
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null)
-  const [editType, setEditType] = useState<DependencyType>('degraded')
-  const [editImpact, setEditImpact] = useState('')
+  const [editImpact, setEditImpact] = useState<DependencyImpact>(
+    DEFAULT_DEPENDENCY_IMPACT,
+  )
+  const [editImpactDesc, setEditImpactDesc] = useState('')
 
   const [addingNew, setAddingNew] = useState(false)
-  const [newType, setNewType] = useState<DependencyType>('degraded')
-  const [newImpact, setNewImpact] = useState('')
+  const [newImpact, setNewImpact] = useState<DependencyImpact>(
+    DEFAULT_DEPENDENCY_IMPACT,
+  )
+  const [newImpactDesc, setNewImpactDesc] = useState('')
   const [newTagIds, setNewTagIds] = useState<Array<string>>([])
   const [newCustomFields, setNewCustomFields] = useState<CustomFieldsMap>({})
   const [newPropsEditing, setNewPropsEditing] = useState(false)
@@ -133,8 +141,8 @@ export function EdgeDetailSheet({
       await updateDependencyFn({
         data: {
           id: depId,
-          type: editType,
-          impactDescription: editImpact,
+          impact: editImpact,
+          impactDescription: editImpactDesc,
         },
       })
       setEditingMetaId(null)
@@ -184,13 +192,13 @@ export function EdgeDetailSheet({
         data: {
           sourceId: source.id,
           targetId: target.id,
-          type: newType,
-          impactDescription: newImpact,
+          impact: newImpact,
+          impactDescription: newImpactDesc,
           tagIds: newTagIds,
           customFields: newCustomFields,
         },
       })
-      setNewImpact('')
+      setNewImpactDesc('')
       setNewTagIds([])
       setNewCustomFields({})
       setNewPropsEditing(false)
@@ -291,10 +299,10 @@ export function EdgeDetailSheet({
                           </span>
                         )}
                         <Badge variant="outline" className="text-xs">
-                          {DEPENDENCY_TYPE_META[dep.type].label}
+                          {DEPENDENCY_IMPACT_META[dep.impact].label}
                         </Badge>
                         <span className="text-[11px] text-muted-foreground">
-                          {DEPENDENCY_TYPE_META[dep.type].shortImpact}
+                          {DEPENDENCY_IMPACT_META[dep.impact].description}
                         </span>
                       </div>
                       {!isEditingMeta && (
@@ -320,8 +328,8 @@ export function EdgeDetailSheet({
                             if (isEditingMeta) {
                               setEditingMetaId(null)
                             } else {
-                              setEditType(dep.type)
-                              setEditImpact(dep.impactDescription)
+                              setEditImpact(dep.impact)
+                              setEditImpactDesc(dep.impactDescription)
                               setEditingMetaId(dep.id)
                             }
                           }}
@@ -343,39 +351,35 @@ export function EdgeDetailSheet({
                     )}
                   </div>
 
-                  {/* Inline meta editor (type + impact description) */}
+                  {/* Inline meta editor (impact + impact description) */}
                   {isEditingMeta && (
                     <form
                       onSubmit={(e) => handleSaveMeta(e, dep.id)}
                       className="space-y-3 rounded-md border bg-muted/20 p-2.5"
                     >
                       <div className="space-y-1">
-                        <Label htmlFor={`dep-type-${dep.id}`} className="text-xs">
-                          Outage propagation
+                        <Label htmlFor={`dep-impact-level-${dep.id}`} className="text-xs">
+                          Impact
                         </Label>
                         <Select
-                          value={editType}
-                          onValueChange={(v) => setEditType(v as DependencyType)}
+                          value={editImpact}
+                          onValueChange={(v) => setEditImpact(v as DependencyImpact)}
                         >
                           <SelectTrigger
-                            id={`dep-type-${dep.id}`}
+                            id={`dep-impact-level-${dep.id}`}
                             className="h-8 text-xs"
                           >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {(
-                              Object.entries(DEPENDENCY_TYPE_META) as Array<
-                                [
-                                  DependencyType,
-                                  { label: string; shortImpact: string },
-                                ]
-                              >
-                            ).map(([key, meta]) => (
-                              <SelectItem key={key} value={key}>
-                                {meta.label} — {meta.shortImpact}
-                              </SelectItem>
-                            ))}
+                            {DEPENDENCY_IMPACTS.map((key) => {
+                              const meta = DEPENDENCY_IMPACT_META[key]
+                              return (
+                                <SelectItem key={key} value={key}>
+                                  {meta.label} — {meta.description}
+                                </SelectItem>
+                              )
+                            })}
                           </SelectContent>
                         </Select>
                       </div>
@@ -386,8 +390,8 @@ export function EdgeDetailSheet({
                         <Input
                           id={`dep-impact-${dep.id}`}
                           className="h-8 text-xs"
-                          value={editImpact}
-                          onChange={(e) => setEditImpact(e.target.value)}
+                          value={editImpactDesc}
+                          onChange={(e) => setEditImpactDesc(e.target.value)}
                           placeholder="Describe what breaks when upstream is down..."
                         />
                       </div>
@@ -526,29 +530,25 @@ export function EdgeDetailSheet({
                     Add another dependency ({source.name} → {target.name})
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="edge-extra-type" className="text-xs">
-                      Outage propagation
+                    <Label htmlFor="edge-extra-impact-level" className="text-xs">
+                      Impact
                     </Label>
                     <Select
-                      value={newType}
-                      onValueChange={(v) => setNewType(v as DependencyType)}
+                      value={newImpact}
+                      onValueChange={(v) => setNewImpact(v as DependencyImpact)}
                     >
-                      <SelectTrigger id="edge-extra-type" className="h-8 text-xs">
+                      <SelectTrigger id="edge-extra-impact-level" className="h-8 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {(
-                          Object.entries(DEPENDENCY_TYPE_META) as Array<
-                            [
-                              DependencyType,
-                              { label: string; shortImpact: string },
-                            ]
-                          >
-                        ).map(([key, meta]) => (
-                          <SelectItem key={key} value={key}>
-                            {meta.label} — {meta.shortImpact}
-                          </SelectItem>
-                        ))}
+                        {DEPENDENCY_IMPACTS.map((key) => {
+                          const meta = DEPENDENCY_IMPACT_META[key]
+                          return (
+                            <SelectItem key={key} value={key}>
+                              {meta.label} — {meta.description}
+                            </SelectItem>
+                          )
+                        })}
                       </SelectContent>
                     </Select>
                   </div>
@@ -595,8 +595,8 @@ export function EdgeDetailSheet({
                       id="edge-extra-impact"
                       required
                       className="h-8 text-xs"
-                      value={newImpact}
-                      onChange={(e) => setNewImpact(e.target.value)}
+                      value={newImpactDesc}
+                      onChange={(e) => setNewImpactDesc(e.target.value)}
                       placeholder="e.g. Secondary business SLA impacted..."
                     />
                   </div>

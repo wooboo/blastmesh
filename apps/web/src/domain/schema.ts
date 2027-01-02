@@ -1,4 +1,10 @@
 import { Schema } from 'effect'
+import {
+  DependencyImpactSchema,
+  LegacyDependencyTypeSchema,
+  type DependencyImpact,
+  type LegacyDependencyType,
+} from './impact'
 import { ALERT_SEVERITIES } from './severity'
 
 export const RoleSchema = Schema.Literals(['admin', 'component_owner', 'user'])
@@ -131,6 +137,7 @@ export const ComputedFieldRuleSchema = Schema.Struct({
   source: ComputedRuleSourceSchema,
   direction: Schema.Literals(['downstream', 'upstream']),
   allowedDepTagSlugs: Schema.Array(Schema.String),
+  allowedImpacts: Schema.optional(Schema.Array(DependencyImpactSchema)),
   depTagWeights: Schema.Record(Schema.String, Schema.Number),
   maxDistance: Schema.Number,
   outputMode: Schema.Literals(['distance', 'bands']),
@@ -175,6 +182,7 @@ export const TagComputedRuleSchema = Schema.Struct({
   source: ComputedRuleSourceSchema,
   direction: Schema.Literals(['downstream', 'upstream']),
   allowedDepTagSlugs: Schema.Array(Schema.String),
+  allowedImpacts: Schema.optional(Schema.Array(DependencyImpactSchema)),
   depTagWeights: Schema.Record(Schema.String, Schema.Number),
   minDistance: Schema.Number,
   maxDistance: Schema.Number,
@@ -199,14 +207,6 @@ export const TagSchema = Schema.Struct({
   updatedAt: Schema.String,
 })
 export type TagItem = typeof TagSchema.Type
-
-export const DependencyTypeSchema = Schema.Literals([
-  'hard',
-  'degraded',
-  'async',
-  'deployment',
-])
-export type DependencyType = typeof DependencyTypeSchema.Type
 
 export const EventKindSchema = Schema.Literals([
   'outage',
@@ -261,7 +261,7 @@ export const DependencySchema = Schema.Struct({
   id: Schema.String,
   sourceId: Schema.String,
   targetId: Schema.String,
-  type: DependencyTypeSchema,
+  impact: DependencyImpactSchema,
   impactDescription: Schema.String,
   tagIds: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,
@@ -430,7 +430,7 @@ export type CreateComponentInput = typeof CreateComponentInputSchema.Type
 export const CreateDependencyInputSchema = Schema.Struct({
   sourceId: Schema.String,
   targetId: Schema.String,
-  type: DependencyTypeSchema,
+  impact: DependencyImpactSchema,
   impactDescription: Schema.String,
   tagIds: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,
@@ -439,7 +439,7 @@ export type CreateDependencyInput = typeof CreateDependencyInputSchema.Type
 
 export const UpdateDependencyInputSchema = Schema.Struct({
   id: Schema.String,
-  type: DependencyTypeSchema,
+  impact: DependencyImpactSchema,
   impactDescription: Schema.String,
 })
 export type UpdateDependencyInput = typeof UpdateDependencyInputSchema.Type
@@ -550,7 +550,9 @@ export type GraphExportComponent = typeof GraphExportComponentSchema.Type
 export const GraphExportDependencySchema = Schema.Struct({
   source: Schema.String,
   target: Schema.String,
-  type: DependencyTypeSchema,
+  impact: DependencyImpactSchema,
+  // @deprecated since 0.4.0, remove in 0.6.0: use impact
+  type: LegacyDependencyTypeSchema,
   impactDescription: Schema.String,
   tags: Schema.Array(Schema.String),
   customFields: CustomFieldsMapSchema,
@@ -656,7 +658,7 @@ export type CreateNodeBody = typeof CreateNodeBodySchema.Type
 export const CreateEdgeBodySchema = Schema.Struct({
   source: Schema.String,
   target: Schema.String,
-  type: DependencyTypeSchema,
+  impact: DependencyImpactSchema,
   impactDescription: Schema.String,
   tags: Schema.Array(Schema.String),
   customFields: Schema.optional(CustomFieldsMapSchema),
@@ -711,7 +713,9 @@ export interface ApiEdgeItem {
   readonly id: string
   readonly source: string
   readonly target: string
-  readonly type: DependencyType
+  readonly impact: DependencyImpact
+  // @deprecated since 0.4.0, remove in 0.6.0: use impact
+  readonly type: LegacyDependencyType
   readonly impactDescription: string
   readonly tags: ReadonlyArray<string>
   readonly computedTags: ReadonlyArray<string>
@@ -732,6 +736,7 @@ export interface PatchNodeMetaInput extends PatchEntityMetaBody {
 
 export interface PatchEdgeMetaInput extends PatchEntityMetaBody {
   readonly id: string
+  readonly impact?: DependencyImpact
 }
 
 export interface ApplyNodeProbeStatusResult {
@@ -1217,28 +1222,6 @@ export function formatMultiFilter(values: ReadonlyArray<string>): string {
   return clean.length === 0 ? 'all' : clean.join(',')
 }
 
-export const DEPENDENCY_TYPE_META: Record<
-  DependencyType,
-  { label: string; shortImpact: string }
-> = {
-  hard: {
-    label: 'Hard',
-    shortImpact: 'Outage takes dependent down',
-  },
-  degraded: {
-    label: 'Degraded',
-    shortImpact: 'Outage degrades dependent features',
-  },
-  async: {
-    label: 'Async',
-    shortImpact: 'Outage causes queuing or delay',
-  },
-  deployment: {
-    label: 'Deployment',
-    shortImpact: 'Runtime unaffected; release coordination only',
-  },
-}
-
 export const TAG_LINE_STYLE_META: Record<
   TagLineStyle,
   { label: string; dasharray?: string }
@@ -1267,7 +1250,7 @@ export const SEVERITY_META: Record<
   operational: { label: 'Operational', rank: 0 },
   release: { label: 'Release', rank: 1 },
   planned: { label: 'Planned Downtime', rank: 2 },
-  delayed: { label: 'Delayed', rank: 3 },
-  degraded: { label: 'Degraded', rank: 4 },
+  delayed: { label: 'Slower', rank: 3 },
+  degraded: { label: 'Partly down', rank: 4 },
   outage: { label: 'Outage', rank: 5 },
 }

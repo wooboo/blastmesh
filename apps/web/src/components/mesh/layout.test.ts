@@ -28,7 +28,7 @@ function makeDep(sourceId: string, targetId: string): DependencyItem {
     id: `${sourceId}-${targetId}`,
     sourceId,
     targetId,
-    type: 'hard',
+    impact: 'hard',
     impactDescription: '',
     tagIds: [],
     customFields: {},

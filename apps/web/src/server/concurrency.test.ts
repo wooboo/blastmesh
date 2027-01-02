@@ -256,7 +256,7 @@ describe('atomic component and edge updates under concurrency', () => {
       s.createEdgeForApi(admin, {
         source: 'src',
         target: 'dst',
-        type: 'hard',
+        impact: 'hard',
         impactDescription: 'breaks',
         tags: [],
       }),
@@ -494,7 +494,7 @@ describe('atomic component and edge updates under concurrency', () => {
           s.createEdgeForApi(admin, {
             source: 'a',
             target: 'b',
-            type: 'hard',
+            impact: 'hard',
             impactDescription: 'breaks',
             tags: [],
           }),

@@ -18,7 +18,7 @@ const admin: SessionUser = {
 const viewer: SessionUser = { ...admin, sub: 'u-viewer', role: 'user' }
 
 const NODE = { team: 'Infra', description: '', tier: 1, tags: [], customFields: {} }
-const EDGE = { type: 'hard' as const, impactDescription: '', tags: [] }
+const EDGE = { impact: 'hard' as const, impactDescription: '', tags: [] }
 let testStore: TestStore
 let layer: Layer.Layer<BlastMeshService>
 
@@ -141,7 +141,7 @@ describe('components and dependencies common to all graphs', () => {
       s.createDependency(admin, {
         sourceId: first.sourceId,
         targetId: first.targetId,
-        type: first.type,
+        impact: first.impact,
         impactDescription: 'backup link',
         tagIds: [],
         customFields: {},

@@ -170,6 +170,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
         lineStyle: 'solid',
         animationType: null,
         computedRuleJson: null,
+        alertLevel: 'warning',
         createdAt: isoNow,
         updatedAt: isoNow,
       },
@@ -389,7 +390,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
           bands: [
             { maxDistance: 0, value: 'Source Outage' },
             { maxDistance: 1, value: 'Direct Impact (1 hop)' },
-            { maxDistance: 2, value: 'Queued / Degraded (dist 2)' },
+            { maxDistance: 2, value: 'Partly down / Slower (dist 2)' },
             { maxDistance: 4, value: 'Indirect Watch' },
           ],
           fallbackValue: null,
@@ -783,9 +784,9 @@ export async function seedIfEmpty(store: Store): Promise<void> {
           id: 'dep-9',
           sourceId: 'cmp-sso',
           targetId: 'cmp-partner-api',
-          type: 'deployment',
+          type: 'degraded', // impact: partial
           impactDescription:
-            'Shared OIDC JWKS contract; coordinated key-rotation release window required.',
+            'New third-party OAuth consents fail while Identity & SSO is down; existing partner tokens keep working.',
           createdAt: isoNow,
         },
         tags: ['tag-d-logic', 'tag-d-reg'],
@@ -910,6 +911,18 @@ export async function seedIfEmpty(store: Store): Promise<void> {
           createdAt: isoNow,
         },
         tags: ['tag-d-tech', 'tag-d-reg'],
+      },
+      {
+        dep: {
+          id: 'dep-16',
+          sourceId: 'cmp-web',
+          targetId: 'cmp-corporate',
+          type: 'deployment', // impact: soft
+          impactDescription:
+            'Retail site links to Corporate Portal; Corporate Portal works normally, though fewer users may reach it.',
+          createdAt: isoNow,
+        },
+        tags: [],
       },
     ]
 

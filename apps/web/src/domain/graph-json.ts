@@ -2,6 +2,11 @@ import { Schema } from 'effect'
 import { defaultAlertLevel } from './alert-tags'
 import { isValidCustomFieldKey } from './field-groups'
 import {
+  DEFAULT_DEPENDENCY_IMPACT,
+  impactToLegacyType,
+  resolveDependencyImpactInput,
+} from './impact'
+import {
   GraphExportV1Schema,
   type ComponentItem,
   type CustomFieldDef,
@@ -87,7 +92,9 @@ export function buildGraphExport(input: BuildGraphExportInput): GraphExportV1 {
       return {
         source,
         target,
-        type: d.type,
+        impact: d.impact,
+        // @deprecated since 0.4.0, remove in 0.6.0: use impact
+        type: impactToLegacyType(d.impact),
         impactDescription: d.impactDescription,
         tags: d.tagIds
           .map((id) => tagById.get(id))
@@ -103,7 +110,7 @@ export function buildGraphExport(input: BuildGraphExportInput): GraphExportV1 {
         ? a.source.localeCompare(b.source)
         : a.target !== b.target
           ? a.target.localeCompare(b.target)
-          : a.type.localeCompare(b.type),
+          : a.impact.localeCompare(b.impact),
     )
 
   const includeEvents = input.includeEvents ?? true
@@ -173,7 +180,10 @@ function asRecord(val: unknown): Record<string, unknown> | null {
  * Fill in sensible defaults for optional hand-edited fields before strict schema decode
  * so humans editing exported JSON don't have to type boilerplate nulls/empty objects.
  */
-function normalizeRawGraphPayload(raw: unknown): unknown {
+function normalizeRawGraphPayload(
+  raw: unknown,
+  impactErrors: Array<string>,
+): unknown {
   const root = asRecord(raw)
   if (!root) return raw
 
@@ -235,15 +245,28 @@ function normalizeRawGraphPayload(raw: unknown): unknown {
     }
   }
 
-  const normalizeDependency = (item: unknown): unknown => {
+  const normalizeDependency = (item: unknown, idx: number): unknown => {
     const r = asRecord(item)
     if (!r) return item
+    const resolved = resolveDependencyImpactInput(
+      { impact: r.impact, type: r.type },
+      {
+        context: 'graph import',
+        defaultImpact: DEFAULT_DEPENDENCY_IMPACT,
+      },
+    )
+    if (!resolved.ok) {
+      impactErrors.push(`Dependency #${idx + 1}: ${resolved.error}`)
+    }
+    const impact = resolved.ok ? resolved.impact : DEFAULT_DEPENDENCY_IMPACT
     return {
       source:
         typeof r.source === 'string' ? r.source.trim().toLowerCase() : r.source,
       target:
         typeof r.target === 'string' ? r.target.trim().toLowerCase() : r.target,
-      type: r.type ?? 'degraded',
+      impact,
+      // @deprecated since 0.4.0, remove in 0.6.0: use impact
+      type: impactToLegacyType(impact),
       impactDescription:
         typeof r.impactDescription === 'string'
           ? r.impactDescription.trim()
@@ -337,7 +360,11 @@ export function parseAndValidateGraphJson(rawJson: string): ParseGraphJsonResult
     }
   }
 
-  const normalized = normalizeRawGraphPayload(parsed)
+  const impactErrors: Array<string> = []
+  const normalized = normalizeRawGraphPayload(parsed, impactErrors)
+  if (impactErrors.length > 0) {
+    return { ok: false, errors: impactErrors }
+  }
 
   let graph: GraphExportV1
   try {
