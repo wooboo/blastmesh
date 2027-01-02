@@ -214,6 +214,8 @@ describe('components and dependencies common to all graphs', () => {
       exit((s) => s.deleteNode(admin, 'host', 'typo')),
       exit((s) => s.deleteNode(admin, 'db', 'shop')),
       exit((s) => s.getNodeForApi('db', 'shop')),
+      exit((s) => s.listNodesForApi('typo')),
+      exit((s) => s.listEdgesForApi('typo')),
     ]) {
       expect((await attempt)._tag).toBe('Failure')
     }

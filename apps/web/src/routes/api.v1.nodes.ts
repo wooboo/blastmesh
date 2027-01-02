@@ -1,9 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { Cause, Effect, Exit } from 'effect'
+import { Effect } from 'effect'
 import { CreateNodeBodySchema } from '@/domain/schema'
 import { resolveSessionFromHeaders } from '@/server/auth'
 import { readJsonBody, runApiEffect, unauthorized } from '@/server/http'
-import { appRuntime } from '@/server/runtime'
 import { BlastMeshService } from '@/server/service'
 
 export const Route = createFileRoute('/api/v1/nodes')({
@@ -12,32 +11,13 @@ export const Route = createFileRoute('/api/v1/nodes')({
       GET: async ({ request }) => {
         const graphSlug =
           new URL(request.url).searchParams.get('graph') ?? undefined
-        const exit = await appRuntime.runPromiseExit(
+        return runApiEffect(
           Effect.gen(function* () {
             const svc = yield* BlastMeshService
-            return yield* svc.listNodesForApi(graphSlug)
+            const nodes = yield* svc.listNodesForApi(graphSlug)
+            return { nodes }
           }),
         )
-
-        if (Exit.isSuccess(exit)) {
-          return new Response(JSON.stringify({ nodes: exit.value }), {
-            status: 200,
-            headers: {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'no-store',
-            },
-          })
-        }
-
-        const failure = Cause.findErrorOption(exit.cause)
-        const message =
-          failure._tag === 'Some'
-            ? failure.value.message
-            : 'Failed to load nodes'
-        return new Response(JSON.stringify({ error: message }), {
-          status: 500,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        })
       },
 
       POST: async ({ request }) => {

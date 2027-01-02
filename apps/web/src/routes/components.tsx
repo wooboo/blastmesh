@@ -734,7 +734,7 @@ function ComponentsPage() {
                   <Badge variant="outline" className="text-[11px]">
                     {comp.team}
                   </Badge>
-                  {snapshot.graphs.length > 1 && (
+                  {(snapshot.graphs.length > 1 || comp.graphIds?.length === 0) && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                       <Waypoints className="h-3 w-3" aria-label="Graphs" />
                       {snapshot.graphs

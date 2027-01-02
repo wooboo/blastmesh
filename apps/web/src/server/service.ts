@@ -1536,6 +1536,7 @@ export const BlastMeshServiceLive = Layer.effect(
 
       listNodesForApi: (graphSlug) =>
         Effect.gen(function* () {
+          if (graphSlug?.trim()) yield* requireGraph(graphSlug)
           const { graph, ...state } = yield* repo.getGraphState(graphSlug)
           return toApiNodes(
             state,
@@ -1660,6 +1661,7 @@ export const BlastMeshServiceLive = Layer.effect(
 
       listEdgesForApi: (graphSlug) =>
         Effect.gen(function* () {
+          if (graphSlug?.trim()) yield* requireGraph(graphSlug)
           const { graph, ...state } = yield* repo.getGraphState(graphSlug)
           const { tags } = state
           const components = graphSlug?.trim()
