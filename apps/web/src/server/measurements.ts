@@ -336,7 +336,7 @@ const round = (v: number) => (Math.abs(v) >= 10 ? Math.round(v) : Math.round(v *
  * the chart can show, and the other levels where that one has nothing yet or any more.
  */
 export async function readSeriesTx(
-  tx: TxDb,
+  tx: ReadDb,
   t: Tables,
   params: {
     readonly componentIds: ReadonlyArray<string>
@@ -395,12 +395,12 @@ export async function readSeriesTx(
       step === 0
         ? await tx
             .select({
-              slot: sql<number>`cast(floor(${t.checks.t} / (${slot} * 1.0)) as bigint)`,
+              slot: sql<number>`cast(floor(${t.checks.t} / (${slot} * 1.0)) as bigint)`.mapWith(Number),
               series: t.checks.series,
               at: min(t.checks.t),
-              avg: sql<number>`avg(${t.checks.value})`,
-              min: sql<number>`min(${t.checks.value})`,
-              max: sql<number>`max(${t.checks.value})`,
+              avg: sql<number>`avg(${t.checks.value})`.mapWith(Number),
+              min: sql<number>`min(${t.checks.value})`.mapWith(Number),
+              max: sql<number>`max(${t.checks.value})`.mapWith(Number),
             })
             .from(t.checks)
             .where(
@@ -415,12 +415,12 @@ export async function readSeriesTx(
             .orderBy(sql`1`)
         : await tx
             .select({
-              slot: sql<number>`cast(floor(${t.checkAverages.t} / (${slot} * 1.0)) as bigint)`,
+              slot: sql<number>`cast(floor(${t.checkAverages.t} / (${slot} * 1.0)) as bigint)`.mapWith(Number),
               series: t.checkAverages.series,
               at: min(t.checkAverages.t),
-              avg: sql<number>`sum(${t.checkAverages.sum}) / sum(${t.checkAverages.n})`,
-              min: sql<number>`min(${t.checkAverages.min})`,
-              max: sql<number>`max(${t.checkAverages.max})`,
+              avg: sql<number>`sum(${t.checkAverages.sum}) / sum(${t.checkAverages.n})`.mapWith(Number),
+              min: sql<number>`min(${t.checkAverages.min})`.mapWith(Number),
+              max: sql<number>`max(${t.checkAverages.max})`.mapWith(Number),
             })
             .from(t.checkAverages)
             .where(
@@ -457,7 +457,7 @@ export async function readSeriesTx(
 
 /** Single checks of a component, newest first, each with what is still kept of it. */
 export async function listChecksTx(
-  tx: TxDb,
+  tx: ReadDb,
   t: Tables,
   params: {
     readonly componentId: string
@@ -507,17 +507,17 @@ export async function readUsage(store: Store, nowMs: number): Promise<HistoryUsa
   const week = new Date(nowMs - 7 * DAY * 1000).toISOString()
   const [recent] = await db
     .select({
-      n: sql<number>`cast(count(*) as integer)`,
+      n: sql<number>`cast(count(*) as integer)`.mapWith(Number),
       first: min(t.componentHistory.createdAt),
     })
     .from(t.componentHistory)
     .where(gte(t.componentHistory.createdAt, week))
   const [recentChecks] = await db
-    .select({ n: sql<number>`cast(count(*) as integer)` })
+    .select({ n: sql<number>`cast(count(*) as integer)`.mapWith(Number) })
     .from(t.checks)
     .where(gte(t.checks.t, seconds(nowMs) - 3600))
   const [seriesCount] = await db
-    .select({ n: sql<number>`cast(count(*) as integer)` })
+    .select({ n: sql<number>`cast(count(*) as integer)`.mapWith(Number) })
     .from(t.historySeries)
     .where(ne(t.historySeries.key, ''))
   const recentDays = recent?.first ? (nowMs - Date.parse(recent.first)) / (DAY * 1000) : 1

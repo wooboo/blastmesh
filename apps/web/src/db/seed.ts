@@ -1,43 +1,38 @@
 import { sql } from 'drizzle-orm'
-import type { Store } from './client'
-import * as schema from './schema'
+import type { Store, Tables } from './client'
+import { DEFAULT_GRAPH_ID, DEFAULT_GRAPH_SLUG } from './schema'
 
 export async function seedIfEmpty(store: Store): Promise<void> {
   const { t } = store
-  const isoBootstrap = new Date().toISOString()
-
-  const shouldSeed = await store.transaction(async (tx) => {
-    await tx
-      .insert(t.graphs)
-      .values({
-        id: schema.DEFAULT_GRAPH_ID,
-        slug: schema.DEFAULT_GRAPH_SLUG,
-        name: 'Default Graph',
-        description: 'Primary dependency and downtime impact map.',
-        layoutMode: 'dagre-lr',
-        createdAt: isoBootstrap,
-        updatedAt: isoBootstrap,
-      })
-      .onConflictDoNothing()
-
-    if (process.env.BLASTMESH_SEED === 'false') return false
-
-    const [existing] = await tx
-      .select({ value: sql<number>`cast(count(*) as integer)` })
-      .from(t.components)
-    return Number(existing?.value ?? 0) === 0
-  })
-
-  if (!shouldSeed) return
-
   const now = new Date()
   const isoNow = now.toISOString()
   const hoursFromNow = (h: number) =>
     new Date(now.getTime() + h * 60 * 60 * 1000).toISOString()
 
-  // Separate tag catalogs: Node tags & Dependency tags with composable partial styles
-  // Each tag can define one or several properties (color, lineWidth, lineStyle, animationType).
-  const seedTags: Array<typeof schema.tags.$inferInsert> = [
+  await store.transaction(async (tx) => {
+    await tx
+      .insert(t.graphs)
+      .values({
+        id: DEFAULT_GRAPH_ID,
+        slug: DEFAULT_GRAPH_SLUG,
+        name: 'Default Graph',
+        description: 'Primary dependency and downtime impact map.',
+        layoutMode: 'dagre-lr',
+        createdAt: isoNow,
+        updatedAt: isoNow,
+      })
+      .onConflictDoNothing()
+
+    if (process.env.BLASTMESH_SEED === 'false') return
+
+    const [existing] = await tx
+      .select({ value: sql<number>`cast(count(*) as integer)`.mapWith(Number) })
+      .from(t.components)
+    if (Number(existing?.value ?? 0) !== 0) return
+
+    // Separate tag catalogs: Node tags & Dependency tags with composable partial styles
+    // Each tag can define one or several properties (color, lineWidth, lineStyle, animationType).
+    const seedTags: Array<Tables['tags']['$inferInsert']> = [
     // --- Node tags ---
     {
       id: 'tag-n-core',
@@ -291,7 +286,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     },
   ]
 
-  const seedCustomFields: Array<typeof schema.customFields.$inferInsert> = [
+  const seedCustomFields: Array<Tables['customFields']['$inferInsert']> = [
     // --- Node custom fields ---
     {
       id: 'cf-n-sla',
@@ -465,7 +460,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     },
   ]
 
-  const seedComponents: Array<typeof schema.components.$inferInsert> = [
+  const seedComponents: Array<Tables['components']['$inferInsert']> = [
     {
       id: 'cmp-ledger',
       slug: 'core-ledger',
@@ -660,7 +655,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
   ]
 
   const seedDependencies: Array<{
-    readonly dep: typeof schema.dependencies.$inferInsert
+    readonly dep: Tables['dependencies']['$inferInsert']
     readonly tags: ReadonlyArray<string>
   }> = [
     // Bidirectional + multi-tag: Core Ledger <-> Payments Engine
@@ -918,7 +913,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     },
   ]
 
-  const seedEvents: Array<typeof schema.downtimeEvents.$inferInsert> = [
+  const seedEvents: Array<Tables['downtimeEvents']['$inferInsert']> = [
     {
       id: 'evt-card-outage',
       componentId: 'cmp-cards',
@@ -966,7 +961,7 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     },
   ]
 
-  const seedSubscriptions: Array<typeof schema.subscriptions.$inferInsert> = [
+  const seedSubscriptions: Array<Tables['subscriptions']['$inferInsert']> = [
     {
       id: 'sub-dev-mobile',
       userSub: 'dev-admin',
@@ -993,7 +988,6 @@ export async function seedIfEmpty(store: Store): Promise<void> {
     },
   ]
 
-  await store.transaction(async (tx) => {
     await tx.insert(t.tags).values(seedTags)
     await tx.insert(t.customFields).values(seedCustomFields)
     await tx.insert(t.components).values(seedComponents)

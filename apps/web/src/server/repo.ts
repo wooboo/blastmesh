@@ -370,7 +370,7 @@ function parseTagComputedRuleJson(raw: string | null): TagComputedRule | null {
   }
 }
 
-function mapTagRow(row: typeof schema.tags.$inferSelect): TagItem {
+function mapTagRow(row: Tables['tags']['$inferSelect']): TagItem {
   return {
     id: row.id,
     scope: row.scope,
@@ -408,7 +408,7 @@ function parseComputedRuleJson(raw: string | null): ComputedFieldRule | null {
 }
 
 function mapTagScheduleRow(
-  row: typeof schema.tagSchedules.$inferSelect,
+  row: Tables['tagSchedules']['$inferSelect'],
 ): TagScheduleItem {
   return {
     id: row.id,
@@ -427,7 +427,7 @@ function mapTagScheduleRow(
 }
 
 function mapCustomFieldRow(
-  row: typeof schema.customFields.$inferSelect,
+  row: Tables['customFields']['$inferSelect'],
 ): CustomFieldDef {
   let options: Array<string> = []
   try {
@@ -452,7 +452,7 @@ function mapCustomFieldRow(
   }
 }
 
-function mapGraphRow(row: typeof schema.graphs.$inferSelect): GraphItem {
+function mapGraphRow(row: Tables['graphs']['$inferSelect']): GraphItem {
   return {
     id: row.id,
     slug: row.slug,
@@ -465,7 +465,7 @@ function mapGraphRow(row: typeof schema.graphs.$inferSelect): GraphItem {
 }
 
 function mapComponentRow(
-  row: typeof schema.components.$inferSelect,
+  row: Tables['components']['$inferSelect'],
   tagIds: ReadonlyArray<string>,
 ): ComponentItem {
   return {
@@ -487,7 +487,7 @@ function mapComponentRow(
 }
 
 function mapDependencyRow(
-  row: typeof schema.dependencies.$inferSelect,
+  row: Tables['dependencies']['$inferSelect'],
   tagIds: ReadonlyArray<string>,
 ): DependencyItem {
   return {
@@ -503,7 +503,7 @@ function mapDependencyRow(
 }
 
 function mapEventRow(
-  row: typeof schema.downtimeEvents.$inferSelect,
+  row: Tables['downtimeEvents']['$inferSelect'],
 ): DowntimeEventItem {
   return {
     id: row.id,
@@ -522,7 +522,7 @@ function mapEventRow(
 }
 
 function mapSubscriptionRow(
-  row: typeof schema.subscriptions.$inferSelect,
+  row: Tables['subscriptions']['$inferSelect'],
 ): SubscriptionItem {
   return {
     id: row.id,
@@ -556,7 +556,7 @@ function parseFieldChangesJson(raw: string): ReadonlyArray<FieldChange> {
 }
 
 function mapHistoryRow(
-  row: typeof schema.componentHistory.$inferSelect,
+  row: Tables['componentHistory']['$inferSelect'],
 ): ComponentHistoryEntry {
   return {
     id: row.id,
@@ -1199,8 +1199,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     getGraphState: (slugOrId, userSub) =>
       Effect.tryPromise({
         try: () =>
-          // Uses the writer queue so a concurrent replaceGraph cannot commit halfway through the reads.
-          store.transaction(async (tx) => {
+          store.snapshot(async (tx) => {
             const selected = pickGraph(await readGraphs(tx, t), slugOrId)
             return { ...selected, ...(await readGraphState(tx, t, selected.graph.id, userSub)) }
           }),
@@ -2229,7 +2228,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     listComponentHistory: (target, limit = 100) =>
       Effect.tryPromise({
         try: () =>
-          store.transaction(async (tx) => {
+          store.snapshot(async (tx) => {
             const wanted =
               'id' in target
                 ? eq(t.components.id, target.id)
@@ -2264,7 +2263,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
     getGraphHistory: ({ graph: slugOrId, period: input, keys }) =>
       Effect.tryPromise({
         try: () => {
-          const read = async (tx: TxDb) => {
+          const read = async (tx: ReadDb) => {
             const { graph } = pickGraph(await readGraphs(tx, t), slugOrId)
             const components = await readComponents(tx, t, graph.id)
             const componentIds = components.map((c) => c.id)
@@ -2278,7 +2277,7 @@ export function makeRepo(store: Store): BlastMeshRepoShape {
               series: await readSeriesTx(tx, t, { ...period, componentIds, keys }, period.nowMs),
             }
           }
-          return keys.length === 0 ? store.transaction(read) : withAllChecks(store, read)
+          return keys.length === 0 ? store.snapshot(read) : withAllChecks(store, read)
         },
         catch: notFoundOr('Failed to load the history of a graph'),
       }),
